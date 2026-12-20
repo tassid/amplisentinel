@@ -243,6 +243,13 @@ def run_power(
             except CompositionalRefused as exc:
                 raise PowerRefused(str(exc)) from None
             sample_ids = [str(c) for c in tdf.columns]
+            if beta_metric != "aitchison":
+                zero = [sid for sid, tot in zip(sample_ids, tdf.sum(axis=0).tolist()) if tot <= 0]
+                if zero:
+                    raise PowerRefused(
+                        f"{beta_metric} indefinido para amostras com total de leituras 0: "
+                        f"{', '.join(zero[:10])} ({len(zero)} amostras)"
+                    )
             D_full = _pairwise_distance(tdf.to_numpy(dtype=float), beta_metric)
             eff_metric = beta_metric
             sources["table"] = {"path": str(table_path), "sha256": sha256_file(table_path)}

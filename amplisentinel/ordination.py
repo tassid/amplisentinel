@@ -22,7 +22,13 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    load_distance_matrix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .diversity import _pcoa_from_distance
 from .workspace import Workspace
 
@@ -34,34 +40,7 @@ class OrdinationRefused(Exception):
 
 
 def _load_distance_tsv(path: Path) -> pd.DataFrame:
-    if not path.is_file():
-        raise OrdinationRefused(f"matriz de distância não encontrada: {path}")
-    df = pd.read_csv(path, sep="\t", index_col=0)
-    if df.empty or df.shape[0] != df.shape[1]:
-        raise OrdinationRefused(f"matriz de distância precisa ser quadrada e não vazia: {path}")
-    df.index = df.index.astype(str)
-    df.columns = df.columns.astype(str)
-    if df.index.duplicated().any():
-        raise OrdinationRefused(f"matriz de distância contém rótulos repetidos: {path}")
-    if set(df.index) != set(df.columns):
-        raise OrdinationRefused(f"linhas e colunas da matriz de distância diferem: {path}")
-    df = df.loc[df.index, df.index].astype(float)
-    mat = df.to_numpy(dtype=float)
-    if not np.all(np.isfinite(mat)):
-        raise OrdinationRefused(f"matriz de distância contém NaN ou infinito: {path}")
-    if np.min(mat) < -1e-9:
-        raise OrdinationRefused(f"matriz de distância contém valores negativos: {path}")
-    tol = 1e-6 * max(1.0, float(np.max(np.abs(mat))))
-    asym = float(np.max(np.abs(mat - mat.T)))
-    if asym > tol:
-        raise OrdinationRefused(f"matriz de distância não é simétrica (max |d_ij - d_ji| = {asym:.6g}): {path}")
-    diag = float(np.max(np.abs(np.diag(mat))))
-    if diag > tol:
-        raise OrdinationRefused(f"diagonal da matriz de distância não é zero (max |d_ii| = {diag:.6g}): {path}")
-    mat = 0.5 * (mat + mat.T)
-    np.fill_diagonal(mat, 0.0)
-    return pd.DataFrame(mat, index=df.index, columns=df.index)
-
+    return load_distance_matrix(path, OrdinationRefused)
 
 def _design_matrix(meta: pd.DataFrame, cols: list[str]) -> tuple[np.ndarray, list[str], dict[str, list[int]]]:
     """Encode numeric and categorical metadata columns into a centered design matrix."""

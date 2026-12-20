@@ -35,6 +35,8 @@ from scipy import stats
 
 from .between import _is_missing_series
 from .common import (
+    read_tsv,
+    refuse_duplicate_ids,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -881,7 +883,7 @@ def run_diff_abund(
     except CompositionalRefused as exc:
         raise DiffAbundRefused(str(exc)) from None
 
-    meta_df = pd.read_csv(metadata_path, sep="\t")
+    meta_df = read_tsv(metadata_path, DiffAbundRefused)
     if meta_df.empty:
         raise DiffAbundRefused("metadados vazios")
     id_col = next(
@@ -889,6 +891,7 @@ def run_diff_abund(
         meta_df.columns[0],
     )
     meta_df[id_col] = meta_df[id_col].astype(str)
+    refuse_duplicate_ids(meta_df[id_col], DiffAbundRefused)
     meta_df = meta_df.set_index(id_col)
 
     covs = list(dict.fromkeys(covariates or []))

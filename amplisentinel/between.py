@@ -20,7 +20,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic
+from .common import (
+    load_distance_matrix,
+    read_tsv,
+    refuse_duplicate_ids,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+)
 from .workspace import Workspace
 
 _MISSING_TOKENS = {"", "na", "n/a", "nan", "none", "null"}
@@ -271,22 +278,22 @@ def _load_distance_matrix(
     from skbio.stats.distance import DistanceMatrix
 
     if matrix_path is not None:
-        df = pd.read_csv(matrix_path, sep="\t", index_col=0)
-        df.index = df.index.astype(str)
-        df.columns = df.columns.astype(str)
-        common = [s for s in sample_ids if s in df.index and s in df.columns]
+        df = load_distance_matrix(matrix_path, BetweenRefused)
+        common = [s for s in sample_ids if s in df.index]
         if len(common) < 3:
             raise BetweenRefused("matriz de distância tem menos de 3 amostras em comum com os metadados")
         sub = df.loc[common, common].to_numpy(dtype=float)
-        sub = 0.5 * (sub + sub.T)
-        np.fill_diagonal(sub, 0.0)
         return DistanceMatrix(sub, ids=common), matrix_path
 
     if table_path is None:
         raise BetweenRefused("informe --matrix ou --table")
-    tdf = pd.read_csv(table_path, sep="\t", index_col=0)
-    tdf.index = tdf.index.astype(str)
-    tdf.columns = tdf.columns.astype(str)
+    from .compositional import CompositionalRefused, load_feature_table
+
+    try:
+        # Same refusals as every other table reader (labels, non-numeric, NaN, inf, negatives).
+        tdf = load_feature_table(Path(table_path))
+    except CompositionalRefused as exc:
+        raise BetweenRefused(str(exc)) from None
 
     # Support either samples-as-columns (ASV_ID x sample) or samples-as-rows.
     col_matches = [s for s in sample_ids if s in tdf.columns]
@@ -302,6 +309,12 @@ def _load_distance_matrix(
         raise BetweenRefused("tabela tem menos de 3 amostras em comum com os metadados")
 
     counts = counts_df.to_numpy(dtype=float)
+    # Bray-Curtis, Jaccard and Dice are 0/0 between two zero-read samples.
+    zero = [sid for sid, tot in zip(common, counts.sum(axis=1).tolist()) if tot <= 0]
+    if zero and metric in ("braycurtis", "jaccard", "dice"):
+        raise BetweenRefused(
+            f"{metric} indefinido para amostras com total de leituras 0: {', '.join(zero[:10])} ({len(zero)} amostras)"
+        )
     dm = beta_diversity(metric, counts, ids=common)
     return dm, table_path
 
@@ -333,11 +346,12 @@ def run_between(
     if permutations < 1:
         raise BetweenRefused("permutations precisa ser >= 1")
 
-    meta_df = pd.read_csv(metadata_path, sep="\t")
+    meta_df = read_tsv(metadata_path, BetweenRefused)
     if meta_df.empty:
         raise BetweenRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta_df.columns), meta_df.columns[0])
     meta_df[id_col] = meta_df[id_col].astype(str)
+    refuse_duplicate_ids(meta_df[id_col], BetweenRefused)
     meta_df = meta_df.set_index(id_col)
 
     effective_strata = strata_col if strata_col is not None else (study_col if stratified else None)

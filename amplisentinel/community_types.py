@@ -33,6 +33,7 @@ from scipy import cluster, spatial
 from .batch_audit import _cramers_v, _silhouette_from_dist
 from .bio_export import BioExportRefused, _load_counts_or_qza
 from .common import (
+    load_distance_matrix,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -453,19 +454,9 @@ def run_community_types(
         }
     else:
         assert dist_path is not None
-        if not dist_path.is_file():
-            raise CommunityTypesRefused(f"matriz de distância não encontrada: {dist_path}")
-        ddf = pd.read_csv(dist_path, sep="\t", index_col=0)
-        ddf.index = ddf.index.astype(str)
-        ddf.columns = ddf.columns.astype(str)
-        if ddf.shape[0] != ddf.shape[1] or list(ddf.index) != list(ddf.columns):
-            raise CommunityTypesRefused("matriz de distância precisa ser quadrada com linhas e colunas idênticas")
+        ddf = load_distance_matrix(dist_path, CommunityTypesRefused)
         samples = list(ddf.index)
         dist_mat = ddf.to_numpy(dtype=float)
-        if np.isnan(dist_mat).any() or (dist_mat < -1e-12).any():
-            raise CommunityTypesRefused("matriz de distância contém NaN ou valores negativos")
-        dist_mat = 0.5 * (dist_mat + dist_mat.T)
-        np.fill_diagonal(dist_mat, 0.0)
         source_info = {
             "kind": "distance_matrix",
             "path": str(dist_path),

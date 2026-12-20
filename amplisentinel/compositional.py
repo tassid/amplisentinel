@@ -22,6 +22,8 @@ import numpy as np
 import pandas as pd
 
 from .common import (
+    check_header_labels,
+    read_tsv,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -45,14 +47,14 @@ def load_feature_table(
     """Load a TSV feature table as (taxa x samples) float DataFrame."""
     if not table_path.exists():
         raise CompositionalRefused(f"tabela de abundância não encontrada: {table_path}")
-    df = pd.read_csv(table_path, sep="\t", index_col=0)
+    df = read_tsv(table_path, CompositionalRefused, index_col=0)
     if df.empty or df.shape[1] == 0:
         raise CompositionalRefused("tabela de abundância vazia")
-    # pandas silently renames repeated header labels ("S1" -> "S1.1"), so read the raw header.
-    raw_header = [str(v) for v in pd.read_csv(table_path, sep="\t", header=None, nrows=1).iloc[0, 1:].tolist()]
-    dup_header = sorted({h for h in raw_header if raw_header.count(h) > 1})
-    if dup_header:
-        raise CompositionalRefused(f"tabela contém rótulos de coluna repetidos: {', '.join(dup_header[:10])}")
+    # pandas silently renames repeated ("S1" -> "S1.1") and empty ("" -> "Unnamed: N")
+    # header labels, so check the raw header line.
+    check_header_labels(table_path, CompositionalRefused)
+    if df.index.isna().any() or (df.index.astype(str).str.strip() == "").any():
+        raise CompositionalRefused("tabela contém rótulos de linha vazios")
     df.index = df.index.astype(str)
     df.columns = df.columns.astype(str)
     dup_index = sorted(set(df.index[df.index.duplicated()].tolist()))

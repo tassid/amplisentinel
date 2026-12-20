@@ -81,7 +81,7 @@ from . import inventory as inv
 from . import queries as q
 from . import run as run_worker
 from .cli_help import fill_missing_help
-from .common import safe_prefix
+from .common import input_file_error_message, safe_prefix
 from .ext import ToolError
 from .runs import ConfigError
 from .state import TransitionError
@@ -2940,6 +2940,14 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except (WorkspaceError, ConfigError, ToolError) as exc:
         print(f"erro: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        # Safety net for input files read outside the shared loaders: non-UTF-8,
+        # empty or malformed TSV. Any other exception propagates unchanged.
+        msg = input_file_error_message("arquivo de entrada", exc)
+        if msg is None:
+            raise
+        print(f"recusado: {msg}", file=sys.stderr)
         return 2
 
 

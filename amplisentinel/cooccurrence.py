@@ -35,14 +35,36 @@ class CooccurrenceRefused(Exception):
     """Co-occurrence network calculation could not start."""
 
 
+def _defined_pairs(X: np.ndarray, iu: np.ndarray, ju: np.ndarray) -> np.ndarray:
+    """Mask of feature pairs whose correlation is defined (both rows vary across samples).
+
+    A zero-variance row makes Pearson/Spearman 0/0; such pairs are left out of the
+    test family (and of the BH correction) instead of being counted as r=0, p=1.
+    """
+    const = np.ptp(X, axis=1) <= 1e-12
+    return ~(const[iu] | const[ju])
+
+
+def _bh_on_defined(raw_p: list[float], defined: np.ndarray) -> list[float]:
+    """BH-adjust only the defined pairs; undefined pairs get NaN."""
+    q = [float("nan")] * len(raw_p)
+    idx = [k for k in range(len(raw_p)) if defined[k]]
+    if idx:
+        for k, qk in zip(idx, _bh_adjust([raw_p[k] for k in idx])):
+            q[k] = float(qk)
+    return q
+
+
 def _corr_and_pvalues(X: np.ndarray, method: str) -> tuple[np.ndarray, np.ndarray]:
     """Compute pairwise correlation matrix and two-sided p-value matrix for (n_features x n_samples)."""
     p, n = X.shape
-    if method == "clr_spearman":
-        ranked = np.apply_along_axis(stats.rankdata, 1, X)
-        R = np.corrcoef(ranked)
-    else:
-        R = np.corrcoef(X)
+    # Zero-variance rows give 0/0; callers exclude those pairs via _defined_pairs.
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if method == "clr_spearman":
+            ranked = np.apply_along_axis(stats.rankdata, 1, X)
+            R = np.corrcoef(ranked)
+        else:
+            R = np.corrcoef(X)
     R = np.nan_to_num(R, nan=0.0)
     R = np.clip(0.5 * (R + R.T), -1.0, 1.0)
     np.fill_diagonal(R, 1.0)
@@ -231,7 +253,9 @@ def run_cooccurrence(
     R, P = _corr_and_pvalues(X, method)
     iu, ju = np.triu_indices(p, k=1)
     raw_p = [float(P[i, j]) for i, j in zip(iu, ju)]
-    q_vals = _bh_adjust(raw_p)
+    defined = _defined_pairs(X, iu, ju)
+    q_vals = _bh_on_defined(raw_p, defined)
+    zero_var_ids = [feat_ids[i] for i in np.flatnonzero(np.ptp(X, axis=1) <= 1e-12)] if p else []
 
     # Optional bootstrap edge stability (resample samples with replacement)
     boot_counts = np.zeros(len(iu), dtype=int)
@@ -241,9 +265,10 @@ def run_cooccurrence(
             idx = rng.integers(0, n, size=n)
             Rb, Pb = _corr_and_pvalues(X[:, idx], method)
             pb_list = [float(Pb[i, j]) for i, j in zip(iu, ju)]
-            qb_list = _bh_adjust(pb_list)
+            defined_b = _defined_pairs(X[:, idx], iu, ju)
+            qb_list = _bh_on_defined(pb_list, defined_b)
             for k, (i, j) in enumerate(zip(iu, ju)):
-                if abs(float(Rb[i, j])) >= min_abs_corr and qb_list[k] <= max_fdr:
+                if defined_b[k] and abs(float(Rb[i, j])) >= min_abs_corr and qb_list[k] <= max_fdr:
                     boot_counts[k] += 1
 
     edges: list[dict[str, Any]] = []
@@ -255,6 +280,8 @@ def run_cooccurrence(
     w_deg = np.zeros(p, dtype=float)
 
     for k, (i, j) in enumerate(zip(iu, ju)):
+        if not defined[k]:
+            continue
         r_ij = float(R[i, j])
         q_ij = float(q_vals[k])
         if abs(r_ij) >= min_abs_corr and q_ij <= max_fdr:
@@ -370,6 +397,11 @@ def run_cooccurrence(
         "seed": int(seed),
         "samples_used": n,
         "taxa_before_filter": filt_stats["taxa_before"],
+        "zero_variance_taxa": zero_var_ids,
+        "zero_variance_taxa_count": len(zero_var_ids),
+        "pairs_total": len(iu),
+        "pairs_tested": int(defined.sum()),
+        "pairs_undefined": int(len(iu) - defined.sum()),
         "topology": topology,
         "source": source,
         "edges_table": {"path": str(edges_path), "sha256": edges_sha},
@@ -390,6 +422,8 @@ def run_cooccurrence(
             "bootstrap_reps": int(bootstrap_reps),
             "seed": int(seed),
             "topology": topology,
+            "pairs_tested": payload["pairs_tested"],
+            "pairs_undefined": payload["pairs_undefined"],
             "source": source,
             "edges_table": payload["edges_table"],
             "nodes_table": payload["nodes_table"],

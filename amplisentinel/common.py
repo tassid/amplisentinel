@@ -61,6 +61,123 @@ def safe_prefix(prefix: str | None, exc_cls: type[Exception] = ValueError) -> st
     return prefix
 
 
+def input_file_error_message(path: Path | str, exc: BaseException) -> str | None:
+    """Neutral refusal text for unreadable TSV input, or None for other errors.
+
+    Covers files that are not UTF-8 (for example Latin-1 exports), empty files
+    and rows with a different number of fields.
+    """
+    import pandas as pd
+
+    if isinstance(exc, UnicodeDecodeError):
+        bad = exc.object[exc.start : exc.start + 1].hex() if exc.object else "?"
+        return f"arquivo não está em UTF-8 (byte 0x{bad} na posição {exc.start}); codificação aceita: UTF-8: {path}"
+    if isinstance(exc, pd.errors.EmptyDataError):
+        return f"arquivo vazio: {path}"
+    if isinstance(exc, pd.errors.ParserError):
+        return f"arquivo TSV malformado ({str(exc).strip()}): {path}"
+    return None
+
+
+def read_tsv(path: Path, exc_cls: type[Exception] = ValueError, **kwargs: Any):
+    """``pd.read_csv(path, sep='\\t', **kwargs)`` that raises ``exc_cls`` for unreadable input."""
+    import pandas as pd
+
+    try:
+        return pd.read_csv(path, sep="\t", **kwargs)
+    except (UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+        raise exc_cls(input_file_error_message(path, exc)) from None
+
+
+def refuse_duplicate_ids(ids: Any, exc_cls: type[Exception], what: str = "metadados") -> None:
+    """Refuse repeated sample IDs (a repeated ID makes the sample-to-row mapping ambiguous)."""
+    import pandas as pd
+
+    idx = pd.Index([str(v) for v in ids])
+    dup = sorted(set(idx[idx.duplicated()].tolist()))
+    if dup:
+        raise exc_cls(f"IDs de amostra duplicados nos {what}: {dup[:10]}")
+
+
+def raw_header_labels(path: Path, sep: str = "\t") -> list[str]:
+    """Return the column labels of the first line exactly as written (no pandas renaming).
+
+    pandas turns an empty label into ``Unnamed: N`` and a repeated label ``S1``
+    into ``S1.1``; reading the raw line lets callers refuse both instead.
+    """
+    import csv
+
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        first = next(csv.reader(fh, delimiter=sep), [])
+    return [cell.strip() for cell in first]
+
+
+def check_header_labels(path: Path, exc_cls: type[Exception] = ValueError, sep: str = "\t") -> list[str]:
+    """Refuse empty or repeated column labels (the first column is the row-label column)."""
+    labels = raw_header_labels(path, sep)[1:]
+    empty = [i + 2 for i, lab in enumerate(labels) if lab == ""]
+    if empty:
+        cols = ", ".join(str(c) for c in empty[:10])
+        raise exc_cls(f"tabela contém rótulos de coluna vazios nas colunas: {cols}")
+    dup = sorted({lab for lab in labels if labels.count(lab) > 1})
+    if dup:
+        raise exc_cls(f"tabela contém rótulos de coluna repetidos: {', '.join(dup[:10])}")
+    return labels
+
+
+def load_distance_matrix(path: Path, exc_cls: type[Exception] = ValueError):
+    """Load a square TSV distance matrix strictly and return it as a float DataFrame.
+
+    Refuses: missing file, empty, non-square, empty or repeated labels, row and
+    column label sets that differ, non-numeric cells, NaN or infinity, negative
+    values, asymmetry or a non-zero diagonal beyond ``1e-6 * max(1, max|d|)``.
+    Columns are reordered to the row order; values within the tolerance are
+    symmetrised and the diagonal is set to exactly 0.
+    """
+    import numpy as np
+    import pandas as pd
+
+    if not path.is_file():
+        raise exc_cls(f"matriz de distância não encontrada: {path}")
+    df = read_tsv(path, exc_cls, index_col=0)
+    if df.empty or df.shape[0] != df.shape[1]:
+        raise exc_cls(f"matriz de distância precisa ser quadrada e não vazia ({df.shape[0]}x{df.shape[1]}): {path}")
+    check_header_labels(path, exc_cls)
+    if df.index.isna().any() or (df.index.astype(str).str.strip() == "").any():
+        raise exc_cls(f"matriz de distância contém rótulos de linha vazios: {path}")
+    df.index = df.index.astype(str)
+    df.columns = df.columns.astype(str)
+    dup = sorted(set(df.index[df.index.duplicated()].tolist()))
+    if dup:
+        raise exc_cls(f"matriz de distância contém rótulos repetidos: {', '.join(dup[:10])}")
+    if set(df.index) != set(df.columns):
+        only_rows = sorted(set(df.index) - set(df.columns))[:5]
+        only_cols = sorted(set(df.columns) - set(df.index))[:5]
+        raise exc_cls(
+            f"linhas e colunas da matriz de distância diferem (só nas linhas: {only_rows}; "
+            f"só nas colunas: {only_cols}): {path}"
+        )
+    df = df.loc[df.index, df.index]
+    try:
+        mat = df.apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+    except (ValueError, TypeError) as exc:
+        raise exc_cls(f"matriz de distância contém valores não numéricos: {exc}") from None
+    if not np.all(np.isfinite(mat)):
+        raise exc_cls(f"matriz de distância contém NaN ou infinito: {path}")
+    if np.min(mat) < -1e-9:
+        raise exc_cls(f"matriz de distância contém valores negativos (min = {float(np.min(mat)):.6g}): {path}")
+    tol = 1e-6 * max(1.0, float(np.max(np.abs(mat))))
+    asym = float(np.max(np.abs(mat - mat.T)))
+    if asym > tol:
+        raise exc_cls(f"matriz de distância não é simétrica (max |d_ij - d_ji| = {asym:.6g}): {path}")
+    diag = float(np.max(np.abs(np.diag(mat))))
+    if diag > tol:
+        raise exc_cls(f"diagonal da matriz de distância não é zero (max |d_ii| = {diag:.6g}): {path}")
+    mat = 0.5 * (mat + mat.T)
+    np.fill_diagonal(mat, 0.0)
+    return pd.DataFrame(mat, index=df.index, columns=df.index)
+
+
 def utc_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
