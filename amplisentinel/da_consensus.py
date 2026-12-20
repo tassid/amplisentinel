@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 _FEATURE_COLS = ("feature_id", "feature", "taxon", "asv_id", "asv", "genus", "id")
@@ -44,7 +44,7 @@ def _find_col(cols: list[str], candidates: tuple[str, ...]) -> str | None:
 def _load_da_table(name: str, path: Path) -> pd.DataFrame:
     if not path.exists():
         raise ConsensusRefused(f"tabela do método '{name}' não encontrada: {path}")
-    df = pd.read_csv(path, sep="\t")
+    df = read_tsv(path, ConsensusRefused)
     if df.empty:
         raise ConsensusRefused(f"tabela do método '{name}' está vazia: {path}")
 

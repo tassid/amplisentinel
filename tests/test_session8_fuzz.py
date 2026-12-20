@@ -838,3 +838,31 @@ def test_meta_effect_data_table_refuses_latin1(tmp_path: Path) -> None:
     with pytest.raises(meta_effect.MetaEffectRefused, match="não está em UTF-8"):
         meta_effect.run_meta_effect(ws, table_path=t, metadata_path=f["ok"], study_col="study", group_col="group",
                                     reference="A", target_level="B")
+
+
+def test_da_consensus_refuses_unreadable_method_table(tmp_path: Path) -> None:
+    from amplisentinel import da_consensus
+
+    ws = _ws(tmp_path)
+    ok = tmp_path / "ok.tsv"
+    ok.write_text("feature\tlog2fc\tqvalue\nF1\t1.0\t0.01\n", encoding="utf-8")
+    bad = tmp_path / "bad.tsv"
+    bad.write_bytes("feature\tlog2fc\tqvalue\nFção\t1.0\t0.01\n".encode("latin-1"))
+    empty = tmp_path / "empty.tsv"
+    empty.write_bytes(b"")
+    with pytest.raises(da_consensus.ConsensusRefused, match="não está em UTF-8"):
+        da_consensus.run_da_consensus(ws, method_tables={"a": ok, "b": bad})
+    with pytest.raises(da_consensus.ConsensusRefused, match="arquivo vazio"):
+        da_consensus.run_da_consensus(ws, method_tables={"a": ok, "b": empty})
+
+
+def test_metadata_check_table_ids_refuse_unreadable_table(tmp_path: Path) -> None:
+    from amplisentinel import metadata_check
+
+    bad = tmp_path / "t.tsv"
+    bad.write_bytes("id\tSção\nF1\t3\n".encode("latin-1"))
+    with pytest.raises(metadata_check.MetadataRefused, match="não está em UTF-8"):
+        metadata_check._table_sample_ids(bad, {"S1"})
+    bad.write_bytes(b"")
+    with pytest.raises(metadata_check.MetadataRefused, match="arquivo vazio"):
+        metadata_check._table_sample_ids(bad, {"S1"})
