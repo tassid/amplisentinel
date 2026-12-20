@@ -36,6 +36,7 @@ from amplisentinel import (
     common,
     community_types,
     compositional,
+    confounders,
     cooccurrence,
     core_microbiome,
     diff_abund,
@@ -43,6 +44,9 @@ from amplisentinel import (
     env_gradient,
     indval,
     longitudinal,
+    meta_effect,
+    metadata_reconcile,
+    mixs_export,
     niche_audit,
     ordination,
     outlier_audit,
@@ -762,3 +766,75 @@ def test_power_precomputed_csv_matrix_still_accepted(tmp_path: Path) -> None:
                           matrix_path=d, permutations=19)
     assert isinstance(res, dict)
     assert ws.ledger.verify().ok
+
+
+def _third_wave_table(tmp_path: Path) -> Path:
+    rng = np.random.default_rng(1)
+    s = [f"S{i}" for i in range(12)]
+    t = tmp_path / "t.tsv"
+    pd.DataFrame(rng.poisson(20, (8, 12)) + 1, index=[f"F{j}" for j in range(8)], columns=s).to_csv(t, sep="\t")
+    return t
+
+
+THIRD_WAVE = {
+    "cooccurrence_compare": (
+        cooccurrence.CooccurrenceRefused,
+        lambda ws, t, m: cooccurrence.run_cooccurrence_compare(
+            ws, table_path=t, metadata_path=m, group_col="group", permutations=19),
+    ),
+    "meta_effect_table": (
+        meta_effect.MetaEffectRefused,
+        lambda ws, t, m: meta_effect.run_meta_effect(ws, table_path=t, metadata_path=m, study_col="study",
+                                                     group_col="group", reference="A", target_level="B"),
+    ),
+    "meta_effect_effects": (
+        meta_effect.MetaEffectRefused,
+        lambda ws, t, m: meta_effect.run_meta_effect(ws, effects_table_path=m),
+    ),
+    "metadata_reconcile": (
+        metadata_reconcile.MetadataReconcileRefused,
+        lambda ws, t, m: metadata_reconcile.run_metadata_reconcile(ws, metadata_path=m),
+    ),
+    "metadata_reconcile_ena": (
+        metadata_reconcile.MetadataReconcileRefused,
+        lambda ws, t, m: metadata_reconcile.run_metadata_reconcile(ws, metadata_path=t.parent / "m_ok.tsv",
+                                                                   ena_table_path=m),
+    ),
+    "mixs_export": (
+        mixs_export.MixsExportRefused,
+        lambda ws, t, m: mixs_export.run_mixs_export(ws, metadata_path=m),
+    ),
+    "confounders": (
+        confounders.ConfoundersRefused,
+        lambda ws, t, m: confounders.run_confounders(ws, metadata_path=m, target_col="group"),
+    ),
+}
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("module", sorted(THIRD_WAVE))
+def test_third_wave_readers_refuse_unreadable_input(tmp_path: Path, module: str) -> None:
+    refused_cls, job = THIRD_WAVE[module]
+    ws = _ws(tmp_path)
+    f = _second_wave_inputs(tmp_path)
+    t = _third_wave_table(tmp_path)
+    try:
+        job(ws, t, f["ok"])
+    except refused_cls as exc:  # the plain file may be refused for content; never as unreadable
+        assert "UTF-8" not in str(exc) and "arquivo vazio" not in str(exc)
+    with pytest.raises(refused_cls, match="não está em UTF-8"):
+        job(ws, t, f["latin1"])
+    with pytest.raises(refused_cls, match="arquivo vazio"):
+        job(ws, t, f["empty"])
+    assert ws.ledger.verify().ok
+
+
+def test_meta_effect_data_table_refuses_latin1(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    f = _second_wave_inputs(tmp_path)
+    t = _third_wave_table(tmp_path)
+    t.write_bytes(t.read_text(encoding="utf-8").replace("F0", "Fção", 1).encode("latin-1"))
+    with pytest.raises(meta_effect.MetaEffectRefused, match="não está em UTF-8"):
+        meta_effect.run_meta_effect(ws, table_path=t, metadata_path=f["ok"], study_col="study", group_col="group",
+                                    reference="A", target_level="B")

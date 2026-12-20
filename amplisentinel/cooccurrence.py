@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .permdisp import _bh_adjust
 from .workspace import Workspace
@@ -538,7 +538,7 @@ def run_cooccurrence_compare(
         raise CooccurrenceRefused(str(exc)) from None
 
     sep_m = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    meta = pd.read_csv(metadata_path, sep=sep_m, dtype=str)
+    meta = read_tsv(metadata_path, CooccurrenceRefused, sep=sep_m, dtype=str)
     first_col = meta.columns[0]
     meta = meta.loc[~meta[first_col].astype(str).str.strip().str.startswith("#q2:")].copy()
     meta[first_col] = meta[first_col].astype(str).str.strip()

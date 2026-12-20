@@ -19,7 +19,7 @@ from typing import Any
 
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
@@ -49,7 +49,7 @@ def _load_ena_records(ws: Workspace, ena_table_path: Path | None) -> tuple[dict[
         if not ena_table_path.is_file():
             raise MetadataReconcileRefused(f"tabela ENA não encontrada: {ena_table_path}")
         sep = "\t" if ena_table_path.suffix.lower() in {".tsv", ".txt"} else ","
-        df = pd.read_csv(ena_table_path, sep=sep, dtype=str)
+        df = read_tsv(ena_table_path, MetadataReconcileRefused, sep=sep, dtype=str)
         if df.empty:
             raise MetadataReconcileRefused(f"tabela ENA vazia: {ena_table_path}")
         cols_lower = {c.lower().strip(): c for c in df.columns}
@@ -95,7 +95,7 @@ def run_metadata_reconcile(
         raise MetadataReconcileRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
     sep = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    meta_df = pd.read_csv(metadata_path, sep=sep, dtype=str, keep_default_na=True)
+    meta_df = read_tsv(metadata_path, MetadataReconcileRefused, sep=sep, dtype=str, keep_default_na=True)
     if meta_df.empty:
         raise MetadataReconcileRefused(f"metadados vazios: {metadata_path}")
     first_col = meta_df.columns[0]

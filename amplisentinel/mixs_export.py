@@ -17,7 +17,7 @@ from typing import Any
 
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 MIXS_PACKAGES: dict[str, dict[str, list[str]]] = {
@@ -131,7 +131,7 @@ def run_mixs_export(
         raise MixsExportRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
     sep = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = pd.read_csv(metadata_path, sep=sep, dtype=str, keep_default_na=True)
+    df = read_tsv(metadata_path, MixsExportRefused, sep=sep, dtype=str, keep_default_na=True)
     if df.empty or len(df.columns) < 1:
         raise MixsExportRefused(f"metadados vazios: {metadata_path}")
 
