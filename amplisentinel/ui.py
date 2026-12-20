@@ -25,6 +25,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -57,6 +58,14 @@ WS_ACTIONS: dict[str, tuple[str, list[str]]] = {
     "merge": ("merge", ["merge"]),
 }
 
+# Workspace level bioinformatics buttons (zero path args needed).
+BIOINFO_WS_ACTIONS: dict[str, tuple[str, list[str]]] = {
+    "region-compat": ("region-compat", ["region-compat"]),
+    "refdb-verify": ("refdb verify", ["refdb", "verify"]),
+    "asv-search": ("asv-search", ["asv-search"]),
+    "ml-audit": ("ml-audit", ["ml-audit"]),
+}
+
 # Run level buttons: label, argv with {run} replaced by the run name.
 RUN_ACTIONS: dict[str, tuple[str, list[str]]] = {
     "fetch": ("fetch", ["fetch", "{run}"]),
@@ -67,6 +76,18 @@ RUN_ACTIONS: dict[str, tuple[str, list[str]]] = {
     "publish": ("publish", ["publish", "{run}"]),
     "clean": ("clean", ["clean", "{run}"]),
 }
+
+BIOINFO_MIXS_PACKAGES = (
+    "none",
+    "mimarks-survey",
+    "mimarks-soil",
+    "mimarks-human",
+)
+BIOINFO_BETA_METRICS = ("braycurtis", "jaccard", "sorensen", "aitchison")
+BIOINFO_ZERO_METHODS = ("pseudocount", "multi_replace")
+BIOINFO_TAX_SCHEMES = ("none", "silva", "gtdb", "ncbi")
+BIOINFO_PERMDISP_CENTERS = ("median", "centroid")
+_COL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 
@@ -201,7 +222,10 @@ class JobManager:
 
 
 def _run_of(args: list[str]) -> str | None:
-    if args and args[0] in {"fetch", "run", "measure", "decontam", "publish", "clean", "move", "decide"}:
+    if args and args[0] in {
+        "fetch", "run", "measure", "decontam", "publish", "clean", "move", "decide",
+        "primers", "qc-profile",
+    }:
         return args[1] if len(args) > 1 else None
     return None
 
@@ -209,14 +233,226 @@ def _run_of(args: list[str]) -> str | None:
 # ---------------------------------------------------------------- commands
 
 
+def _ws_relative_file(ws: Workspace, raw: str, label: str) -> str:
+    rel = (raw or "").strip()
+    if not rel or rel.startswith("-") or "\x00" in rel:
+        raise UiRefused(f"{label} inválido: {raw!r}")
+    p = Path(rel)
+    if p.is_absolute():
+        raise UiRefused(f"{label} deve ser caminho relativo ao workspace: {rel}")
+    root = ws.root.resolve()
+    resolved = (ws.root / p).resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        raise UiRefused(f"{label} fora do workspace: {rel}") from None
+    if not resolved.is_file():
+        raise UiRefused(f"{label} não encontrado no workspace: {rel}")
+    return str(resolved)
+
+
+def _safe_int(raw: str, label: str, *, lo: int, hi: int, default: int | None = None) -> int:
+    s = (raw or "").strip()
+    if not s:
+        if default is not None:
+            return default
+        raise UiRefused(f"{label} obrigatório")
+    try:
+        val = int(s)
+    except ValueError:
+        raise UiRefused(f"{label} deve ser inteiro: {raw!r}") from None
+    if val < lo or val > hi:
+        raise UiRefused(f"{label} fora do intervalo [{lo}, {hi}]: {val}")
+    return val
+
+
+def _safe_float(raw: str, label: str, *, lo: float, hi: float, default: float | None = None) -> float:
+    s = (raw or "").strip()
+    if not s:
+        if default is not None:
+            return default
+        raise UiRefused(f"{label} obrigatório")
+    try:
+        val = float(s)
+    except ValueError:
+        raise UiRefused(f"{label} deve ser numérico: {raw!r}") from None
+    if val < lo or val > hi:
+        raise UiRefused(f"{label} fora do intervalo [{lo}, {hi}]: {val}")
+    return val
+
+
+def _safe_col(raw: str, label: str, *, default: str | None = None) -> str:
+    s = (raw or "").strip()
+    if not s:
+        if default is not None:
+            return default
+        raise UiRefused(f"{label} obrigatório")
+    if not _COL_NAME_RE.match(s):
+        raise UiRefused(f"{label} inválido: {raw!r}")
+    return s
+
+
+def _safe_col_list(raw: str, label: str, *, default: str) -> str:
+    s = (raw or "").strip() or default
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    if not parts:
+        raise UiRefused(f"{label} obrigatório")
+    for p in parts:
+        if not _COL_NAME_RE.match(p):
+            raise UiRefused(f"{label} contém coluna inválida: {p!r}")
+    return ",".join(parts)
+
+
 def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
     """Translate one form into argv. Raises UiRefused for anything not allowed."""
     known = set(ws.state.all()) | set(ws.configured_runs())
     if action in WS_ACTIONS:
         return list(WS_ACTIONS[action][1])
+    if action in BIOINFO_WS_ACTIONS:
+        return list(BIOINFO_WS_ACTIONS[action][1])
+    if action == "validate-metadata":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        mixs = form.get("mixs_package", "none")
+        if mixs not in BIOINFO_MIXS_PACKAGES:
+            raise UiRefused(f"mixs_package inválido: {mixs}")
+        return ["validate-metadata", "--metadata", meta_p, "--mixs-package", mixs]
+    if action == "confounders":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        target = _safe_col(form.get("target_col", ""), "target_col", default="diagnosis")
+        batches = _safe_col_list(form.get("batch_cols", ""), "batch_cols", default="study")
+        args = ["confounders", "--metadata", meta_p, "--target-col", target, "--batch-cols", batches]
+        if (form.get("numeric_cols") or "").strip():
+            nums = _safe_col_list(form.get("numeric_cols", ""), "numeric_cols", default="")
+            args += ["--numeric-cols", nums]
+        return args
+    if action == "taxonomy-check":
+        tax_p = _ws_relative_file(ws, form.get("taxonomy", ""), "taxonomy")
+        scheme = form.get("target_scheme", "none")
+        if scheme not in BIOINFO_TAX_SCHEMES:
+            raise UiRefused(f"target_scheme inválido: {scheme}")
+        return ["taxonomy-check", "--taxonomy", tax_p, "--target-scheme", scheme]
+    if action == "clr":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        prev = _safe_float(form.get("min_prevalence", ""), "min_prevalence", lo=0.0, hi=1.0, default=0.1)
+        zm = form.get("zero_method", "pseudocount")
+        if zm not in BIOINFO_ZERO_METHODS:
+            raise UiRefused(f"zero_method inválido: {zm}")
+        return ["clr", "--table", tbl_p, "--min-prevalence", str(prev), "--zero-method", zm]
+    if action == "alpha":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        depth = _safe_int(form.get("depth", ""), "depth", lo=0, hi=10_000_000, default=0)
+        iters = _safe_int(form.get("iterations", ""), "iterations", lo=1, hi=500, default=10)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return ["alpha", "--table", tbl_p, "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed)]
+    if action == "alpha-lmm":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        preds = _safe_col_list(form.get("predictors", ""), "predictors", default="")
+        group = _safe_col(form.get("group_col", ""), "group_col", default="study")
+        args = ["alpha-lmm", "--metadata", meta_p, "--predictors", preds, "--group-col", group]
+        if (form.get("alpha_table") or "").strip():
+            args += ["--alpha-table", _ws_relative_file(ws, form.get("alpha_table", ""), "alpha_table")]
+        return args
+    if action == "rarefaction-curve":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        steps = _safe_int(form.get("steps", ""), "steps", lo=2, hi=200, default=10)
+        iters = _safe_int(form.get("iterations", ""), "iterations", lo=1, hi=500, default=10)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "rarefaction-curve", "--table", tbl_p, "--steps", str(steps),
+            "--iterations", str(iters), "--seed", str(seed),
+        ]
+    if action == "meta-effect":
+        eff_p = _ws_relative_file(ws, form.get("effects_table", ""), "effects_table")
+        min_st = _safe_int(form.get("min_studies", ""), "min_studies", lo=2, hi=1000, default=2)
+        return ["meta-effect", "--effects-table", eff_p, "--min-studies", str(min_st)]
+    if action == "phylo":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        tree_p = _ws_relative_file(ws, form.get("tree", ""), "tree")
+        depth = _safe_int(form.get("depth", ""), "depth", lo=0, hi=10_000_000, default=0)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = ["phylo", "--table", tbl_p, "--tree", tree_p, "--depth", str(depth), "--seed", str(seed)]
+        if form.get("prune_missing") == "yes":
+            args.append("--prune-missing")
+        if form.get("midpoint_root") == "yes":
+            args.append("--midpoint-root")
+        return args
+    if action == "seq-qc":
+        fa_p = _ws_relative_file(ws, form.get("fasta", ""), "fasta")
+        hp = _safe_int(form.get("homopolymer_min", ""), "homopolymer_min", lo=2, hi=100, default=6)
+        return ["seq-qc", "--fasta", fa_p, "--homopolymer-min", str(hp)]
+    if action == "mixs-export":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        pkg = form.get("package", "mimarks-survey")
+        if pkg not in ("mimarks-survey", "mimarks-soil", "mimarks-human"):
+            raise UiRefused(f"pacote MIxS inválido: {pkg}")
+        layout = form.get("layout", "paired")
+        if layout not in ("paired", "single"):
+            raise UiRefused(f"layout inválido: {layout}")
+        return ["mixs-export", "--metadata", meta_p, "--package", pkg, "--layout", layout]
+    if action == "metadata-reconcile":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        args = ["metadata-reconcile", "--metadata", meta_p]
+        if (form.get("ena_table") or "").strip():
+            args += ["--ena-table", _ws_relative_file(ws, form.get("ena_table", ""), "ena_table")]
+        return args
+    if action == "cooccurrence-compare":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        group = _safe_col(form.get("group_col", ""), "group_col", default="diagnosis")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=2000, default=99)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "cooccurrence-compare", "--table", tbl_p, "--metadata", meta_p,
+            "--group-col", group, "--permutations", str(perms), "--seed", str(seed),
+        ]
+    if action == "beta":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        metric = form.get("metric", "braycurtis")
+        if metric not in BIOINFO_BETA_METRICS:
+            raise UiRefused(f"métrica beta inválida: {metric}")
+        depth = _safe_int(form.get("depth", ""), "depth", lo=0, hi=10_000_000, default=0)
+        iters = _safe_int(form.get("iterations", ""), "iterations", lo=1, hi=500, default=10)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "beta", "--table", tbl_p, "--metric", metric,
+            "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed),
+        ]
+    if action == "permdisp":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        group = _safe_col(form.get("group_col", ""), "group_col", default="diagnosis")
+        metric = form.get("metric", "braycurtis")
+        if metric not in BIOINFO_BETA_METRICS:
+            raise UiRefused(f"métrica permdisp inválida: {metric}")
+        center = form.get("center", "median")
+        if center not in BIOINFO_PERMDISP_CENTERS:
+            raise UiRefused(f"center inválido: {center}")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=9, hi=99999, default=999)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = [
+            "permdisp", "--table", tbl_p, "--metadata", meta_p,
+            "--group-col", group, "--metric", metric, "--center", center,
+            "--permutations", str(perms), "--seed", str(seed),
+        ]
+        if (form.get("strata_col") or "").strip():
+            args += ["--strata-col", _safe_col(form.get("strata_col", ""), "strata_col")]
+        if form.get("pairwise") == "yes":
+            args.append("--pairwise")
+        return args
+
     run = form.get("run", "")
     if run not in known:
         raise UiRefused(f"corrida desconhecida neste workspace: {run}")
+    if action == "primers":
+        max_reads = _safe_int(form.get("max_reads", ""), "max_reads", lo=10, hi=200_000, default=2000)
+        return ["primers", run, "--max-reads", str(max_reads)]
+    if action == "qc-profile":
+        max_reads = _safe_int(form.get("max_reads", ""), "max_reads", lo=10, hi=200_000, default=5000)
+        args = ["qc-profile", run, "--max-reads", str(max_reads)]
+        if (form.get("amplicon_length") or "").strip():
+            amp = _safe_int(form.get("amplicon_length", ""), "amplicon_length", lo=50, hi=5000)
+            args += ["--amplicon-length", str(amp)]
+        return args
     if action in RUN_ACTIONS:
         args = [a.replace("{run}", run) for a in RUN_ACTIONS[action][1]]
         if action == "fetch":
@@ -278,8 +514,8 @@ def _page(ws: Workspace, title: str, body: str, refresh: bool = False) -> str:
         "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
         f"{meta}{icon}<title>{_esc(title)} | AmpliSentinel {_esc(ws.name)}</title><style>{CSS}</style></head><body>"
         f"<header>{logo}<b>AmpliSentinel</b><span>{_esc(ws.name)}</span>"
-        '<a href="/">corridas</a><a href="/ledger">ledger</a><a href="/jobs">comandos</a>'
-        '<a href="/report">relatório</a>'
+        '<a href="/">corridas</a><a href="/bioinfo">bioinfo</a><a href="/ledger">ledger</a>'
+        '<a href="/jobs">comandos</a><a href="/report">relatório</a>'
         f'<span style="margin-left:auto;font-size:12px">v{_esc(__version__)} 127.0.0.1</span></header>'
         f"<main><h2>{_esc(title)}</h2>{body}</main></body></html>"
     )
@@ -403,6 +639,221 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
     return _page(ws, f"Corrida {run}", body, refresh=jobs.running() is not None)
 
 
+def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> str:
+    cat = q.bioinfo_catalog(ws)
+    states = ws.state.all()
+    known_runs = set(states) | set(ws.configured_runs())
+    runs_sorted = sorted(known_runs)
+
+    ws_btns = "".join(_form(token, k, lbl) for k, (lbl, _) in BIOINFO_WS_ACTIONS.items())
+
+    run_forms = ""
+    if runs_sorted:
+        run_opts = "".join(f'<option value="{_esc(r)}">{_esc(r)}</option>' for r in runs_sorted)
+        run_forms = (
+            _form(
+                token,
+                "primers",
+                "primers",
+                extra=f'<select name="run">{run_opts}</select> '
+                '<label>max_reads <input name="max_reads" value="2000" size="6"></label> ',
+            )
+            + _form(
+                token,
+                "qc-profile",
+                "qc-profile",
+                extra=f'<select name="run">{run_opts}</select> '
+                '<label>max_reads <input name="max_reads" value="5000" size="6"></label> '
+                '<label>amplicon_length <input name="amplicon_length" value="" size="5" placeholder="opcional"></label> ',
+            )
+        )
+    else:
+        run_forms = "<p>nenhuma corrida configurada neste workspace</p>"
+
+    mixs_opts = "".join(f'<option value="{_esc(p)}">{_esc(p)}</option>' for p in BIOINFO_MIXS_PACKAGES)
+    beta_opts = "".join(f'<option value="{_esc(m)}">{_esc(m)}</option>' for m in BIOINFO_BETA_METRICS)
+    zm_opts = "".join(f'<option value="{_esc(z)}">{_esc(z)}</option>' for z in BIOINFO_ZERO_METHODS)
+    tax_opts = "".join(f'<option value="{_esc(t)}">{_esc(t)}</option>' for t in BIOINFO_TAX_SCHEMES)
+    center_opts = "".join(f'<option value="{_esc(c)}">{_esc(c)}</option>' for c in BIOINFO_PERMDISP_CENTERS)
+
+    file_forms = "<br>".join(
+        [
+            _form(
+                token,
+                "validate-metadata",
+                "validate-metadata",
+                extra='<label>metadata (relativo) <input name="metadata" placeholder="metadata.tsv" required></label> '
+                f'<label>MIxS <select name="mixs_package">{mixs_opts}</select></label> ',
+            ),
+            _form(
+                token,
+                "confounders",
+                "confounders",
+                extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>target <input name="target_col" value="diagnosis" size="10"></label> '
+                '<label>batches <input name="batch_cols" value="study" size="12"></label> ',
+            ),
+            _form(
+                token,
+                "taxonomy-check",
+                "taxonomy-check",
+                extra='<label>taxonomy <input name="taxonomy" placeholder="taxonomy.tsv" required></label> '
+                f'<label>scheme <select name="target_scheme">{tax_opts}</select></label> ',
+            ),
+            _form(
+                token,
+                "clr",
+                "clr",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>min_prev <input name="min_prevalence" value="0.1" size="5"></label> '
+                f'<label>zeros <select name="zero_method">{zm_opts}</select></label> ',
+            ),
+            _form(
+                token,
+                "alpha",
+                "alpha",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>depth <input name="depth" value="0" size="6"></label> '
+                '<label>iter <input name="iterations" value="10" size="4"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "alpha-lmm",
+                "alpha-lmm",
+                extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>predictors <input name="predictors" placeholder="diagnosis,age" required size="14"></label> '
+                '<label>group <input name="group_col" value="study" size="8"></label> ',
+            ),
+            _form(
+                token,
+                "rarefaction-curve",
+                "rarefaction-curve",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>steps <input name="steps" value="10" size="4"></label> '
+                '<label>iter <input name="iterations" value="10" size="4"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "meta-effect",
+                "meta-effect",
+                extra='<label>effects_table <input name="effects_table" placeholder="effects.tsv" required></label> '
+                '<label>min_studies <input name="min_studies" value="2" size="4"></label> ',
+            ),
+            _form(
+                token,
+                "phylo",
+                "phylo",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>tree <input name="tree" placeholder="tree.nwk" required></label> '
+                '<label>depth <input name="depth" value="0" size="5"></label> '
+                '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> ',
+            ),
+            _form(
+                token,
+                "seq-qc",
+                "seq-qc",
+                extra='<label>fasta <input name="fasta" placeholder="asvs.fasta" required></label> '
+                '<label>homopol_min <input name="homopolymer_min" value="6" size="4"></label> ',
+            ),
+            _form(
+                token,
+                "mixs-export",
+                "mixs-export",
+                extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>package <select name="package"><option value="mimarks-survey">mimarks-survey</option>'
+                '<option value="mimarks-soil">mimarks-soil</option><option value="mimarks-human">mimarks-human</option></select></label> ',
+            ),
+            _form(
+                token,
+                "metadata-reconcile",
+                "metadata-reconcile",
+                extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>ena_table <input name="ena_table" placeholder="opcional" size="12"></label> ',
+            ),
+            _form(
+                token,
+                "cooccurrence-compare",
+                "cooccurrence-compare",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>group <input name="group_col" value="diagnosis" size="10"></label> '
+                '<label>perms <input name="permutations" value="99" size="4"></label> ',
+            ),
+            _form(
+                token,
+                "beta",
+                "beta",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                f'<label>metric <select name="metric">{beta_opts}</select></label> '
+                '<label>depth <input name="depth" value="0" size="6"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "permdisp",
+                "permdisp",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>group <input name="group_col" value="diagnosis" size="10"></label> '
+                f'<label>metric <select name="metric">{beta_opts}</select></label> '
+                f'<label>center <select name="center">{center_opts}</select></label> '
+                '<label>perms <input name="permutations" value="999" size="5"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                '<label><input type="checkbox" name="pairwise" value="yes"> pairwise</label> ',
+            ),
+        ]
+    )
+
+    cat_rows = "".join(
+        f'<tr><td><code>{_esc(a["kind"])}</code></td>'
+        f'<td><a href="/bioinfo/artifact/{_esc(a["stem"])}"><code>{_esc(a["stem"])}</code></a></td>'
+        f'<td>{_esc(a.get("run") or a.get("metric") or a.get("prefix") or "")}</td>'
+        f'<td><code>{_esc((a["source"].get("sha256") or "")[:16])}</code></td></tr>'
+        for a in cat["artifacts"]
+    )
+    cat_tbl = (
+        "<table><tr><th>tipo</th><th>artefato</th><th>escopo</th><th>sha256 (16)</th></tr>"
+        f"{cat_rows}</table>"
+        if cat_rows
+        else "<p>nenhum artefato de bioinformática registrado neste workspace</p>"
+    )
+
+    rendered_sections, _ = report._render_bioinfo_sections(ws, known_runs)
+    visuals = "\n".join(rendered_sections) if rendered_sections else "<p>sem resultados registrados</p>"
+
+    body = (
+        (f'<p class="msg">{_esc(msg)}</p>' if msg else "")
+        + _running_note(jobs)
+        + f"<fieldset><legend>comandos de bioinformática do workspace</legend>{ws_btns}</fieldset>"
+        + f"<fieldset><legend>inspeção FASTQ por corrida</legend>{run_forms}</fieldset>"
+        + f"<fieldset><legend>análises sobre arquivos do workspace (caminhos relativos ao workspace)</legend>{file_forms}</fieldset>"
+        + f"<h3>artefatos registrados ({cat['total_artifacts']})</h3>"
+        + cat_tbl
+        + _source(cat["source"])
+        + "<h3>tabelas e gráficos registrados</h3>"
+        + visuals
+    )
+    return _page(ws, "Bioinformática", body, refresh=jobs.running() is not None)
+
+
+def page_bioinfo_artifact(ws: Workspace, stem: str) -> str:
+    safe_stem = q._check_safe_token(stem, "artefato")
+    if safe_stem == "refdb":
+        path = ws.home / "refdb.json"
+    elif safe_stem == "folds":
+        path = ws.home / "ml" / "folds.json"
+    else:
+        path = q._safe_metrics_path(ws, f"{safe_stem}.json")
+    if not path.is_file():
+        raise q.QueryError(f"artefato não encontrado neste workspace: {safe_stem}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    src = q._source(path)
+    body = f'<p><a href="/bioinfo">voltar para bioinfo</a></p><pre>{_json(data)}</pre>' + _source(src)
+    return _page(ws, f"Artefato {safe_stem}", body)
+
+
 def page_ledger(ws: Workspace) -> str:
     ver = q.ledger_verify(ws)
     tail = q.ledger_tail(ws, 100)
@@ -519,6 +970,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 self._send(200, page_home(ws, srv.token, srv.jobs))
+            elif path == "/bioinfo":
+                self._send(200, page_bioinfo(ws, srv.token, srv.jobs))
+            elif path.startswith("/bioinfo/artifact/"):
+                self._send(200, page_bioinfo_artifact(ws, path[len("/bioinfo/artifact/"):]))
             elif path.startswith("/run/"):
                 self._send(200, page_run(ws, srv.token, srv.jobs, path[len("/run/"):]))
             elif path == "/ledger":

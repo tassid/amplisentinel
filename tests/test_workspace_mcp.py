@@ -68,6 +68,17 @@ def test_mcp_tools_are_read_only_and_scoped(tmp_path):
             "inventory", "ledger_tail", "ledger_verify", "errors",
             "reconciliation", "fetch_manifest", "process_events",
             "between_metrics", "folds",
+            "bioinfo_catalog", "permdisp_metrics", "primers_report",
+            "qc_profile_report", "metadata_validation", "confounders_report",
+            "taxonomy_check_report", "region_compat_report", "refdb_registry",
+            "clr_report", "alpha_diversity", "alpha_lmm_report",
+            "rarefaction_curve_report", "beta_diversity",
+            "diff_abund_report", "da_consensus_report", "indval_report",
+            "cooccurrence_report", "cooccurrence_compare_report", "functional_report", "mags_report",
+            "asv_search_report", "ml_audit_report",
+            "meta_effect_report", "power_report",
+            "phylo_report", "seq_qc_report",
+            "mixs_export_report", "metadata_reconcile_report",
         }
         forbidden_param_names = ("path", "file", "dir", "folder")
         for t in tools:

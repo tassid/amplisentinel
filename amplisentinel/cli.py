@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    alpha_lmm,
     asv_search,
     between,
     compositional,
@@ -34,17 +35,24 @@ from . import (
     mags,
     measure,
     merge,
+    meta_effect,
     metadata_check,
+    metadata_reconcile,
+    mixs_export,
     ml,
     ml_audit,
     permdisp,
+    phylo,
+    power,
     primers,
     publish,
     qc_profile,
+    rarefaction,
     reconcile,
     refdb,
     region_compat,
     report,
+    seq_qc,
     serve_all,
     taxonomy,
 )
@@ -197,6 +205,7 @@ def cmd_show(args) -> int:
         "fetch-manifest": lambda: q.fetch_manifest(ws, args.arg),
         "process-events": lambda: q.process_events(ws, args.arg),
         "between": lambda: q.between_metrics(ws),
+        "bioinfo-catalog": lambda: q.bioinfo_catalog(ws),
         "permdisp": lambda: q.permdisp_metrics(ws),
         "primers": lambda: q.primers_report(ws, args.arg),
         "qc-profile": lambda: q.qc_profile_report(ws, args.arg),
@@ -207,15 +216,24 @@ def cmd_show(args) -> int:
         "refdb": lambda: q.refdb_registry(ws),
         "clr": lambda: q.clr_report(ws, args.arg),
         "alpha": lambda: q.alpha_diversity(ws),
+        "alpha-lmm": lambda: q.alpha_lmm_report(ws),
+        "rarefaction-curve": lambda: q.rarefaction_curve_report(ws),
         "beta": lambda: q.beta_diversity(ws, args.arg),
         "diff-abund": lambda: q.diff_abund_report(ws, args.arg),
         "da-consensus": lambda: q.da_consensus_report(ws),
         "indval": lambda: q.indval_report(ws),
         "cooccurrence": lambda: q.cooccurrence_report(ws),
+        "cooccurrence-compare": lambda: q.cooccurrence_compare_report(ws),
         "functional": lambda: q.functional_report(ws, args.arg),
         "mags": lambda: q.mags_report(ws),
         "asv-search": lambda: q.asv_search_report(ws),
         "ml-audit": lambda: q.ml_audit_report(ws),
+        "meta-effect": lambda: q.meta_effect_report(ws),
+        "power": lambda: q.power_report(ws),
+        "phylo": lambda: q.phylo_report(ws),
+        "seq-qc": lambda: q.seq_qc_report(ws, args.arg),
+        "mixs-export": lambda: q.mixs_export_report(ws),
+        "metadata-reconcile": lambda: q.metadata_reconcile_report(ws),
         "folds": lambda: q.folds(ws),
     }[args.what]
     try:
@@ -679,6 +697,148 @@ def cmd_alpha(args) -> int:
     return 0
 
 
+def cmd_alpha_lmm(args) -> int:
+    ws = _ws(args)
+    preds = [p.strip() for p in args.predictors.split(",") if p.strip()]
+    mets = [m.strip() for m in args.metrics.split(",") if m.strip()] if args.metrics else None
+    nums = [n.strip() for n in args.numeric_predictors.split(",") if n.strip()] if args.numeric_predictors else None
+    try:
+        res = alpha_lmm.run_alpha_lmm(
+            ws,
+            metadata_path=Path(args.metadata),
+            predictors=preds,
+            group_col=args.group_col,
+            alpha_table_path=Path(args.alpha_table) if args.alpha_table else None,
+            metrics=mets,
+            numeric_predictors=nums,
+            standardize=not args.no_standardize,
+        )
+    except alpha_lmm.AlphaLmmRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"alpha-lmm (group={res['group_col']}  ML): "
+        f"amostras={res['samples_common']}  modelos={res['models_testable']}/{res['models_total']}"
+    )
+    for r in res["results"]:
+        if r["testable"]:
+            print(
+                f"  {r['metric']} ~ {r['predictor']} ({r['predictor_type']}): "
+                f"LRT={r['lrt_stat']}  df={r['df']}  p={r['p_value']}  q_bh={r['q_value_bh']}  ICC={r['icc']}"
+            )
+        else:
+            print(f"  {r['metric']} ~ {r['predictor']}: não testável ({r['reason']})")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_rarefaction_curve(args) -> int:
+    ws = _ws(args)
+    depths = None
+    if args.depths:
+        try:
+            depths = [int(x.strip()) for x in args.depths.split(",") if x.strip()]
+        except ValueError:
+            print(f"recusado: --depths deve conter inteiros separados por vírgula: {args.depths}", file=sys.stderr)
+            return 2
+    try:
+        res = rarefaction.run_rarefaction_curve(
+            ws,
+            table_path=Path(args.table),
+            depths=depths,
+            steps=args.steps,
+            min_depth=args.min_depth,
+            max_depth=args.max_depth,
+            iterations=args.iterations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except rarefaction.RarefactionRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"rarefaction-curve (depths={len(res['depths'])}  iter={res['iterations']}  seed={res['seed']}): "
+        f"amostras={res['samples_total']}  lib=[{res['library_size_min']}..{res['library_size_max']}]"
+    )
+    for ds in res["depth_summary"]:
+        print(
+            f"  depth={ds['depth']}: mantidas={ds['samples_retained']}/{res['samples_total']}  "
+            f"obs_med={ds['observed_median']}  goods_med={ds['goods_coverage_median']}  "
+            f"slope_1k={ds['slope_observed_per_1k_reads']}"
+        )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_meta_effect(args) -> int:
+    ws = _ws(args)
+    try:
+        res = meta_effect.run_meta_effect(
+            ws,
+            effects_table_path=Path(args.effects_table) if args.effects_table else None,
+            table_path=Path(args.table) if args.table else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            study_col=args.study_col,
+            group_col=args.group_col,
+            reference=args.reference,
+            target_level=args.target_level,
+            min_studies=args.min_studies,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except meta_effect.MetaEffectRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"meta-effect ({res['mode']}  {res['estimator']}): "
+        f"features={res['features_tested']}  q<0.05={res['features_q_below_0_05']}  "
+        f"I2_med={res['I2_median_pct']}%"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_power(args) -> int:
+    ws = _ws(args)
+    try:
+        sizes = [int(x.strip()) for x in args.sizes.split(",") if x.strip()]
+    except ValueError:
+        print(f"recusado: --sizes deve conter inteiros separados por vírgula: {args.sizes}", file=sys.stderr)
+        return 2
+    try:
+        res = power.run_power(
+            ws,
+            mode=args.mode,
+            metadata_path=Path(args.metadata),
+            group_col=args.group_col,
+            sizes=sizes,
+            alpha_level=args.alpha,
+            replicates=args.replicates,
+            seed=args.seed,
+            alpha_table_path=Path(args.alpha_table) if args.alpha_table else None,
+            alpha_metric=args.alpha_metric,
+            alpha_test=args.alpha_test,
+            table_path=Path(args.table) if args.table else None,
+            matrix_path=Path(args.matrix) if args.matrix else None,
+            beta_metric=args.beta_metric,
+            permutations=args.permutations,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except power.PowerRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"power ({res['mode']}  alpha={res['alpha_level']}  reps={res['replicates']}  seed={res['seed']}):"
+    )
+    for row in res["curve"]:
+        print(
+            f"  n_per_group={row['n_per_group']}: power={row['empirical_power']} "
+            f"[{row['power_ci95_lo']}, {row['power_ci95_hi']}]  "
+            f"{row['effect_metric']}_med={row['effect_median']}"
+        )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
 def cmd_beta(args) -> int:
     ws = _ws(args)
     try:
@@ -701,6 +861,112 @@ def cmd_beta(args) -> int:
         f"mantidas={res['samples_kept']}  descartadas={res['samples_dropped']}  PCoA_top3={pe}"
     )
     print(f"matriz: {res['distance_matrix']['path']}  sha256={res['distance_matrix']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_phylo(args) -> int:
+    ws = _ws(args)
+    try:
+        res = phylo.run_phylo(
+            ws,
+            table_path=Path(args.table),
+            tree_path=Path(args.tree),
+            depth=args.depth,
+            iterations=args.iterations,
+            seed=args.seed,
+            prune_missing=args.prune_missing,
+            midpoint_root=args.midpoint_root,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except phylo.PhyloRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"phylo (depth={res['depth']}  iter={res['iterations']}  seed={res['seed']}): "
+        f"amostras={res['samples_kept']}/{res['samples_total']}  "
+        f"features_comuns={res['common_features']}/{res['table_features_total']}  "
+        f"faith_pd_med={res['faith_pd_summary']['median']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_seq_qc(args) -> int:
+    ws = _ws(args)
+    try:
+        res = seq_qc.run_seq_qc(
+            ws,
+            fasta_path=Path(args.fasta),
+            run=args.run,
+            min_length=args.min_length,
+            max_length=args.max_length,
+            homopolymer_min=args.homopolymer_min,
+        )
+    except seq_qc.SeqQcRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    ls = res["length_summary"]
+    gc = res["gc_pct_summary"]
+    print(
+        f"seq-qc: sequencias={res['sequences_total']}  len=[{ls['min']}..{ls['median']}..{ls['max']}]  "
+        f"GC_med={gc['median']}%  com_N={res['ambiguous_bases']['sequences_with_n']}  "
+        f"homopol>={res['homopolymers']['threshold']}={res['homopolymers']['sequences_at_or_above_threshold']}  "
+        f"rc_dups={res['reverse_complement_duplicate_sequences']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_mixs_export(args) -> int:
+    ws = _ws(args)
+    try:
+        res = mixs_export.run_mixs_export(
+            ws,
+            metadata_path=Path(args.metadata),
+            package=args.package,
+            organism=args.organism,
+            platform=args.platform,
+            instrument=args.instrument,
+            layout=args.layout,
+            library_strategy=args.library_strategy,
+            library_source=args.library_source,
+            library_selection=args.library_selection,
+            fastq_dir=Path(args.fastq_dir) if args.fastq_dir else None,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except mixs_export.MixsExportRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"mixs-export ({res['package']}  rascunho local, submitted=False): "
+        f"amostras={res['samples_count']}  celulas_obrigatorias_ausentes={res['required_missing_cells_total']}"
+    )
+    print(f"biosample: {res['artifacts']['biosample_tsv']['path']}")
+    print(f"sra:       {res['artifacts']['sra_metadata_tsv']['path']}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_metadata_reconcile(args) -> int:
+    ws = _ws(args)
+    try:
+        res = metadata_reconcile.run_metadata_reconcile(
+            ws,
+            metadata_path=Path(args.metadata),
+            ena_table_path=Path(args.ena_table) if args.ena_table else None,
+            key_col=args.key_col,
+            marker_col=args.marker_col,
+            study_col=args.study_col,
+        )
+    except metadata_reconcile.MetadataReconcileRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"metadata-reconcile (key={res['key_col']}): "
+        f"pareados={res['matched_accessions_count']}  so_meta={res['only_in_metadata_count']}  "
+        f"so_ena={res['only_in_ena_count']}  divergencias={res['discrepancies_count']}"
+    )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -831,6 +1097,40 @@ def cmd_cooccurrence(args) -> int:
         f"densidade={top['density']}  componentes={top['connected_components']}"
     )
     print(f"graphml: {res['graphml']['path']}  sha256={res['graphml']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_cooccurrence_compare(args) -> int:
+    ws = _ws(args)
+    try:
+        res = cooccurrence.run_cooccurrence_compare(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            group_col=args.group_col,
+            group_a=args.group_a,
+            group_b=args.group_b,
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            method=args.method,
+            min_abs_corr=args.min_abs_corr,
+            max_fdr=args.max_fdr,
+            hub_quantile=args.hub_quantile,
+            permutations=args.permutations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except cooccurrence.CooccurrenceRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    ov = res["overlap"]
+    print(
+        f"cooccurrence-compare ({res['group_a']} vs {res['group_b']}  taxa={res['shared_taxa_count']}  "
+        f"perms={res['permutations']}  seed={res['seed']}): "
+        f"edge_jaccard={ov['edge_jaccard']}  hub_jaccard={ov['hub_jaccard']}  "
+        f"diff_edges_q<0.05={res['diff_edges_q_below_0_05']}"
+    )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -1204,6 +1504,98 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_alpha)
 
+    s = sub.add_parser("alpha-lmm", help="teste LRT em modelo linear misto para diversidade alfa com intercepto aleatório por estudo/projeto (ML)")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--predictors", required=True, help="colunas preditoras separadas por vírgula")
+    s.add_argument("--group-col", default="study", help="coluna de efeito aleatório (padrão: study)")
+    s.add_argument("--alpha-table", default=None, help="TSV de diversidade alfa por amostra (padrão: .amplisentinel/metrics/alpha_samples.tsv)")
+    s.add_argument("--metrics", default=None, help="colunas de métricas alfa separadas por vírgula")
+    s.add_argument("--numeric-predictors", default=None, help="preditores tratados explicitamente como numéricos")
+    s.add_argument("--no-standardize", action="store_true", help="não padronizar resposta e preditores numéricos para z-score")
+    s.set_defaults(func=cmd_alpha_lmm)
+
+    s = sub.add_parser("rarefaction-curve", help="curvas de rarefação determinísticas em múltiplas profundidades (Observed, Shannon, Simpson, Good coverage)")
+    s.add_argument("--table", required=True)
+    s.add_argument("--depths", default=None, help="lista explícita de profundidades inteiras separadas por vírgula")
+    s.add_argument("--steps", type=int, default=10, help="número de passos quando --depths não é informado")
+    s.add_argument("--min-depth", type=int, default=None)
+    s.add_argument("--max-depth", type=int, default=None)
+    s.add_argument("--iterations", type=int, default=10)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_rarefaction_curve)
+
+    s = sub.add_parser("meta-effect", help="meta-análise de efeitos aleatórios DerSimonian-Laird entre estudos (I2, Q, tau2, LOSO)")
+    s.add_argument("--effects-table", default=None, help="TSV com colunas feature, study, effect, se (ou variance)")
+    s.add_argument("--table", default=None, help="tabela de features/métricas por amostra para cálculo de Hedges g por estudo")
+    s.add_argument("--metadata", default=None, help="metadados com colunas study e group (para modo --table)")
+    s.add_argument("--study-col", default="study")
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--reference", default=None)
+    s.add_argument("--target-level", default=None)
+    s.add_argument("--min-studies", type=int, default=2)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_meta_effect)
+
+    s = sub.add_parser("power", help="curva de poder estatístico por bootstrap determinístico (alpha ou permanova)")
+    s.add_argument("--mode", choices=list(power.POWER_MODES), required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--sizes", required=True, help="tamanhos por grupo separados por vírgula (ex.: 5,10,20,30)")
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--replicates", type=int, default=100)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--alpha-table", default=None)
+    s.add_argument("--alpha-metric", default="shannon_mean")
+    s.add_argument("--alpha-test", choices=list(power.ALPHA_TESTS), default="mannwhitney")
+    s.add_argument("--table", default=None)
+    s.add_argument("--matrix", default=None)
+    s.add_argument("--beta-metric", choices=list(diversity.BETA_METRICS), default="braycurtis")
+    s.add_argument("--permutations", type=int, default=99)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_power)
+
+    s = sub.add_parser("phylo", help="diversidade filogenética (Faith PD, UniFrac ponderado e não ponderado) a partir de árvore Newick ou .qza")
+    s.add_argument("--table", required=True)
+    s.add_argument("--tree", required=True, help="arquivo Newick (.nwk/.tre) ou QIIME 2 Phylogeny[Rooted] .qza")
+    s.add_argument("--depth", type=int, default=0, help="profundidade de rarefação (0 = sem rarefação)")
+    s.add_argument("--iterations", type=int, default=10)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--prune-missing", action="store_true", help="descarta features da tabela ausentes na árvore")
+    s.add_argument("--midpoint-root", action="store_true", help="enraíza pelo ponto médio se a árvore estiver não enraizada")
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_phylo)
+
+    s = sub.add_parser("seq-qc", help="auditoria de sequências ASV/FASTA (comprimentos, outliers, GC%, N/IUPAC, homopolímeros, duplicatas RC)")
+    s.add_argument("--fasta", required=True, help="FASTA (.fasta/.fa/.gz) ou QIIME 2 FeatureData[Sequence] .qza")
+    s.add_argument("--run", default=None, help="identificador opcional da corrida")
+    s.add_argument("--min-length", type=int, default=None)
+    s.add_argument("--max-length", type=int, default=None)
+    s.add_argument("--homopolymer-min", type=int, default=6)
+    s.set_defaults(func=cmd_seq_qc)
+
+    s = sub.add_parser("mixs-export", help="gera rascunhos locais BioSample/SRA (MIxS/MIMARKS) e checklist; nunca submete")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--package", choices=list(mixs_export.MIXS_PACKAGES), default="mimarks-survey")
+    s.add_argument("--organism", default=None)
+    s.add_argument("--platform", default="ILLUMINA")
+    s.add_argument("--instrument", default="")
+    s.add_argument("--layout", choices=["paired", "single"], default="paired")
+    s.add_argument("--library-strategy", default="AMPLICON")
+    s.add_argument("--library-source", default="METAGENOMIC")
+    s.add_argument("--library-selection", default="PCR")
+    s.add_argument("--fastq-dir", default=None)
+    s.add_argument("--out-dir", default=None)
+    s.set_defaults(func=cmd_mixs_export)
+
+    s = sub.add_parser("metadata-reconcile", help="cruza metadados locais contra inventário ENA (.amplisentinel/inventory/ena_cache.json ou --ena-table)")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--ena-table", default=None)
+    s.add_argument("--key-col", default=None)
+    s.add_argument("--marker-col", default=None)
+    s.add_argument("--study-col", default=None)
+    s.set_defaults(func=cmd_metadata_reconcile)
+
     s = sub.add_parser("beta", help="matrizes de diversidade beta (Bray-Curtis, Jaccard, Sørensen, Aitchison) e PCoA")
     s.add_argument("--table", required=True)
     s.add_argument("--metric", choices=list(diversity.BETA_METRICS), default="braycurtis")
@@ -1261,6 +1653,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_cooccurrence)
+
+    s = sub.add_parser("cooccurrence-compare", help="compara redes CLR entre dois grupos no mesmo conjunto de táxons com testes de permutação")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--group-a", default=None)
+    s.add_argument("--group-b", default=None)
+    s.add_argument("--min-prevalence", type=float, default=0.2)
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--method", choices=list(cooccurrence.CORR_METHODS), default="clr_spearman")
+    s.add_argument("--min-abs-corr", type=float, default=0.3)
+    s.add_argument("--max-fdr", type=float, default=0.05)
+    s.add_argument("--hub-quantile", type=float, default=0.9)
+    s.add_argument("--permutations", type=int, default=99)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_cooccurrence_compare)
 
     s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3) ou resistoma (AMRFinderPlus/CARD)")
     s.add_argument("--table", required=True)
@@ -1331,6 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
             "fetch-manifest",
             "process-events",
             "between",
+            "bioinfo-catalog",
             "permdisp",
             "primers",
             "qc-profile",
@@ -1341,15 +1751,24 @@ def main(argv: list[str] | None = None) -> int:
             "refdb",
             "clr",
             "alpha",
+            "alpha-lmm",
+            "rarefaction-curve",
             "beta",
             "diff-abund",
             "da-consensus",
             "indval",
             "cooccurrence",
+            "cooccurrence-compare",
             "functional",
             "mags",
             "asv-search",
             "ml-audit",
+            "meta-effect",
+            "power",
+            "phylo",
+            "seq-qc",
+            "mixs-export",
+            "metadata-reconcile",
             "folds",
         ],
     )

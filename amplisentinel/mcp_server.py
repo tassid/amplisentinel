@@ -95,6 +95,122 @@ def build_server(ws: Workspace):
     def between_metrics() -> dict[str, Any]:
         return q.between_metrics(ws)
 
+    @server.tool(annotations=ro, description="Catalog of all recorded bioinformatics JSON artifacts in this workspace with sha256 hashes.")
+    def bioinfo_catalog() -> dict[str, Any]:
+        return q.bioinfo_catalog(ws)
+
+    @server.tool(annotations=ro, description="PERMDISP multivariate dispersion metrics (pseudo-F, p-value, group centroids, pairwise BH q-values, seed).")
+    def permdisp_metrics() -> dict[str, Any]:
+        return q.permdisp_metrics(ws)
+
+    @server.tool(annotations=ro, description="FASTQ IUPAC primer, Illumina adapter, orientation and 3-prime read-through counts for one run.")
+    def primers_report(run: str) -> dict[str, Any]:
+        return guarded(q.primers_report, run)
+
+    @server.tool(annotations=ro, description="Phred+33 per-cycle quality quartiles, expected errors and R1/R2 overlap arithmetic for one run.")
+    def qc_profile_report(run: str) -> dict[str, Any]:
+        return guarded(q.qc_profile_report, run)
+
+    @server.tool(annotations=ro, description="Biological metadata validation counts and rule checks (QIIME 2 types, MIxS/MIMARKS, units, cross-checks).")
+    def metadata_validation() -> dict[str, Any]:
+        return q.metadata_validation(ws)
+
+    @server.tool(annotations=ro, description="Batch effect and confounder collinearity statistics (Cramer V, Bergsma V, Theil U, NMI, Fisher, Kruskal-Wallis).")
+    def confounders_report() -> dict[str, Any]:
+        return q.confounders_report(ws)
+
+    @server.tool(annotations=ro, description="Taxonomic hierarchy completeness, homonyms, organelle counts and harmonized names, optionally for one run.")
+    def taxonomy_check_report(run: str | None = None) -> dict[str, Any]:
+        return guarded(q.taxonomy_check_report, run)
+
+    @server.tool(annotations=ro, description="16S/ITS/18S hypervariable region coordinates, pairwise overlap bases and Jaccard spans across studies.")
+    def region_compat_report() -> dict[str, Any]:
+        return q.region_compat_report(ws)
+
+    @server.tool(annotations=ro, description="Registered reference databases (SILVA, GTDB, Greengenes2, CARD, etc.) with MD5/SHA-256 hashes and verification status.")
+    def refdb_registry() -> dict[str, Any]:
+        return q.refdb_registry(ws)
+
+    @server.tool(annotations=ro, description="Compositional CLR transform summary, prevalence filter counts and output hashes. Optional artifact prefix.")
+    def clr_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.clr_report, prefix)
+
+    @server.tool(annotations=ro, description="Alpha diversity summary (Observed, Shannon, Simpson, Pielou, Chao1) from repeated hypergeometric rarefaction with seed.")
+    def alpha_diversity() -> dict[str, Any]:
+        return q.alpha_diversity(ws)
+
+    @server.tool(annotations=ro, description="Mixed-effects alpha diversity Likelihood Ratio Test (ML random intercept per study, LRT chi2, p-value, BH q-value, ICC).")
+    def alpha_lmm_report() -> dict[str, Any]:
+        return q.alpha_lmm_report(ws)
+
+    @server.tool(annotations=ro, description="Deterministic repeated-subsampling rarefaction curves across depths (Observed, Shannon, Simpson, Good coverage, retention).")
+    def rarefaction_curve_report() -> dict[str, Any]:
+        return q.rarefaction_curve_report(ws)
+
+    @server.tool(annotations=ro, description="Beta diversity distance matrix summary and PCoA explained variance (braycurtis, jaccard, sorensen, aitchison).")
+    def beta_diversity(metric: str | None = None) -> dict[str, Any]:
+        return guarded(q.beta_diversity, metric)
+
+    @server.tool(annotations=ro, description="Compositional differential abundance results (ancombc, clr_mw, clr_welch) with effect sizes and q-values. Optional prefix.")
+    def diff_abund_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.diff_abund_report, prefix)
+
+    @server.tool(annotations=ro, description="Multi-method differential abundance consensus counts, sign consistency and pairwise Jaccard overlap.")
+    def da_consensus_report() -> dict[str, Any]:
+        return q.da_consensus_report(ws)
+
+    @server.tool(annotations=ro, description="Stratified Indicator Species Analysis (IndVal.g) statistics, specificity, fidelity, block-permuted p and BH q-values.")
+    def indval_report() -> dict[str, Any]:
+        return q.indval_report(ws)
+
+    @server.tool(annotations=ro, description="CLR co-occurrence network node/edge counts, Brandes betweenness, eigenvector centrality and bootstrap stability.")
+    def cooccurrence_report() -> dict[str, Any]:
+        return q.cooccurrence_report(ws)
+
+    @server.tool(annotations=ro, description="Two-group co-occurrence network comparison on shared taxa (edge/hub Jaccard, permutation p-values for density/centrality, Fisher-z edge tests).")
+    def cooccurrence_compare_report() -> dict[str, Any]:
+        return q.cooccurrence_compare_report(ws)
+
+    @server.tool(annotations=ro, description="Functional annotation (PICRUSt2, weighted NSTI, nitrogen cycle, HUMAnN3) and AMR resistome summaries. Optional prefix.")
+    def functional_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.functional_report, prefix)
+
+    @server.tool(annotations=ro, description="MAG quality audit counts under Bowers et al. (2017) MIMAG tiers from CheckM2, GTDB-Tk, QUAST and RNA tables.")
+    def mags_report() -> dict[str, Any]:
+        return q.mags_report(ws)
+
+    @server.tool(annotations=ro, description="Cross-run ASV sequence index counts and exact, reverse-complement, substring or k-mer search hits.")
+    def asv_search_report() -> dict[str, Any]:
+        return q.asv_search_report(ws)
+
+    @server.tool(annotations=ro, description="Biological ML audit metrics: LOPO leakage counts, class balance, artifact provenance and cross-study SHAP rank stability.")
+    def ml_audit_report() -> dict[str, Any]:
+        return q.ml_audit_report(ws)
+
+    @server.tool(annotations=ro, description="Multi-study DerSimonian-Laird random-effects meta-analysis (pooled effect, 95% CI, I2, Cochran Q, tau2, BH q, LOSO bounds).")
+    def meta_effect_report() -> dict[str, Any]:
+        return q.meta_effect_report(ws)
+
+    @server.tool(annotations=ro, description="Deterministic bootstrap microbiome power curve across sample sizes (empirical detection rate, Wilson 95% CI, effect median, seed).")
+    def power_report() -> dict[str, Any]:
+        return q.power_report(ws)
+
+    @server.tool(annotations=ro, description="Phylogenetic diversity metrics: Faith PD, unweighted and weighted UniFrac summaries, tree tip overlap and PCoA variance.")
+    def phylo_report() -> dict[str, Any]:
+        return q.phylo_report(ws)
+
+    @server.tool(annotations=ro, description="ASV sequence QC audit: length quartiles/outliers, GC%, ambiguous bases, homopolymers, exact and reverse-complement duplicates.")
+    def seq_qc_report(run: str | None = None) -> dict[str, Any]:
+        return guarded(q.seq_qc_report, run)
+
+    @server.tool(annotations=ro, description="MIxS/MIMARKS local BioSample and SRA submission draft checklist (missing required cells, format counts, FASTQ matches; never submitted).")
+    def mixs_export_report() -> dict[str, Any]:
+        return q.mixs_export_report(ws)
+
+    @server.tool(annotations=ro, description="Workspace metadata vs ENA inventory reconciliation discrepancies (missing accessions, layout/instrument/study mismatches, mixed markers).")
+    def metadata_reconcile_report() -> dict[str, Any]:
+        return q.metadata_reconcile_report(ws)
+
     @server.tool(annotations=ro, description="Deterministic leave-one-project-out ML cross-validation folds.")
     def folds() -> dict[str, Any]:
         return q.folds(ws)
