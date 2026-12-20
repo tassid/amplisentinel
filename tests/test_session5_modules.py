@@ -262,3 +262,14 @@ def test_cli_niche_audit_source_track_and_compare(tmp_path, data, capsys):
     _no_opinion(payload)
     assert cli.main(["workspace-compare", str(ws_a.root)]) != 0
     assert ws_a.ledger.verify().ok
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["workspace-compare", "sensitivity", "niche-audit", "env-gradient", "outlier-audit", "source-track", "temporal-dynamics"],
+)
+def test_session5_help_renders(cmd, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main([cmd, "--help"])
+    assert exc.value.code == 0
+    assert cmd in capsys.readouterr().out
