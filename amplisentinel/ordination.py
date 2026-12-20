@@ -24,6 +24,8 @@ from scipy import spatial, stats
 from .between import _is_missing_series
 from .common import (
     load_distance_matrix,
+    read_tsv,
+    refuse_duplicate_ids,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -131,7 +133,7 @@ def run_db_rda(
         raise OrdinationRefused("permutations precisa ser >= 19")
 
     dist_df = _load_distance_tsv(dist_path)
-    meta_df = pd.read_csv(metadata_path, sep="\t")
+    meta_df = read_tsv(metadata_path, OrdinationRefused)
     if meta_df.empty:
         raise OrdinationRefused("metadados vazios")
     id_col = next(
@@ -139,6 +141,7 @@ def run_db_rda(
         meta_df.columns[0],
     )
     meta_df[id_col] = meta_df[id_col].astype(str)
+    refuse_duplicate_ids(meta_df[id_col], OrdinationRefused)
     meta_df = meta_df.set_index(id_col)
 
     cons_cols = list(dict.fromkeys(constraints))

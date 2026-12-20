@@ -28,8 +28,10 @@ import pytest
 from scipy.spatial.distance import pdist, squareform
 
 from amplisentinel import (
+    alpha_lmm,
     batch_audit,
     between,
+    biomarker_eval,
     cli,
     common,
     community_types,
@@ -40,6 +42,7 @@ from amplisentinel import (
     diversity,
     env_gradient,
     indval,
+    longitudinal,
     niche_audit,
     ordination,
     outlier_audit,
@@ -652,3 +655,110 @@ def test_cli_safety_net_reraises_other_exceptions(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(cli, "build_parser", lambda: parser)
     with pytest.raises(KeyError):
         cli.main(["-w", str(tmp_path / "ws"), "status"])
+
+
+# ---------------------------------------------------------------------------
+# 7. Remaining metadata readers: db-rda, longitudinal, biomarker-eval, alpha-lmm, power
+# ---------------------------------------------------------------------------
+
+
+def _second_wave_inputs(tmp_path: Path) -> dict[str, Path]:
+    rng = np.random.default_rng(0)
+    n = 12
+    s = [f"S{i}" for i in range(n)]
+    c = rng.poisson(8, (10, n)) + 1
+    d = tmp_path / "d.tsv"
+    pd.DataFrame(squareform(pdist(c.T, "braycurtis")), index=s, columns=s).to_csv(d, sep="\t")
+    a = tmp_path / "a.tsv"
+    pd.DataFrame({"sample": s, "shannon_mean": np.linspace(1, 2, n)}).to_csv(a, sep="\t", index=False)
+    rows = ["sample\tgroup\tstudy\ttime\tsubject\tpH\ty_true\ty_prob"]
+    for i, x in enumerate(s):
+        rows.append(
+            f"{x}\t{'AB'[i % 2]}\t{'xxy'[i % 3]}\t{['t0', 't1', 't2'][i % 3]}\tP{i // 3}\t{4 + i * 0.3:.2f}"
+            f"\t{i % 2}\t{(i % 2) * 0.6 + 0.2:.2f}"
+        )
+    text = "\n".join(rows) + "\n"
+    m_ok = tmp_path / "m_ok.tsv"
+    m_ok.write_text(text, encoding="utf-8")
+    m_latin = tmp_path / "m_latin1.tsv"
+    m_latin.write_bytes(text.replace("sample\t", "amostra_ção\t", 1).encode("latin-1"))
+    m_empty = tmp_path / "m_empty.tsv"
+    m_empty.write_bytes(b"")
+    lines = text.splitlines()
+    lines[2] = "S0" + lines[2][2:]
+    m_dup = tmp_path / "m_dup.tsv"
+    m_dup.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"d": d, "a": a, "ok": m_ok, "latin1": m_latin, "empty": m_empty, "dup_id": m_dup}
+
+
+SECOND_WAVE = {
+    "db_rda": (
+        ordination.OrdinationRefused, True,
+        lambda ws, f, m: ordination.run_db_rda(ws, dist_path=f["d"], metadata_path=m, constraints=["pH"], permutations=19),
+    ),
+    "longitudinal": (
+        longitudinal.LongitudinalRefused, True,
+        lambda ws, f, m: longitudinal.run_longitudinal(
+            ws, metadata_path=m, subject_col="subject", time_col="time", time_order=["t0", "t1", "t2"],
+            metrics_path=f["a"], metrics_cols=["shannon_mean"]),
+    ),
+    "biomarker_eval": (
+        biomarker_eval.BiomarkerEvalRefused, False,
+        lambda ws, f, m: biomarker_eval.run_biomarker_eval(ws, m, bootstraps=10),
+    ),
+    "alpha_lmm": (
+        alpha_lmm.AlphaLmmRefused, False,
+        lambda ws, f, m: alpha_lmm.run_alpha_lmm(ws, metadata_path=m, predictors=["group"], group_col="study",
+                                                 alpha_table_path=f["a"]),
+    ),
+    "power": (
+        power.PowerRefused, False,
+        lambda ws, f, m: power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4],
+                                         replicates=10, matrix_path=f["d"], permutations=19),
+    ),
+}
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("module", sorted(SECOND_WAVE))
+def test_second_wave_metadata_readers_refuse_unreadable_input(tmp_path: Path, module: str) -> None:
+    refused_cls, checks_dup, job = SECOND_WAVE[module]
+    ws = _ws(tmp_path)
+    f = _second_wave_inputs(tmp_path)
+    try:
+        job(ws, f, f["ok"])
+    except refused_cls as exc:  # degenerate tiny data may refuse; must not be a decoding error
+        assert "UTF-8" not in str(exc) and "vazio" not in str(exc)
+    with pytest.raises(refused_cls, match="não está em UTF-8"):
+        job(ws, f, f["latin1"])
+    with pytest.raises(refused_cls, match="arquivo vazio"):
+        job(ws, f, f["empty"])
+    if checks_dup:
+        with pytest.raises(refused_cls, match=r"IDs de amostra duplicados nos metadados: \['S0'\]"):
+            job(ws, f, f["dup_id"])
+    assert ws.ledger.verify().ok
+
+
+@pytest.mark.parametrize("kind", ["asym", "negative", "nan", "label_mismatch"])
+def test_power_precomputed_matrix_uses_strict_loader(tmp_path: Path, kind: str) -> None:
+    ws = _ws(tmp_path)
+    d, _, m = _dist_inputs(tmp_path, kind, 0)
+    meta = pd.read_csv(m, sep="\t").rename(columns={"diagnosis": "group"})
+    meta.to_csv(m, sep="\t", index=False)
+    with pytest.raises(power.PowerRefused):
+        power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4], replicates=10,
+                        matrix_path=d, permutations=19)
+
+
+def test_power_precomputed_csv_matrix_still_accepted(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    df, s = _dist("ok", 0)
+    d = tmp_path / "d.csv"
+    df.to_csv(d)
+    m = tmp_path / "m.tsv"
+    pd.DataFrame({"sample": s, "group": (["A", "B"] * 6)}).to_csv(m, sep="\t", index=False)
+    res = power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4], replicates=10,
+                          matrix_path=d, permutations=19)
+    assert isinstance(res, dict)
+    assert ws.ledger.verify().ok

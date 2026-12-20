@@ -79,12 +79,12 @@ def input_file_error_message(path: Path | str, exc: BaseException) -> str | None
     return None
 
 
-def read_tsv(path: Path, exc_cls: type[Exception] = ValueError, **kwargs: Any):
-    """``pd.read_csv(path, sep='\\t', **kwargs)`` that raises ``exc_cls`` for unreadable input."""
+def read_tsv(path: Path, exc_cls: type[Exception] = ValueError, *, sep: str = "\t", **kwargs: Any):
+    """``pd.read_csv(path, sep=sep, **kwargs)`` that raises ``exc_cls`` for unreadable input."""
     import pandas as pd
 
     try:
-        return pd.read_csv(path, sep="\t", **kwargs)
+        return pd.read_csv(path, sep=sep, **kwargs)
     except (UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
         raise exc_cls(input_file_error_message(path, exc)) from None
 
@@ -125,7 +125,7 @@ def check_header_labels(path: Path, exc_cls: type[Exception] = ValueError, sep: 
     return labels
 
 
-def load_distance_matrix(path: Path, exc_cls: type[Exception] = ValueError):
+def load_distance_matrix(path: Path, exc_cls: type[Exception] = ValueError, sep: str = "\t"):
     """Load a square TSV distance matrix strictly and return it as a float DataFrame.
 
     Refuses: missing file, empty, non-square, empty or repeated labels, row and
@@ -139,10 +139,10 @@ def load_distance_matrix(path: Path, exc_cls: type[Exception] = ValueError):
 
     if not path.is_file():
         raise exc_cls(f"matriz de distância não encontrada: {path}")
-    df = read_tsv(path, exc_cls, index_col=0)
+    df = read_tsv(path, exc_cls, sep=sep, index_col=0)
     if df.empty or df.shape[0] != df.shape[1]:
         raise exc_cls(f"matriz de distância precisa ser quadrada e não vazia ({df.shape[0]}x{df.shape[1]}): {path}")
-    check_header_labels(path, exc_cls)
+    check_header_labels(path, exc_cls, sep=sep)
     if df.index.isna().any() or (df.index.astype(str).str.strip() == "").any():
         raise exc_cls(f"matriz de distância contém rótulos de linha vazios: {path}")
     df.index = df.index.astype(str)

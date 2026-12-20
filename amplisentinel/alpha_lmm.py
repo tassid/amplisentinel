@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 
@@ -36,7 +36,7 @@ def _read_metadata(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise AlphaLmmRefused(f"arquivo de metadados não encontrado: {path}")
     sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = pd.read_csv(path, sep=sep, dtype=str, keep_default_na=True)
+    df = read_tsv(path, AlphaLmmRefused, sep=sep, dtype=str, keep_default_na=True)
     if df.empty or len(df.columns) < 2:
         raise AlphaLmmRefused(f"metadados vazios ou sem colunas suficientes: {path}")
     first_col = df.columns[0]
@@ -53,7 +53,7 @@ def _read_alpha_table(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise AlphaLmmRefused(f"tabela de diversidade alfa não encontrada: {path}")
     sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = pd.read_csv(path, sep=sep)
+    df = read_tsv(path, AlphaLmmRefused, sep=sep)
     if df.empty or len(df.columns) < 2:
         raise AlphaLmmRefused(f"tabela alfa vazia ou inválida: {path}")
     id_col = df.columns[0]
