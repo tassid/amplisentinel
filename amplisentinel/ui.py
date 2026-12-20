@@ -625,6 +625,98 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         if form.get("prune_missing") == "yes":
             args.append("--prune-missing")
         return args
+    if action == "sensitivity":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        gcol = _safe_col(form.get("group_col", ""), "group_col")
+        prevs = (form.get("prevalences") or "0.0,0.05,0.1,0.2").strip()
+        pcs = (form.get("pseudocounts") or "0.1,0.5,1.0").strip()
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=1999, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        if not re.match(r"^[0-9., ]+$", prevs):
+            raise UiRefused("prevalences inválido")
+        if not re.match(r"^[0-9., ]+$", pcs):
+            raise UiRefused("pseudocounts inválido")
+        args = [
+            "sensitivity", "--table", tbl_p, "--metadata", meta_p, "--group-col", gcol,
+            "--prevalences", prevs, "--pseudocounts", pcs,
+            "--permutations", str(perms), "--seed", str(seed),
+        ]
+        if (form.get("depths") or "").strip():
+            dep = form.get("depths", "").strip()
+            if not re.match(r"^[0-9, ]+$", dep):
+                raise UiRefused("depths inválido")
+            args += ["--depths", dep]
+        return args
+    if action == "niche-audit":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = ["niche-audit", "--table", tbl_p, "--seed", str(seed)]
+        if (form.get("metadata") or "").strip():
+            args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+        if (form.get("group_col") or "").strip():
+            args += ["--group-col", _safe_col(form.get("group_col", ""), "group_col")]
+        if (form.get("functional_table") or "").strip():
+            args += ["--functional-table", _ws_relative_file(ws, form.get("functional_table", ""), "functional_table")]
+        return args
+    if action == "env-gradient":
+        dist_p = _ws_relative_file(ws, form.get("dist", ""), "dist")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        ecols = [c.strip() for c in (form.get("env_cols") or "").split(",") if c.strip()]
+        if not ecols:
+            raise UiRefused("env_cols obrigatório")
+        ecols = [_safe_col(c, "env_cols") for c in ecols]
+        method = (form.get("method") or "spearman").strip()
+        if method not in ("spearman", "pearson"):
+            raise UiRefused(f"method inválido: {method}")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=1999, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "env-gradient", "--dist", dist_p, "--metadata", meta_p,
+            "--env-cols", ",".join(ecols), "--method", method,
+            "--permutations", str(perms), "--seed", str(seed),
+        ]
+    if action == "outlier-audit":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        pcs = _safe_int(form.get("pcs", ""), "pcs", lo=1, hi=50, default=5)
+        args = ["outlier-audit", "--table", tbl_p, "--pcs", str(pcs)]
+        if (form.get("taxonomy") or "").strip():
+            args += ["--taxonomy", _ws_relative_file(ws, form.get("taxonomy", ""), "taxonomy")]
+        if (form.get("metadata") or "").strip():
+            args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+        if (form.get("group_col") or "").strip():
+            args += ["--group-col", _safe_col(form.get("group_col", ""), "group_col")]
+        return args
+    if action == "source-track":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        rcol = _safe_col(form.get("role_col", ""), "role_col", default="SourceSink")
+        ecol = _safe_col(form.get("env_col", ""), "env_col", default="Env")
+        boots = _safe_int(form.get("bootstraps", ""), "bootstraps", lo=0, hi=500, default=50)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "source-track", "--table", tbl_p, "--metadata", meta_p,
+            "--role-col", rcol, "--env-col", ecol,
+            "--bootstraps", str(boots), "--seed", str(seed),
+        ]
+    if action == "temporal-dynamics":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        tcol = _safe_col(form.get("time_col", ""), "time_col")
+        metric = (form.get("metric") or "braycurtis").strip()
+        if metric not in ("braycurtis", "aitchison", "jaccard"):
+            raise UiRefused(f"metric inválido: {metric}")
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = [
+            "temporal-dynamics", "--table", tbl_p, "--metadata", meta_p,
+            "--time-col", tcol, "--metric", metric, "--seed", str(seed),
+        ]
+        if (form.get("subject_col") or "").strip():
+            args += ["--subject-col", _safe_col(form.get("subject_col", ""), "subject_col")]
+        if (form.get("perturbation_time") or "").strip():
+            pt = _safe_float(form.get("perturbation_time", ""), "perturbation_time", lo=-1e9, hi=1e9)
+            args += ["--perturbation-time", str(pt)]
+        return args
 
     run = form.get("run", "")
     if run not in known:
@@ -1116,6 +1208,66 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>null_reps <input name="null_reps" value="99" size="4"></label> '
                 '<label>seed <input name="seed" value="42" size="5"></label> '
                 '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> ',
+            ),
+            _form(
+                token,
+                "sensitivity",
+                "sensitivity",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>group <input name="group_col" value="diagnosis" size="9"></label> '
+                '<label>prevs <input name="prevalences" value="0.0,0.05,0.1" size="11"></label> '
+                '<label>pcs <input name="pseudocounts" value="0.1,0.5,1.0" size="10"></label> '
+                '<label>depths <input name="depths" placeholder="opcional" size="8"></label> ',
+            ),
+            _form(
+                token,
+                "niche-audit",
+                "niche-audit",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="10"></label> '
+                '<label>group <input name="group_col" placeholder="opcional" size="8"></label> '
+                '<label>func <input name="functional_table" placeholder="opcional KO" size="10"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "env-gradient",
+                "env-gradient",
+                extra='<label>dist <input name="dist" placeholder="dist.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>env_cols <input name="env_cols" placeholder="pH,temp" required size="12"></label> '
+                '<label>method <select name="method"><option value="spearman">spearman</option>'
+                '<option value="pearson">pearson</option></select></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "outlier-audit",
+                "outlier-audit",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>taxonomy <input name="taxonomy" placeholder="opcional" size="10"></label> '
+                '<label>pcs <input name="pcs" value="5" size="3"></label> ',
+            ),
+            _form(
+                token,
+                "source-track",
+                "source-track",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>role <input name="role_col" value="SourceSink" size="9"></label> '
+                '<label>env <input name="env_col" value="Env" size="6"></label> '
+                '<label>boots <input name="bootstraps" value="50" size="4"></label> ',
+            ),
+            _form(
+                token,
+                "temporal-dynamics",
+                "temporal-dynamics",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>time <input name="time_col" value="day" size="6" required></label> '
+                '<label>subject <input name="subject_col" placeholder="opcional" size="8"></label> '
+                '<label>perturb_t <input name="perturbation_time" placeholder="opcional" size="6"></label> ',
             ),
         ]
     )

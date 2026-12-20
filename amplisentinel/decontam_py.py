@@ -64,6 +64,15 @@ def _load_metadata(path: Path, sample_col: str | None) -> tuple[pd.DataFrame, st
     return df.set_index(id_col), id_col
 
 
+
+def _load_metadata_sha(path: Path, sample_col: str | None = None) -> tuple[pd.DataFrame, str]:
+    """Load metadata indexed by sample ID and return it with the file SHA-256."""
+    import hashlib
+
+    df, _id_col = _load_metadata(path, sample_col)
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return df, digest
+
 def _parse_neg_mask(series: pd.Series, neg_values: list[str] | None) -> np.ndarray:
     raw = [str(v).strip() for v in series.tolist()]
     if neg_values:

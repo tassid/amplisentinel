@@ -477,6 +477,48 @@ def assembly_report(ws: Workspace, prefix: str | None = None) -> dict:
     return {"workspace": ws.name, "prefix": pfx, "assembly": data, "source": _source(path)}
 
 
+def sensitivity_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "sensitivity" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "sensitivity": data, "source": _source(path)}
+
+
+def niche_audit_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "niche_audit" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "niche_audit": data, "source": _source(path)}
+
+
+def env_gradient_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "env_gradient" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "env_gradient": data, "source": _source(path)}
+
+
+def outlier_audit_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "outlier_audit" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "outlier_audit": data, "source": _source(path)}
+
+
+def source_track_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "source_track" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "source_track": data, "source": _source(path)}
+
+
+def temporal_dynamics_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "temporal_dynamics" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "temporal_dynamics": data, "source": _source(path)}
+
+
 _EXACT_METRIC_KINDS: dict[str, str] = {
     "between": "between",
     "permdisp": "permdisp",
@@ -514,6 +556,12 @@ _EXACT_METRIC_KINDS: dict[str, str] = {
     "biomarker_eval": "biomarker_eval",
     "pathway_enrich": "pathway_enrich",
     "assembly": "assembly",
+    "sensitivity": "sensitivity",
+    "niche_audit": "niche_audit",
+    "env_gradient": "env_gradient",
+    "outlier_audit": "outlier_audit",
+    "source_track": "source_track",
+    "temporal_dynamics": "temporal_dynamics",
     "clr": "clr",
 }
 
@@ -562,6 +610,18 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "pathway_enrich", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("assembly"):
         return {"kind": "assembly", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("sensitivity"):
+        return {"kind": "sensitivity", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("niche_audit"):
+        return {"kind": "niche_audit", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("env_gradient"):
+        return {"kind": "env_gradient", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("outlier_audit"):
+        return {"kind": "outlier_audit", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("source_track"):
+        return {"kind": "source_track", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("temporal_dynamics"):
+        return {"kind": "temporal_dynamics", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("clr"):
         return {"kind": "clr", "run": None, "prefix": stem, "metric": None}
     return {"kind": "other", "run": None, "prefix": stem, "metric": None}

@@ -267,6 +267,30 @@ def build_server(ws: Workspace):
     def assembly_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.assembly_report, prefix)
 
+    @server.tool(annotations=ro, description="Compositional and rarefaction sensitivity audit across declared prevalence, pseudocount and depth grids (PERMANOVA R2 range, DA top-K Jaccard and effect-size Spearman stability). Optional prefix.")
+    def sensitivity_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.sensitivity_report, prefix)
+
+    @server.tool(annotations=ro, description="Niche breadth (Levins B/BA), Pianka/Schoener overlap, Baselga beta-diversity turnover/nestedness partitioning and optional taxonomic-vs-functional redundancy. Optional prefix.")
+    def niche_audit_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.niche_audit_report, prefix)
+
+    @server.tool(annotations=ro, description="Environmental gradient analysis: BIOENV best-subset variable correlations and Mantel correlogram across distance classes with Holm/BH adjusted p-values. Optional prefix.")
+    def env_gradient_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.env_gradient_report, prefix)
+
+    @server.tool(annotations=ro, description="Sample outlier and compositional leverage diagnostics (Aitchison spatial-median distance, CLR PCA hat-matrix leverage, Mahalanobis D2/p and Tukey/MAD bounds). Optional prefix.")
+    def outlier_audit_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.outlier_audit_report, prefix)
+
+    @server.tool(annotations=ro, description="Microbial source tracking mixture proportions per sink (deterministic EM over named sources plus Unknown fraction, bootstrap 95% CIs and reconstruction JSD). Optional prefix.")
+    def source_track_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.source_track_report, prefix)
+
+    @server.tool(annotations=ro, description="Temporal dynamics audit (time-lag distance decay slope/Spearman permutation p, consecutive turnover, optional perturbation resilience/recovery and Taylor power law). Optional prefix.")
+    def temporal_dynamics_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.temporal_dynamics_report, prefix)
+
     @server.tool(annotations=ro, description="Deterministic leave-one-project-out ML cross-validation folds.")
     def folds() -> dict[str, Any]:
         return q.folds(ws)

@@ -67,6 +67,12 @@ BIOINFO_TOOL_NAMES = {
     "biomarker_eval_report",
     "pathway_enrich_report",
     "assembly_report",
+    "sensitivity_report",
+    "niche_audit_report",
+    "env_gradient_report",
+    "outlier_audit_report",
+    "source_track_report",
+    "temporal_dynamics_report",
 }
 
 
@@ -128,6 +134,12 @@ def _populate_bioinfo_ws(tmp_path, name: str, run: str) -> Workspace:
         "biomarker_eval.json": {"workspace_tag": name, "n_samples": 40},
         "pathway_enrich.json": {"workspace_tag": name, "mode": "both"},
         "assembly.json": {"workspace_tag": name, "null_reps": 19},
+        "sensitivity.json": {"workspace_tag": name, "seed": 42},
+        "niche_audit.json": {"workspace_tag": name, "seed": 42},
+        "env_gradient.json": {"workspace_tag": name, "seed": 42},
+        "outlier_audit.json": {"workspace_tag": name, "samples_total": 12},
+        "source_track.json": {"workspace_tag": name, "seed": 42},
+        "temporal_dynamics.json": {"workspace_tag": name, "seed": 42},
     }
     for fname, payload in artifacts.items():
         (ws.metrics_dir / fname).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
@@ -165,7 +177,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         tools = await srv_a.list_tools()
         names = {t.name for t in tools}
         assert BIOINFO_TOOL_NAMES.issubset(names)
-        assert len(tools) == 56
+        assert len(tools) == 62
 
         forbidden_param_names = ("path", "file", "dir", "folder")
         opinion_words = ("recommend", "suspicious", "should ", "optimal", "best choice")
@@ -238,6 +250,12 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
             ("biomarker_eval_report", {}, "biomarker_eval", "cervical"),
             ("pathway_enrich_report", {}, "pathway_enrich", "cervical"),
             ("assembly_report", {}, "assembly", "cervical"),
+            ("sensitivity_report", {}, "sensitivity", "cervical"),
+            ("niche_audit_report", {}, "niche_audit", "cervical"),
+            ("env_gradient_report", {}, "env_gradient", "cervical"),
+            ("outlier_audit_report", {}, "outlier_audit", "cervical"),
+            ("source_track_report", {}, "source_track", "cervical"),
+            ("temporal_dynamics_report", {}, "temporal_dynamics", "cervical"),
         ]
         for tool_name, args, data_key, expected_tag in checks:
             out = await call_json(srv_a, tool_name, args)
@@ -254,7 +272,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         # bioinfo_catalog lists all recorded bioinformatics artifacts and excludes run_metrics (P1.json)
         cat_a = await call_json(srv_a, "bioinfo_catalog", {})
         assert cat_a["workspace"] == "cervical"
-        assert cat_a["total_artifacts"] == 51  # 49 metrics + refdb + folds
+        assert cat_a["total_artifacts"] == 57  # 55 metrics + refdb + folds
         stems = {a["stem"] for a in cat_a["artifacts"]}
         assert "P1" not in stems
         assert {"permdisp", "alpha", "beta_aitchison", "clr_v4", "functional_amr", "refdb", "folds"}.issubset(stems)

@@ -84,6 +84,9 @@ def test_mcp_tools_are_read_only_and_scoped(tmp_path):
             "decontam_py_report", "collapse_taxa_report", "core_microbiome_report",
             "batch_audit_report", "community_types_report",
             "biomarker_eval_report", "pathway_enrich_report", "assembly_report",
+            "sensitivity_report", "niche_audit_report",
+            "env_gradient_report", "outlier_audit_report",
+            "source_track_report", "temporal_dynamics_report",
         }
         forbidden_param_names = ("path", "file", "dir", "folder")
         for t in tools:

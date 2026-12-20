@@ -111,6 +111,15 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
         "brier_score_max",
         "ece_max",
     ),
+    "sensitivity": (
+        "permanova_r2_range_max",
+        "da_top_k_jaccard_median_min",
+    ),
+    "outlier_audit": (
+        "samples_exceeding_mahalanobis_max",
+        "samples_exceeding_2x_leverage_max",
+        "zero_total_samples_max",
+    ),
 }
 
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")

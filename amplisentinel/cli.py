@@ -38,6 +38,7 @@ from . import (
     diff_abund,
     diversity,
     doctor,
+    env_gradient,
     fetch,
     functional,
     indval,
@@ -52,7 +53,9 @@ from . import (
     mixs_export,
     ml,
     ml_audit,
+    niche_audit,
     ordination,
+    outlier_audit,
     pathway_enrich,
     permdisp,
     phylo,
@@ -65,9 +68,13 @@ from . import (
     refdb,
     region_compat,
     report,
+    sensitivity,
     seq_qc,
     serve_all,
+    source_track,
     taxonomy,
+    temporal_dynamics,
+    workspace_compare,
 )
 from . import inventory as inv
 from . import queries as q
@@ -261,6 +268,12 @@ def cmd_show(args) -> int:
         "biomarker-eval": lambda: q.biomarker_eval_report(ws, args.arg),
         "pathway-enrich": lambda: q.pathway_enrich_report(ws, args.arg),
         "assembly": lambda: q.assembly_report(ws, args.arg),
+        "sensitivity": lambda: q.sensitivity_report(ws, args.arg),
+        "niche-audit": lambda: q.niche_audit_report(ws, args.arg),
+        "env-gradient": lambda: q.env_gradient_report(ws, args.arg),
+        "outlier-audit": lambda: q.outlier_audit_report(ws, args.arg),
+        "source-track": lambda: q.source_track_report(ws, args.arg),
+        "temporal-dynamics": lambda: q.temporal_dynamics_report(ws, args.arg),
         "folds": lambda: q.folds(ws),
     }[args.what]
     try:
@@ -1664,6 +1677,246 @@ def cmd_assembly(args) -> int:
     return 0
 
 
+def cmd_workspace_compare(args) -> int:
+    paths = [Path(p) for p in args.workspaces]
+    try:
+        res = workspace_compare.run_workspace_compare(
+            paths,
+            out_dir=Path(args.out) if args.out else None,
+            verify_ledgers=not args.no_verify,
+            title=args.title,
+        )
+    except workspace_compare.WorkspaceCompareRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+    print(
+        f"workspace-compare (workspaces={res['workspaces_count']}  "
+        f"ledgers_ok={res['all_ledgers_verified_ok']}  "
+        f"tipos_compartilhados={len(res['shared_artifact_kinds'])})"
+    )
+    for w in res["workspaces"]:
+        print(
+            f"  {w['name']}: runs={w['runs']['tracked_count']}  "
+            f"artefatos={w['bioinfo_catalog']['total_artifacts']}  "
+            f"ledger={w['ledger']['entries']} ({w['ledger']['head_hash'][:12]})"
+        )
+    if res["artifacts"].get("html"):
+        print(
+            f"html: {res['artifacts']['html']['path']}  "
+            f"sha256={res['artifacts']['html']['sha256'][:16]}"
+        )
+    if res["artifacts"].get("json"):
+        print(
+            f"json: {res['artifacts']['json']['path']}  "
+            f"sha256={res['artifacts']['json']['sha256'][:16]}"
+        )
+    return 0
+
+
+def cmd_sensitivity(args) -> int:
+    ws = _ws(args)
+    try:
+        prevs = [float(x.strip()) for x in args.prevalences.split(",") if x.strip()]
+        pcs = [float(x.strip()) for x in args.pseudocounts.split(",") if x.strip()]
+        depths = [int(x.strip()) for x in args.depths.split(",") if x.strip()] if args.depths else None
+    except ValueError as exc:
+        print(f"recusado: lista numérica inválida: {exc}", file=sys.stderr)
+        return 2
+    try:
+        res = sensitivity.run_sensitivity(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            group_col=args.group_col,
+            prevalences=prevs,
+            pseudocounts=pcs,
+            depths=depths,
+            strata_col=args.strata_col,
+            da_method=args.da_method,
+            da_top_k=args.da_top_k,
+            da_alpha=args.da_alpha,
+            permutations=args.permutations,
+            rarefaction_iterations=args.rarefaction_iterations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except sensitivity.SensitivityRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    cs = res["compositional_stability"]
+    print(
+        f"sensitivity (celulas_ok={cs['cells_ok']}/{cs['cells_total']}  "
+        f"R2_range={cs['permanova_r2']['range']}  "
+        f"DA_topK_jaccard_med={cs['da_top_k_jaccard']['median']}  seed={res['seed']})"
+    )
+    print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
+    return 0
+
+
+def cmd_niche_audit(args) -> int:
+    ws = _ws(args)
+    try:
+        res = niche_audit.run_niche_audit(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            functional_table_path=Path(args.functional_table) if args.functional_table else None,
+            max_overlap_taxa=args.max_overlap_taxa,
+            top_pairs=args.top_pairs,
+            multisite_n=args.multisite_n,
+            multisite_draws=args.multisite_draws,
+            permutations=args.permutations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except niche_audit.NicheAuditRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    sor = res["baselga"]["sorensen"]
+    print(
+        f"niche-audit (amostras={res['samples_active_nonzero']}  taxons={res['taxa_nonzero']}  "
+        f"beta_SOR_med={sor['total']['median']}  beta_SIM_med={sor['turnover_or_balanced']['median']}  "
+        f"beta_SNE_med={sor['nestedness_or_gradient']['median']}  "
+        f"levins_BA_med={res['levins_breadth']['BA_summary']['median']}  seed={res['seed']})"
+    )
+    print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
+    return 0
+
+
+def cmd_env_gradient(args) -> int:
+    ws = _ws(args)
+    env_cols = [c.strip() for c in args.env_cols.split(",") if c.strip()]
+    sp_cols = [c.strip() for c in args.spatial_cols.split(",") if c.strip()] if args.spatial_cols else None
+    try:
+        res = env_gradient.run_env_gradient(
+            ws,
+            dist_path=Path(args.dist),
+            metadata_path=Path(args.metadata),
+            env_cols=env_cols,
+            spatial_cols=sp_cols,
+            spatial_metric=args.spatial_metric,
+            method=args.method,
+            n_classes=args.n_classes,
+            binning=args.binning,
+            max_subset_size=args.max_subset_size,
+            permutations=args.permutations,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except env_gradient.EnvGradientRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    top = res["bioenv"].get("top_subset") or {}
+    print(
+        f"env-gradient (amostras={res['samples_analyzed']}  method={res['method']}  "
+        f"bioenv_top_r={top.get('correlation')}  vars={','.join(top.get('variables') or [])}  "
+        f"correlogram_classes={res['correlogram']['classes_count']}  seed={res['seed']})"
+    )
+    print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
+    return 0
+
+
+def cmd_outlier_audit(args) -> int:
+    ws = _ws(args)
+    try:
+        res = outlier_audit.run_outlier_audit(
+            ws,
+            table_path=Path(args.table),
+            taxonomy_path=Path(args.taxonomy) if args.taxonomy else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            pcs=args.pcs,
+            iqr_k=args.iqr_k,
+            mad_z=args.mad_z,
+            mahalanobis_alpha=args.mahalanobis_alpha,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except outlier_audit.OutlierAuditRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    sm = res["summary"]
+    print(
+        f"outlier-audit (amostras={sm['samples_total']}  pcs={res['parameters']['pcs_used']}  "
+        f"acima_qualquer_corte={sm['samples_exceeding_any_cutoff']}  "
+        f"mahalanobis={sm['samples_exceeding_mahalanobis']}  "
+        f"leverage_2x={sm['samples_exceeding_2x_leverage']})"
+    )
+    print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
+    return 0
+
+
+def cmd_source_track(args) -> int:
+    ws = _ws(args)
+    try:
+        res = source_track.run_source_track(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            role_col=args.role_col,
+            env_col=args.env_col,
+            source_value=args.source_value,
+            sink_value=args.sink_value,
+            source_smoothing=args.source_smoothing,
+            max_iter=args.max_iter,
+            tol=args.tol,
+            bootstraps=args.bootstraps,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except source_track.SourceTrackRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    means_str = "  ".join(f"{k}={v:.4f}" for k, v in res["mean_proportions"].items())
+    print(
+        f"source-track (fontes={len(res['sources'])}  sinks={res['sinks_analyzed']}  "
+        f"convergido={res['all_converged']}  seed={res['seed']}): {means_str}"
+    )
+    print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
+    return 0
+
+
+def cmd_temporal_dynamics(args) -> int:
+    ws = _ws(args)
+    try:
+        res = temporal_dynamics.run_temporal_dynamics(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            time_col=args.time_col,
+            subject_col=args.subject_col,
+            group_col=args.group_col,
+            perturbation_time=args.perturbation_time,
+            metric=args.metric,
+            pseudocount=args.pseudocount,
+            permutations=args.permutations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except temporal_dynamics.TemporalDynamicsRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    dec = res["distance_decay"]
+    tay = res["taylor_power_law"]
+    print(
+        f"temporal-dynamics (amostras={res['samples_analyzed']}  sujeitos={res['subjects_count']}  "
+        f"metric={res['metric']}  lag1_med={res['lag1_turnover_summary']['median']}  "
+        f"decay_slope={dec['slope_per_time_unit']}  taylor_b={tay['slope_b']}  seed={res['seed']})"
+    )
+    print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
+    return 0
+
+
 def cmd_functional(args) -> int:
     ws = _ws(args)
     try:
@@ -2439,6 +2692,108 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--prefix", default="assembly")
     s.set_defaults(func=cmd_assembly)
 
+    s = sub.add_parser("workspace-compare", help="compara dois ou mais workspaces em modo estritamente só de leitura (sem mesclar ledgers)")
+    s.add_argument("workspaces", nargs="+", help="caminhos dos workspaces a comparar (mínimo 2)")
+    s.add_argument("--out", default=None, help="pasta externa opcional para gravar JSON, TSV e HTML de comparação")
+    s.add_argument("--no-verify", action="store_true", help="pular verificação completa da cadeia de hashes do ledger")
+    s.add_argument("--title", default=None, help="título opcional do relatório comparativo")
+    s.add_argument("--json", action="store_true", help="imprime saída completa em JSON")
+    s.set_defaults(func=cmd_workspace_compare)
+
+    s = sub.add_parser("sensitivity", help="matriz de sensibilidade composicional (prevalência x pseudo-contagem) e de profundidade de rarefação")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--metadata", required=True, help="TSV de metadados das amostras")
+    s.add_argument("--group-col", required=True, help="coluna de grupo nos metadados")
+    s.add_argument("--prevalences", default="0.0,0.05,0.1,0.2", help="cortes de prevalência (>=) separados por vírgula")
+    s.add_argument("--pseudocounts", default="0.1,0.5,1.0", help="pseudo-contagens CLR separadas por vírgula")
+    s.add_argument("--depths", default=None, help="profundidades de rarefação opcionais separadas por vírgula")
+    s.add_argument("--strata-col", default=None, help="coluna de estrato opcional para permutações PERMANOVA")
+    s.add_argument("--da-method", choices=list(sensitivity.DA_METHODS), default="clr_mw")
+    s.add_argument("--da-top-k", type=int, default=20)
+    s.add_argument("--da-alpha", type=float, default=0.05)
+    s.add_argument("--permutations", type=int, default=199)
+    s.add_argument("--rarefaction-iterations", type=int, default=5)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="sensitivity")
+    s.set_defaults(func=cmd_sensitivity)
+
+    s = sub.add_parser("niche-audit", help="partição beta de Baselga (turnover vs aninhamento), largura de nicho de Levins, sobreposição Pianka/Schoener e redundância funcional")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--metadata", default=None, help="TSV de metadados opcional")
+    s.add_argument("--group-col", default=None, help="coluna de grupo para partição intra/inter-grupo e nicho por habitat")
+    s.add_argument("--functional-table", default=None, help="tabela funcional opcional (KO/EC/via) para redundância funcional")
+    s.add_argument("--max-overlap-taxa", type=int, default=50)
+    s.add_argument("--top-pairs", type=int, default=30)
+    s.add_argument("--multisite-n", type=int, default=5, help="tamanho fixo da subamostra multi-sítio de Baselga")
+    s.add_argument("--multisite-draws", type=int, default=25)
+    s.add_argument("--permutations", type=int, default=199)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="niche_audit")
+    s.set_defaults(func=cmd_niche_audit)
+
+    s = sub.add_parser("env-gradient", help="BIOENV (melhores subconjuntos ambientais) e correlograma de Mantel por classes de distância com Holm/BH")
+    s.add_argument("--dist", required=True, help="matriz de distância comunitária TSV")
+    s.add_argument("--metadata", required=True, help="TSV de metadados com variáveis numéricas")
+    s.add_argument("--env-cols", required=True, help="colunas ambientais numéricas separadas por vírgula")
+    s.add_argument("--spatial-cols", default=None, help="par opcional de coordenadas (ex.: lat,lon ou x,y) para o correlograma")
+    s.add_argument("--spatial-metric", choices=list(env_gradient.SPATIAL_METRICS), default="haversine")
+    s.add_argument("--method", choices=list(env_gradient.CORR_METHODS), default="spearman")
+    s.add_argument("--n-classes", type=int, default=0, help="número de classes de distância (0 = regra de Sturges)")
+    s.add_argument("--binning", choices=list(env_gradient.BINNING_MODES), default="equal_width")
+    s.add_argument("--max-subset-size", type=int, default=4)
+    s.add_argument("--permutations", type=int, default=199)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--prefix", default="env_gradient")
+    s.set_defaults(func=cmd_env_gradient)
+
+    s = sub.add_parser("outlier-audit", help="diagnóstico multivariado de outliers e alavancagem composicional (Aitchison, PCA hat-matrix, Mahalanobis e limites Tukey/MAD)")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--taxonomy", default=None, help="tabela de taxonomia opcional para calcular fração não classificada")
+    s.add_argument("--metadata", default=None, help="TSV de metadados opcional")
+    s.add_argument("--group-col", default=None, help="coluna de grupo opcional para distância intra-grupo")
+    s.add_argument("--min-prevalence", type=float, default=0.0)
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--pcs", type=int, default=5, help="número de componentes CLR para Mahalanobis e alavancagem")
+    s.add_argument("--iqr-k", type=float, default=1.5)
+    s.add_argument("--mad-z", type=float, default=3.5)
+    s.add_argument("--mahalanobis-alpha", type=float, default=0.01)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="outlier_audit")
+    s.set_defaults(func=cmd_outlier_audit)
+
+    s = sub.add_parser("source-track", help="rastreamento microbiano de fontes (EM convexo sobre fontes declaradas + fração Unknown e IC 95%% bootstrap)")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--metadata", required=True, help="TSV de metadados com papel source/sink e ambiente")
+    s.add_argument("--role-col", default="SourceSink", help="coluna que distingue source de sink")
+    s.add_argument("--env-col", default="Env", help="coluna com o nome do ambiente de fonte")
+    s.add_argument("--source-value", default="source")
+    s.add_argument("--sink-value", default="sink")
+    s.add_argument("--source-smoothing", type=float, default=1e-6)
+    s.add_argument("--max-iter", type=int, default=200)
+    s.add_argument("--tol", type=float, default=1e-7)
+    s.add_argument("--bootstraps", type=int, default=50)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="source_track")
+    s.set_defaults(func=cmd_source_track)
+
+    s = sub.add_parser("temporal-dynamics", help="dinâmica temporal: decaimento por defasagem, turnover lag-1, resiliência pós-perturbação e lei de potência de Taylor")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--metadata", required=True, help="TSV de metadados com coluna de tempo numérica")
+    s.add_argument("--time-col", required=True, help="coluna numérica de tempo")
+    s.add_argument("--subject-col", default=None, help="coluna de sujeito opcional para trajetórias pareadas")
+    s.add_argument("--group-col", default=None, help="coluna de grupo opcional para comparar resiliência")
+    s.add_argument("--perturbation-time", type=float, default=None, help="instante numérico da perturbação para calcular resistência e recuperação")
+    s.add_argument("--metric", choices=list(temporal_dynamics.TEMPORAL_METRICS), default="braycurtis")
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--permutations", type=int, default=199)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="temporal_dynamics")
+    s.set_defaults(func=cmd_temporal_dynamics)
+
     s = sub.add_parser("folds", help="gera folds leave-one-project-out determinísticos")
     s.add_argument("--metadata", required=True)
     s.add_argument("--study-col", default="study")
@@ -2510,6 +2865,12 @@ def main(argv: list[str] | None = None) -> int:
             "biomarker-eval",
             "pathway-enrich",
             "assembly",
+            "sensitivity",
+            "niche-audit",
+            "env-gradient",
+            "outlier-audit",
+            "source-track",
+            "temporal-dynamics",
             "folds",
         ],
     )

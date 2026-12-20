@@ -85,6 +85,12 @@ documented here when their stage lands.
 | `biomarker_evaluated` | `amplisentinel biomarker-eval` | `prefix`, `seed`, `n_samples`, `n_positive`, `n_negative`, `roc_auc`, `pr_auc`, `brier_score`, `ece`, `study_col`, `predictions`, `artifacts`, `metrics` |
 | `pathway_enriched` | `amplisentinel pathway-enrich` | `prefix`, `mode`, `library`, `universe_features_count`, `pathways_tested`, `ora_selected_features_count`, `ora_pathways_q_le_threshold`, `rank_pathways_q_le_threshold`, `stats_table`, `artifacts`, `metrics` |
 | `assembly_recorded` | `amplisentinel assembly` | `prefix`, `seed`, `null_reps`, `has_phylogeny`, `samples_active_nonzero`, `pairs_count`, `beta_nti_cutoff`, `rc_cutoff`, `interval_counts`, `table`, `tree`, `artifacts`, `metrics` |
+| `sensitivity_recorded` | `amplisentinel sensitivity` | `prefix`, `seed`, `group_col`, `strata_col`, `da_method`, `compositional_cells`, `compositional_cells_ok`, `depth_cells`, `permanova_r2_range`, `da_top_k_jaccard_median`, `json_path`, `json_sha256` |
+| `niche_audit_recorded` | `amplisentinel niche-audit` | `prefix`, `seed`, `samples_active_nonzero`, `taxa_nonzero`, `beta_sor_median`, `beta_sim_median`, `beta_sne_median`, `levins_BA_median`, `pianka_O_median`, `has_functional_redundancy`, `json_path`, `json_sha256` |
+| `env_gradient_recorded` | `amplisentinel env-gradient` | `prefix`, `seed`, `method`, `samples_analyzed`, `env_cols_count`, `bioenv_top_r`, `bioenv_top_vars`, `correlogram_classes`, `json_path`, `json_sha256` |
+| `outlier_audit_recorded` | `amplisentinel outlier-audit` | `prefix`, `samples_total`, `samples_active_nonzero`, `pcs_used`, `samples_exceeding_any_cutoff`, `samples_exceeding_mahalanobis`, `samples_exceeding_2x_leverage`, `json_path`, `json_sha256` |
+| `source_track_recorded` | `amplisentinel source-track` | `prefix`, `seed`, `sources_count`, `sinks_analyzed`, `all_converged`, `mean_unknown_proportion`, `json_path`, `json_sha256` |
+| `temporal_dynamics_recorded` | `amplisentinel temporal-dynamics` | `prefix`, `seed`, `metric`, `samples_analyzed`, `subjects_count`, `lag1_turnover_median`, `decay_slope`, `taylor_slope_b`, `perturbation_time`, `json_path`, `json_sha256` |
 
 ## Notes
 

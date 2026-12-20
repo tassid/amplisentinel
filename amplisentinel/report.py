@@ -388,6 +388,156 @@ def _svg_sloan_occupancy(title: str, points: list[dict[str, Any]], sloan: dict[s
     return "\n".join(parts)
 
 
+def _svg_baselga_partition(title: str, baselga: dict[str, Any]) -> str:
+    """Deterministic stacked horizontal SVG bars for Baselga turnover vs nestedness."""
+    rows: list[tuple[str, float, float]] = []
+    for label, key in (
+        ("Sorensen (SIM + SNE)", "sorensen"),
+        ("Jaccard (JTU + JNE)", "jaccard"),
+        ("Bray-Curtis (bal + gra)", "braycurtis"),
+    ):
+        block = baselga.get(key) or {}
+        turn = (block.get("turnover_or_balanced") or {}).get("median")
+        nest = (block.get("nestedness_or_gradient") or {}).get("median")
+        if turn is not None and nest is not None:
+            rows.append((label, float(turn), float(nest)))
+    if not rows:
+        return ""
+    w = 640
+    left = 185
+    right = 90
+    bar_h = 22
+    gap = 12
+    top = 34
+    h = top + len(rows) * (bar_h + gap) + 34
+    plot_w = w - left - right
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
+        '<rect x="0" y="0" width="100%" height="100%" fill="#ffffff" stroke="#cbd5e0"/>',
+        f'<text x="12" y="21" font-family="system-ui,sans-serif" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+    ]
+    for i, (lbl, t_v, n_v) in enumerate(rows):
+        y = top + i * (bar_h + gap)
+        tw = max(0.0, min(1.0, t_v)) * plot_w
+        nw = max(0.0, min(1.0 - min(1.0, t_v), n_v)) * plot_w
+        parts.append(
+            f'<text x="{left - 8}" y="{y + 15}" text-anchor="end" font-family="system-ui,sans-serif" font-size="11" fill="#2d3748">{_esc(lbl)}</text>'
+        )
+        parts.append(f'<rect x="{left}" y="{y}" width="{plot_w:.1f}" height="{bar_h}" fill="#edf2f7"/>')
+        parts.append(f'<rect x="{left}" y="{y}" width="{tw:.1f}" height="{bar_h}" fill="#2b6cb0"/>')
+        parts.append(f'<rect x="{left + tw:.1f}" y="{y}" width="{nw:.1f}" height="{bar_h}" fill="#ed8936"/>')
+        parts.append(
+            f'<text x="{left + plot_w + 6}" y="{y + 15}" font-family="ui-monospace,monospace" font-size="10" fill="#1a202c">'
+            f'{t_v:.3f}+{n_v:.3f}</text>'
+        )
+    ly = h - 12
+    parts.append(f'<rect x="{left}" y="{ly - 9}" width="10" height="10" fill="#2b6cb0"/>')
+    parts.append(f'<text x="{left + 14}" y="{ly}" font-family="system-ui,sans-serif" font-size="10" fill="#2d3748">Turnover / balanced</text>')
+    parts.append(f'<rect x="{left + 140}" y="{ly - 9}" width="10" height="10" fill="#ed8936"/>')
+    parts.append(f'<text x="{left + 154}" y="{ly}" font-family="system-ui,sans-serif" font-size="10" fill="#2d3748">Nestedness / gradient</text>')
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _svg_correlogram(title: str, classes: list[dict[str, Any]]) -> str:
+    """Deterministic inline SVG Mantel correlogram across distance classes."""
+    pts = [c for c in classes if c.get("mantel_r") is not None and c.get("dist_midpoint") is not None]
+    if len(pts) < 2:
+        return ""
+    w, h = 640, 220
+    left, right, top, bottom = 58, 24, 32, 36
+    pw = w - left - right
+    ph = h - top - bottom
+    xs = [float(p["dist_midpoint"]) for p in pts]
+    ys = [float(p["mantel_r"]) for p in pts]
+    xmin, xmax = min(xs), max(xs)
+    if xmax <= xmin:
+        xmax = xmin + 1.0
+    ymax = max(0.25, max(abs(y) for y in ys) * 1.15)
+    ymin = -ymax
+
+    def sx(x: float) -> float:
+        return left + ((x - xmin) / (xmax - xmin)) * pw
+
+    def sy(y: float) -> float:
+        return top + (1.0 - (y - ymin) / (ymax - ymin)) * ph
+
+    y0 = sy(0.0)
+    poly = " ".join(f"{sx(x):.1f},{sy(y):.1f}" for x, y in zip(xs, ys))
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
+        '<rect x="0" y="0" width="100%" height="100%" fill="#ffffff" stroke="#cbd5e0"/>',
+        f'<text x="12" y="20" font-family="system-ui,sans-serif" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+        f'<line x1="{left}" y1="{y0:.1f}" x2="{w - right}" y2="{y0:.1f}" stroke="#718096" stroke-dasharray="4,3"/>',
+        f'<line x1="{left}" y1="{top}" x2="{left}" y2="{h - bottom}" stroke="#4a5568"/>',
+        f'<line x1="{left}" y1="{h - bottom}" x2="{w - right}" y2="{h - bottom}" stroke="#4a5568"/>',
+        f'<polyline fill="none" stroke="#2b6cb0" stroke-width="2" points="{poly}"/>',
+        f'<text x="{left - 6}" y="{top + 8}" text-anchor="end" font-family="ui-monospace,monospace" font-size="10" fill="#4a5568">+{ymax:.2f}</text>',
+        f'<text x="{left - 6}" y="{y0 + 3:.1f}" text-anchor="end" font-family="ui-monospace,monospace" font-size="10" fill="#4a5568">0.00</text>',
+        f'<text x="{left - 6}" y="{h - bottom}" text-anchor="end" font-family="ui-monospace,monospace" font-size="10" fill="#4a5568">-{ymax:.2f}</text>',
+    ]
+    for p, x, y in zip(pts, xs, ys):
+        pholm = p.get("p_holm")
+        filled = "#c53030" if (pholm is not None and float(pholm) < 0.05) else "#ffffff"
+        parts.append(
+            f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="4.5" fill="{filled}" stroke="#2b6cb0" stroke-width="1.8"/>'
+        )
+    parts.append(
+        f'<text x="{left + pw / 2:.1f}" y="{h - 10}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#4a5568">'
+        'Distance class midpoint (filled red: p_holm &lt; 0.05)</text>'
+    )
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _svg_source_proportions(title: str, sinks: list[dict[str, Any]], source_names: list[str]) -> str:
+    """Deterministic stacked horizontal bar SVG for microbial source proportions per sink."""
+    shown = sinks[:20]
+    if not shown or not source_names:
+        return ""
+    palette = ["#2b6cb0", "#38a169", "#d69e2e", "#805ad5", "#dd6b20", "#319795", "#e53e3e", "#718096"]
+    w = 660
+    left = 130
+    right = 24
+    bar_h = 18
+    gap = 7
+    top = 34
+    legend_rows = max(1, (len(source_names) + 4) // 5)
+    h = top + len(shown) * (bar_h + gap) + 18 + legend_rows * 16
+    plot_w = w - left - right
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
+        '<rect x="0" y="0" width="100%" height="100%" fill="#ffffff" stroke="#cbd5e0"/>',
+        f'<text x="12" y="21" font-family="system-ui,sans-serif" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+    ]
+    for i, sk in enumerate(shown):
+        y = top + i * (bar_h + gap)
+        lbl = str(sk.get("sink_id") or "")[:18]
+        parts.append(
+            f'<text x="{left - 6}" y="{y + 13}" text-anchor="end" font-family="ui-monospace,monospace" font-size="10" fill="#2d3748">{_esc(lbl)}</text>'
+        )
+        x_cur = float(left)
+        props = sk.get("proportions") or {}
+        for k_i, sname in enumerate(source_names):
+            val = max(0.0, float(props.get(sname, 0.0)))
+            seg_w = val * plot_w
+            color = "#a0aec0" if sname == "Unknown" else palette[k_i % (len(palette) - 1)]
+            if seg_w > 0.2:
+                parts.append(f'<rect x="{x_cur:.1f}" y="{y}" width="{seg_w:.1f}" height="{bar_h}" fill="{color}"/>')
+            x_cur += seg_w
+    ly_base = top + len(shown) * (bar_h + gap) + 16
+    for k_i, sname in enumerate(source_names):
+        col = k_i % 5
+        row = k_i // 5
+        lx = left + col * 102
+        ly = ly_base + row * 16
+        color = "#a0aec0" if sname == "Unknown" else palette[k_i % (len(palette) - 1)]
+        parts.append(f'<rect x="{lx}" y="{ly - 9}" width="9" height="9" fill="{color}"/>')
+        parts.append(f'<text x="{lx + 13}" y="{ly}" font-family="system-ui,sans-serif" font-size="10" fill="#2d3748">{_esc(sname[:14])}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
 def _svg_bar_chart(title: str, items: list[tuple[str, float, str]]) -> str:
     if not items:
         return ""
@@ -1948,6 +2098,200 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"{_svg_bar_chart('Pairwise null-model interval share (%)', bars)}\n"
             "<table><thead><tr><th>Interval bucket</th><th>Pairs</th><th>Share (%)</th></tr></thead>"
             f"<tbody>{b_rows}</tbody></table>"
+        )
+
+    for snpath in by_kind.get("sensitivity", []):
+        artifact_count += 1
+        d = json.loads(snpath.read_text(encoding="utf-8"))
+        sha = sha256_file(snpath)
+        cs = d.get("compositional_stability") or {}
+        grid = d.get("compositional_grid") or []
+        bars = [
+            (str(r.get("cell_id")), float(r["permanova_r2"]), "")
+            for r in grid
+            if r.get("permanova_r2") is not None
+        ][:16]
+        g_rows = "".join(
+            f"<tr><td>{_code(r.get('cell_id'))}</td><td>{_esc(r.get('status'))}</td>"
+            f"<td>{_esc(r.get('taxa_kept'))}</td><td>{_esc(r.get('read_mass_retained_pct_median'))}%</td>"
+            f"<td>{_esc(r.get('permanova_r2'))}</td><td>{_esc(r.get('permanova_p'))}</td>"
+            f"<td>{_esc(r.get('da_features_q_below_alpha'))}</td></tr>"
+            for r in grid
+        )
+        sections.append(
+            f"<h3>Compositional &amp; rarefaction sensitivity ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, snpath, sha)}\n"
+            f"<p>Group: {_code(d.get('group_col'))} | Cells ok: {_esc(cs.get('cells_ok'))}/{_esc(cs.get('cells_total'))} | "
+            f"PERMANOVA R2 range={_esc((cs.get('permanova_r2') or {}).get('range'))} | "
+            f"DA top-K Jaccard median={_esc((cs.get('da_top_k_jaccard') or {}).get('median'))} | "
+            f"Seed={_esc(d.get('seed'))}</p>\n"
+            f"{_svg_bar_chart('Aitchison PERMANOVA R2 across prevalence x pseudocount grid', bars)}\n"
+            "<table><thead><tr><th>Cell</th><th>Status</th><th>Taxa kept</th><th>Read mass med</th>"
+            "<th>PERMANOVA R2</th><th>p</th><th>DA q&lt;alpha</th></tr></thead>"
+            f"<tbody>{g_rows}</tbody></table>"
+        )
+
+    for napath in by_kind.get("niche_audit", []):
+        artifact_count += 1
+        d = json.loads(napath.read_text(encoding="utf-8"))
+        sha = sha256_file(napath)
+        bas = d.get("baselga") or {}
+        lb = d.get("levins_breadth") or {}
+        ov = d.get("niche_overlap") or {}
+        fri = d.get("functional_redundancy") or {}
+        b_svg = _svg_baselga_partition("Baselga beta-diversity median partitioning", bas)
+        t_rows = "".join(
+            f"<tr><td>{_code(r.get('taxon'))}</td><td>{_esc(r.get('prevalence'))}</td>"
+            f"<td>{_esc(r.get('levins_B'))}</td><td>{_esc(r.get('levins_BA'))}</td></tr>"
+            for r in (lb.get("top_broadest_taxa") or [])[:15]
+        )
+        fri_line = ""
+        if fri:
+            fri_line = (
+                f" | Functional redundancy ratio median={_esc((fri.get('redundancy_ratio_summary') or {}).get('median'))}, "
+                f"Mantel r={_esc((fri.get('mantel_tax_vs_func') or {}).get('spearman_r'))}"
+            )
+        sections.append(
+            f"<h3>Niche breadth, overlap &amp; Baselga partitioning ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, napath, sha)}\n"
+            f"<p>Samples: {_esc(d.get('samples_active_nonzero'))} | Taxa nonzero: {_esc(d.get('taxa_nonzero'))} | "
+            f"Levins BA median={_esc((lb.get('BA_summary') or {}).get('median'))} | "
+            f"Pianka O median={_esc((ov.get('pianka_O_summary') or {}).get('median'))}{fri_line} | "
+            f"Seed={_esc(d.get('seed'))}</p>\n"
+            f"{b_svg}\n"
+            "<table><thead><tr><th>Taxon (broadest)</th><th>Prevalence</th><th>Levins B</th><th>Levins BA</th></tr></thead>"
+            f"<tbody>{t_rows}</tbody></table>"
+        )
+
+    for egpath in by_kind.get("env_gradient", []):
+        artifact_count += 1
+        d = json.loads(egpath.read_text(encoding="utf-8"))
+        sha = sha256_file(egpath)
+        bio = d.get("bioenv") or {}
+        cor = d.get("correlogram") or {}
+        cor_svg = _svg_correlogram("Mantel correlogram across distance classes", cor.get("classes") or [])
+        b_rows = "".join(
+            f"<tr><td>{_esc(r.get('size'))}</td><td>{_code(','.join(r.get('variables') or []))}</td>"
+            f"<td>{_esc(r.get('correlation'))}</td><td>{_esc(r.get('p_value'))}</td></tr>"
+            for r in (bio.get("best_by_size") or [])
+        )
+        sections.append(
+            f"<h3>Environmental gradient: BIOENV &amp; Mantel correlogram ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, egpath, sha)}\n"
+            f"<p>Samples: {_esc(d.get('samples_analyzed'))} | Method: {_code(d.get('method'))} | "
+            f"Gradient: {_code(d.get('gradient_distance_source'))} | "
+            f"Subsets evaluated: {_esc(bio.get('subsets_evaluated'))} ({_code(bio.get('search_mode'))}) | "
+            f"Seed={_esc(d.get('seed'))}</p>\n"
+            f"{cor_svg}\n"
+            "<table><thead><tr><th>Subset size</th><th>Variables</th><th>Correlation</th><th>p</th></tr></thead>"
+            f"<tbody>{b_rows}</tbody></table>"
+        )
+
+    for oapath in by_kind.get("outlier_audit", []):
+        artifact_count += 1
+        d = json.loads(oapath.read_text(encoding="utf-8"))
+        sha = sha256_file(oapath)
+        sm = d.get("summary") or {}
+        prm = d.get("parameters") or {}
+        s_pts = [
+            (str(r.get("sample_id") or "sample"), float(r["aitchison_centroid_dist"]), float(r["mahalanobis_d2"]))
+            for r in (d.get("samples") or [])
+            if r.get("aitchison_centroid_dist") is not None and r.get("mahalanobis_d2") is not None
+        ]
+        sc_svg = (
+            _svg_scatter_plot(
+                "Sample Aitchison centroid distance vs Mahalanobis D2",
+                s_pts,
+                x_label="Aitchison dist",
+                y_label="Mahalanobis D2",
+            )
+            if s_pts
+            else ""
+        )
+        o_rows = "".join(
+            f"<tr><td>{_code(r.get('sample_id'))}</td><td>{_esc(r.get('total_reads'))}</td>"
+            f"<td>{_esc(r.get('observed_features'))}</td><td>{_esc(r.get('aitchison_centroid_dist'))}</td>"
+            f"<td>{_esc(r.get('pca_leverage'))}</td><td>{_esc(r.get('mahalanobis_d2'))}</td>"
+            f"<td>{_esc(r.get('mahalanobis_p'))}</td><td>{_esc(r.get('cutoffs_exceeded_count'))}</td></tr>"
+            for r in (d.get("top_samples") or [])[:20]
+        )
+        sections.append(
+            f"<h3>Sample outlier &amp; compositional leverage audit ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, oapath, sha)}\n"
+            f"<p>Samples: {_esc(sm.get('samples_total'))} (active={_esc(sm.get('samples_active_nonzero'))}) | "
+            f"PCs used: {_esc(prm.get('pcs_used'))} ({_esc(prm.get('pcs_variance_explained_pct'))}% var) | "
+            f"Exceeding any cutoff: {_esc(sm.get('samples_exceeding_any_cutoff'))} | "
+            f"Mahalanobis p&lt;{_esc(prm.get('mahalanobis_alpha'))}: {_esc(sm.get('samples_exceeding_mahalanobis'))} | "
+            f"Leverage &gt;2x: {_esc(sm.get('samples_exceeding_2x_leverage'))}</p>\n"
+            f"{sc_svg}\n"
+            "<table><thead><tr><th>Sample</th><th>Reads</th><th>Observed</th><th>Aitchison dist</th>"
+            "<th>Leverage</th><th>Mahalanobis D2</th><th>p</th><th>Cutoffs</th></tr></thead>"
+            f"<tbody>{o_rows}</tbody></table>"
+        )
+
+    for stpath in by_kind.get("source_track", []):
+        artifact_count += 1
+        d = json.loads(stpath.read_text(encoding="utf-8"))
+        sha = sha256_file(stpath)
+        snames = d.get("source_names") or []
+        sinks = d.get("sinks") or []
+        st_svg = _svg_source_proportions("Estimated microbial source proportions per sink", sinks, snames)
+        hdr_cols = "".join(f"<th>{_esc(s)}</th>" for s in snames)
+        s_rows = "".join(
+            f"<tr><td>{_code(r.get('sink_id'))}</td><td>{_esc(r.get('novel_read_fraction'))}</td>"
+            f"<td>{_esc(r.get('reconstruction_jsd'))}</td>"
+            + "".join(f"<td>{_esc((r.get('proportions') or {}).get(s))}</td>" for s in snames)
+            + "</tr>"
+            for r in sinks[:25]
+        )
+        sections.append(
+            f"<h3>Microbial source tracking ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, stpath, sha)}\n"
+            f"<p>Sources: {_esc(len(d.get('sources') or []))} (+ Unknown) | Sinks: {_esc(d.get('sinks_analyzed'))} | "
+            f"Converged: {_code(d.get('all_converged'))} | Bootstraps: {_esc(d.get('bootstraps'))} | "
+            f"Seed={_esc(d.get('seed'))}</p>\n"
+            f"{st_svg}\n"
+            f"<table><thead><tr><th>Sink</th><th>Novel reads frac</th><th>Recon JSD</th>{hdr_cols}</tr></thead>"
+            f"<tbody>{s_rows}</tbody></table>"
+        )
+
+    for tdpath in by_kind.get("temporal_dynamics", []):
+        artifact_count += 1
+        d = json.loads(tdpath.read_text(encoding="utf-8"))
+        sha = sha256_file(tdpath)
+        dec = d.get("distance_decay") or {}
+        tay = d.get("taylor_power_law") or {}
+        resil = d.get("resilience") or {}
+        lag1 = d.get("lag1_turnover_summary") or {}
+        s_rows = "".join(
+            f"<tr><td>{_code(r.get('subject'))}</td><td>{_esc(r.get('group'))}</td>"
+            f"<td>{_esc(r.get('n_timepoints'))}</td><td>{_esc(r.get('lag1_turnover_median'))}</td>"
+            f"<td>{_esc(r.get('baseline_to_final_dist'))}</td></tr>"
+            for r in (d.get("per_subject_summary") or [])[:25]
+        )
+        resil_note = ""
+        if resil:
+            resil_note = (
+                f" | Perturbation t={_esc(resil.get('perturbation_time'))}: "
+                f"peak disp med={_esc((resil.get('peak_displacement_summary') or {}).get('median'))}, "
+                f"recovery idx med={_esc((resil.get('recovery_index_summary') or {}).get('median'))}"
+            )
+        subj_bars = [
+            (str(r.get("subject")), float(r["lag1_turnover_median"]), "")
+            for r in (d.get("per_subject_summary") or [])[:16]
+            if r.get("lag1_turnover_median") is not None
+        ]
+        sections.append(
+            f"<h3>Temporal dynamics, resilience &amp; Taylor power law ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, tdpath, sha)}\n"
+            f"<p>Metric: {_code(d.get('metric'))} | Samples: {_esc(d.get('samples_analyzed'))} | "
+            f"Subjects: {_esc(d.get('subjects_count'))} | Lag-1 median={_esc(lag1.get('median'))} | "
+            f"Decay slope={_esc(dec.get('slope_per_time_unit'))} (Spearman r={_esc(dec.get('spearman_r'))}, p={_esc(dec.get('permutation_p'))}) | "
+            f"Taylor b={_esc(tay.get('slope_b'))} (R2={_esc(tay.get('r2'))}){resil_note} | Seed={_esc(d.get('seed'))}</p>\n"
+            f"{_svg_bar_chart('Per-subject lag-1 median turnover', subj_bars)}\n"
+            "<table><thead><tr><th>Subject</th><th>Group</th><th>Timepoints</th>"
+            "<th>Lag-1 turnover median</th><th>Baseline-to-final dist</th></tr></thead>"
+            f"<tbody>{s_rows}</tbody></table>"
         )
 
     return sections, artifact_count

@@ -308,6 +308,102 @@ _BIBTEX_CATALOG: dict[str, str] = {
         "  doi = {10.1038/ismej.2013.93}\n"
         "}\n"
     ),
+    "baselga2010partitioning": (
+        "@article{baselga2010partitioning,\n"
+        "  author = {Baselga, Andres},\n"
+        "  title = {Partitioning the turnover and nestedness components of beta diversity},\n"
+        "  journal = {Global Ecology and Biogeography},\n"
+        "  year = {2010},\n"
+        "  volume = {19},\n"
+        "  pages = {134--143},\n"
+        "  doi = {10.1111/j.1466-8238.2009.00490.x}\n"
+        "}\n"
+    ),
+    "baselga2013bray": (
+        "@article{baselga2013bray,\n"
+        "  author = {Baselga, Andres},\n"
+        "  title = {Separating the two components of abundance-based dissimilarity: balanced changes in abundance vs. abundance gradients},\n"
+        "  journal = {Methods in Ecology and Evolution},\n"
+        "  year = {2013},\n"
+        "  volume = {4},\n"
+        "  pages = {552--557},\n"
+        "  doi = {10.1111/2041-210X.12029}\n"
+        "}\n"
+    ),
+    "levins1968niche": (
+        "@book{levins1968niche,\n"
+        "  author = {Levins, Richard},\n"
+        "  title = {Evolution in Changing Environments: Some Theoretical Explorations},\n"
+        "  publisher = {Princeton University Press},\n"
+        "  year = {1968}\n"
+        "}\n"
+    ),
+    "pianka1973overlap": (
+        "@article{pianka1973overlap,\n"
+        "  author = {Pianka, Eric R.},\n"
+        "  title = {The structure of lizard communities},\n"
+        "  journal = {Annual Review of Ecology and Systematics},\n"
+        "  year = {1973},\n"
+        "  volume = {4},\n"
+        "  pages = {53--74},\n"
+        "  doi = {10.1146/annurev.es.04.110173.000413}\n"
+        "}\n"
+    ),
+    "clarke1993bioenv": (
+        "@article{clarke1993bioenv,\n"
+        "  author = {Clarke, K. Robert and Ainsworth, M.},\n"
+        "  title = {A method of linking multivariate community structure to environmental variables},\n"
+        "  journal = {Marine Ecology Progress Series},\n"
+        "  year = {1993},\n"
+        "  volume = {92},\n"
+        "  pages = {205--219},\n"
+        "  doi = {10.3354/meps092205}\n"
+        "}\n"
+    ),
+    "oden1986correlogram": (
+        "@article{oden1986correlogram,\n"
+        "  author = {Oden, Neal L. and Sokal, Robert R.},\n"
+        "  title = {Directional autocorrelation: an extension of spatial correlograms to two dimensions},\n"
+        "  journal = {Systematic Zoology},\n"
+        "  year = {1986},\n"
+        "  volume = {35},\n"
+        "  pages = {608--617},\n"
+        "  doi = {10.2307/2413120}\n"
+        "}\n"
+    ),
+    "knights2011sourcetracker": (
+        "@article{knights2011sourcetracker,\n"
+        "  author = {Knights, Dan and Kuczynski, Justin and Charlson, Emily S. and Zaneveld, Jesse and Mozer, Michael C. and Collman, Ronald G. and Bushman, Frederic D. and Knight, Rob and Kelley, Scott T.},\n"
+        "  title = {Bayesian community-wide culture-independent microbial source tracking},\n"
+        "  journal = {Nature Methods},\n"
+        "  year = {2011},\n"
+        "  volume = {8},\n"
+        "  pages = {761--763},\n"
+        "  doi = {10.1038/nmeth.1650}\n"
+        "}\n"
+    ),
+    "shenhav2019feast": (
+        "@article{shenhav2019feast,\n"
+        "  author = {Shenhav, Liat and Thompson, Mike and Joseph, Tyler A. and Briscoe, Leah and Furman, Omer and Bogumil, David and Mizrahi, Itzhak and Pe'er, Itsik and Halperin, Eran},\n"
+        "  title = {FEAST: fast expectation-maximization for microbial source tracking},\n"
+        "  journal = {Nature Methods},\n"
+        "  year = {2019},\n"
+        "  volume = {16},\n"
+        "  pages = {627--632},\n"
+        "  doi = {10.1038/s41592-019-0431-x}\n"
+        "}\n"
+    ),
+    "taylor1961aggregation": (
+        "@article{taylor1961aggregation,\n"
+        "  author = {Taylor, L. R.},\n"
+        "  title = {Aggregation, variance and the mean},\n"
+        "  journal = {Nature},\n"
+        "  year = {1961},\n"
+        "  volume = {189},\n"
+        "  pages = {732--735},\n"
+        "  doi = {10.1038/189732a0}\n"
+        "}\n"
+    ),
 }
 
 
@@ -400,6 +496,24 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
         keys.add("subramanian2005gsea")
     if "assembly_recorded" in event_types:
         keys.add("stegen2013assembly")
+    if "sensitivity_recorded" in event_types:
+        keys.add("aitchison1986compositional")
+        keys.add("anderson2001permanova")
+    if "niche_audit_recorded" in event_types:
+        keys.add("baselga2010partitioning")
+        keys.add("baselga2013bray")
+        keys.add("levins1968niche")
+        keys.add("pianka1973overlap")
+    if "env_gradient_recorded" in event_types:
+        keys.add("clarke1993bioenv")
+        keys.add("oden1986correlogram")
+    if "outlier_audit_recorded" in event_types:
+        keys.add("aitchison1986compositional")
+    if "source_track_recorded" in event_types:
+        keys.add("knights2011sourcetracker")
+        keys.add("shenhav2019feast")
+    if "temporal_dynamics_recorded" in event_types:
+        keys.add("taylor1961aggregation")
 
     return sorted(keys)
 

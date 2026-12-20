@@ -245,13 +245,13 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 
 | Domain | Commands |
 |---|---|
-| Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `decontam-py` |
-| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `collapse-taxa`, `batch-audit` |
-| Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`) |
-| Multivariate & longitudinal | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `mantel` (+ Procrustes), `longitudinal`, `community-types` (PAM/Ward/Prediction Strength) |
+| Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `decontam-py`, `outlier-audit` |
+| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `collapse-taxa`, `batch-audit`, `sensitivity` |
+| Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`), `niche-audit` (Baselga / Levins / Pianka / FRI) |
+| Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
 | Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `da-consensus`, `indval`, `meta-effect` |
 | Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
-| Interoperability & packaging | `bio-export` (BIOM v1, phyloseq, AnnData), `bundle` (RO-Crate 1.1 ZIP), `doctor`, `measure --dry-run` |
+| Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
 
 New project:
 

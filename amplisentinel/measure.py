@@ -604,6 +604,35 @@ def evaluate_bioinfo_rules(
         if cal.get("ece") is not None:
             _add_metric(values, rules, "biomarker_eval.ece", float(cal["ece"]), "ECE", bm_src)
 
+    sens_data, sens_src = _load("sensitivity.json")
+    if sens_data:
+        cs = sens_data.get("compositional_stability") or {}
+        r2_rng = (cs.get("permanova_r2") or {}).get("range")
+        if r2_rng is not None:
+            _add_metric(values, rules, "sensitivity.permanova_r2_range", float(r2_rng), "R2", sens_src)
+        j_med = (cs.get("da_top_k_jaccard") or {}).get("median")
+        if j_med is not None:
+            _add_metric(values, rules, "sensitivity.da_top_k_jaccard_median", float(j_med), "Jaccard", sens_src)
+
+    out_data, out_src = _load("outlier_audit.json")
+    if out_data:
+        osum = out_data.get("summary") or {}
+        if osum.get("samples_exceeding_mahalanobis") is not None:
+            _add_metric(
+                values, rules, "outlier_audit.samples_exceeding_mahalanobis",
+                int(osum["samples_exceeding_mahalanobis"]), "samples", out_src,
+            )
+        if osum.get("samples_exceeding_2x_leverage") is not None:
+            _add_metric(
+                values, rules, "outlier_audit.samples_exceeding_2x_leverage",
+                int(osum["samples_exceeding_2x_leverage"]), "samples", out_src,
+            )
+        if osum.get("zero_total_samples_count") is not None:
+            _add_metric(
+                values, rules, "outlier_audit.zero_total_samples",
+                int(osum["zero_total_samples_count"]), "samples", out_src,
+            )
+
     violations = [
         {
             "metric": k,
