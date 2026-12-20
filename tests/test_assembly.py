@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
-from amplisentinel import assembly, bundle, cli, queries as q, report
+from amplisentinel import assembly, bundle, cli, report
+from amplisentinel import queries as q
 from amplisentinel.workspace import Workspace
 
 

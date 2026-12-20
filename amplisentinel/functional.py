@@ -27,7 +27,13 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 FUNC_MODES = ("picrust2", "humann", "amr")
@@ -180,7 +186,7 @@ def _run_amr_summary(table_path: Path) -> tuple[dict[str, Any], pd.DataFrame]:
     ]
     out_df = pd.DataFrame(summary_rows)
     payload = {
-        "total_hits": int(len(df)),
+        "total_hits": len(df),
         "unique_genes": len(genes_count),
         "unique_samples": len(samples_count) if sample_col else None,
         "hits_by_class": dict(sorted(classes_count.items(), key=lambda x: (-x[1], x[0]))),

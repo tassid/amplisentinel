@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ def _safe_float(val: Any) -> float | None:
         f = float(val)
     except (TypeError, ValueError):
         return None
-    if f != f:  # NaN check
+    if math.isnan(f):
         return None
     return round(f, 6)
 
@@ -294,11 +295,11 @@ def _svg_comparison_bars(workspaces: list[dict[str, Any]]) -> str:
     plot_w = width - left_pad - right_pad
 
     lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}" role="img" aria-label="Bioinformatics artifacts by workspace">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img" aria-label="Bioinformatics artifacts by workspace">'),
         '<rect x="0" y="0" width="100%" height="100%" fill="#ffffff" stroke="#e2e8f0" rx="6"/>',
-        f'<text x="16" y="20" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">'
-        f'Recorded Bioinformatics Artifacts per Workspace</text>',
+        ('<text x="16" y="20" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">'
+        'Recorded Bioinformatics Artifacts per Workspace</text>'),
     ]
     palette = ["#2563eb", "#0891b2", "#7c3aed", "#059669", "#d97706", "#dc2626"]
     for idx, w in enumerate(workspaces):

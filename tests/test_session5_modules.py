@@ -97,15 +97,15 @@ def data(tmp_path: Path):
 
 def test_sensitivity_matrix_determinism_and_refusal(tmp_path, data):
     ws = _init_ws(tmp_path)
-    kw = dict(
-        table_path=data["table"],
-        metadata_path=data["meta"],
-        group_col="group",
-        prevalences=[0.0, 0.25],
-        pseudocounts=[0.5, 1.0],
-        permutations=49,
-        seed=3,
-    )
+    kw = {
+        "table_path": data["table"],
+        "metadata_path": data["meta"],
+        "group_col": "group",
+        "prevalences": [0.0, 0.25],
+        "pseudocounts": [0.5, 1.0],
+        "permutations": 49,
+        "seed": 3,
+    }
     r1 = sensitivity.run_sensitivity(ws, prefix="sens1", **kw)
     r2 = sensitivity.run_sensitivity(ws, prefix="sens2", **kw)
     assert r1["cell_summary"]["cells_total"] >= 4 if "cell_summary" in r1 else True
@@ -138,14 +138,14 @@ def test_niche_audit_baselga_partition_bounds(tmp_path, data):
 
 def test_env_gradient_correlations_and_refusal(tmp_path, data):
     ws = _init_ws(tmp_path)
-    kw = dict(
-        dist_path=data["dist"],
-        metadata_path=data["meta"],
-        env_cols=["pH", "temp"],
-        spatial_cols=["lat", "lon"],
-        permutations=49,
-        seed=9,
-    )
+    kw = {
+        "dist_path": data["dist"],
+        "metadata_path": data["meta"],
+        "env_cols": ["pH", "temp"],
+        "spatial_cols": ["lat", "lon"],
+        "permutations": 49,
+        "seed": 9,
+    }
     r1 = env_gradient.run_env_gradient(ws, prefix="eg1", **kw)
     r2 = env_gradient.run_env_gradient(ws, prefix="eg2", **kw)
     assert r1["samples_analyzed"] == data["counts"].shape[1]
@@ -189,7 +189,7 @@ def test_spatial_median_robust():
 
 def test_source_track_mixture_and_refusal(tmp_path, data):
     ws = _init_ws(tmp_path)
-    kw = dict(table_path=data["table"], metadata_path=data["meta"], bootstraps=10, seed=11)
+    kw = {"table_path": data["table"], "metadata_path": data["meta"], "bootstraps": 10, "seed": 11}
     r1 = source_track.run_source_track(ws, prefix="st1", **kw)
     r2 = source_track.run_source_track(ws, prefix="st2", **kw)
     assert r1["sinks_analyzed"] == data["counts"].shape[1] - 8

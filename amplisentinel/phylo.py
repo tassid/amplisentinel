@@ -40,7 +40,7 @@ def _load_tree_text(tree_path: Path) -> tuple[str, str | None]:
                 nwk_names = [n for n in zf.namelist() if n.endswith("/data/tree.nwk")]
                 if not nwk_names:
                     raise PhyloRefused(f".qza não contém data/tree.nwk: {tree_path}")
-                nwk_name = sorted(nwk_names)[0]
+                nwk_name = min(nwk_names)
                 uuid = nwk_name.split("/")[0]
                 return zf.read(nwk_name).decode("utf-8"), uuid
         except zipfile.BadZipFile:

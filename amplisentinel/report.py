@@ -91,8 +91,8 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
     y_alpha = sy(-math.log10(max(alpha, 1e-15)))
     x_zero = sx(0.0)
     out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">'),
         f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
         f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
         f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + ph}" stroke="#4a5568"/>',
@@ -153,8 +153,8 @@ def _svg_stacked_taxa_barplot(title: str, rel_tsv_path: Path, *, max_samples: in
     bar_w = max(4.0, slot_w * 0.72)
 
     out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">'),
         f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
         f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
         f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + ph}" stroke="#4a5568"/>',
@@ -202,8 +202,8 @@ def _svg_core_heatmap(title: str, grid_rows: list[dict[str, Any]]) -> str:
     height = pad_t + len(dets) * cell_h + pad_b
 
     out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">'),
         f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
         f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
     ]
@@ -245,7 +245,7 @@ def _svg_roc_and_calibration(
     if not roc_pts:
         return ""
     width, height = 660, 290
-    pad_t, pad_b = 38, 40
+    pad_t, _pad_b = 38, 40
     size = 205
     x1_l = 52
     x2_l = 395
@@ -256,8 +256,8 @@ def _svg_roc_and_calibration(
             f'<rect x="{xl}" y="{pad_t}" width="{size}" height="{size}" fill="#ffffff" stroke="#cbd5e0"/>',
             f'<line x1="{xl}" y1="{pad_t + size}" x2="{xl + size}" y2="{pad_t}" stroke="#a0aec0" stroke-dasharray="4,3"/>',
             f'<text x="{xl + size / 2:.1f}" y="{height - 10}" text-anchor="middle" font-size="10" fill="#2d3748">{_esc(xlab)}</text>',
-            f'<text x="{xl - 34}" y="{pad_t + size / 2:.1f}" text-anchor="middle" font-size="10" fill="#2d3748" '
-            f'transform="rotate(-90 {xl - 34} {pad_t + size / 2:.1f})">{_esc(ylab)}</text>',
+            (f'<text x="{xl - 34}" y="{pad_t + size / 2:.1f}" text-anchor="middle" font-size="10" fill="#2d3748" '
+            f'transform="rotate(-90 {xl - 34} {pad_t + size / 2:.1f})">{_esc(ylab)}</text>'),
         ]
         for t in (0.0, 0.5, 1.0):
             xx = xl + t * size
@@ -267,8 +267,8 @@ def _svg_roc_and_calibration(
         return out
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">'),
         f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
     ]
     parts.extend(_panel_axes(x1_l, f"ROC curve (AUC={auc_val})", "False positive rate", "True positive rate"))
@@ -331,8 +331,8 @@ def _svg_sloan_occupancy(title: str, points: list[dict[str, Any]], sloan: dict[s
     }
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">'),
         f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
         f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
         f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + plot_h}" stroke="#4a5568"/>',
@@ -806,8 +806,8 @@ def _svg_forest_plot(
             f'role="img" aria-label="{_esc(title)}">'
         ),
         f'<text x="0" y="16" font-size="13" font-weight="bold" fill="#222">{_esc(title)}</text>',
-        f'<line x1="{sx(0.0):.1f}" y1="{pad_t - 4}" x2="{sx(0.0):.1f}" y2="{height - pad_b}" '
-        'stroke="#718096" stroke-dasharray="4,3" stroke-width="1"/>',
+        (f'<line x1="{sx(0.0):.1f}" y1="{pad_t - 4}" x2="{sx(0.0):.1f}" y2="{height - pad_b}" '
+        'stroke="#718096" stroke-dasharray="4,3" stroke-width="1"/>'),
     ]
     for i, (label, est, lo, hi) in enumerate(rows):
         cy = pad_t + i * (row_h + gap) + row_h / 2.0

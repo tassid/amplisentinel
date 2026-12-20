@@ -598,9 +598,9 @@ def run_cooccurrence_compare(
             max_fdr=max_fdr,
             hub_quantile=hub_quantile,
         )
-        for k in obs_glob:
+        for k, obs_k in obs_glob.items():
             diff_p = pa["summary"][k] - pb["summary"][k]
-            if abs(diff_p) >= abs(obs_glob[k]) - 1e-12:
+            if abs(diff_p) >= abs(obs_k) - 1e-12:
                 ge_glob[k] += 1
         ge_deg += (np.abs(pa["degree"] - pb["degree"]) >= np.abs(obs_d_deg) - 1e-12).astype(int)
         ge_bet += (np.abs(pa["betweenness"] - pb["betweenness"]) >= np.abs(obs_d_bet) - 1e-12).astype(int)

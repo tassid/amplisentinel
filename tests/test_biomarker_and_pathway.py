@@ -13,9 +13,9 @@ from amplisentinel import (
     bundle,
     cli,
     pathway_enrich,
-    queries as q,
     report,
 )
+from amplisentinel import queries as q
 from amplisentinel.workspace import Workspace
 
 

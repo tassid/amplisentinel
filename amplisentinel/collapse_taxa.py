@@ -18,7 +18,6 @@ Never recommends taxonomic ranks, filtering choices, or interpretations.
 
 from __future__ import annotations
 
-import csv
 import tempfile
 import zipfile
 from collections import defaultdict
@@ -29,7 +28,13 @@ import numpy as np
 import pandas as pd
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .ml import MLRefused, extract_qza_uuid
 from .taxonomy import (
     RANKS,
@@ -78,7 +83,7 @@ def _load_taxonomy_with_qza(taxonomy_path: Path) -> tuple[str, list[dict[str, An
             tsv_names = [n for n in zf.namelist() if n.endswith("/data/taxonomy.tsv")]
             if not tsv_names:
                 raise CollapseTaxaRefused(f".qza de taxonomia não contém data/taxonomy.tsv: {taxonomy_path}")
-            raw_bytes = zf.read(sorted(tsv_names)[0])
+            raw_bytes = zf.read(min(tsv_names))
     except zipfile.BadZipFile:
         raise CollapseTaxaRefused(f".qza de taxonomia corrompido: {taxonomy_path}") from None
 

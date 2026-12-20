@@ -141,7 +141,7 @@ def fit_alpha_lmm_pair(
 
     # Use patsy-safe column names (avoid C, Q, I collisions)
     sub = pd.DataFrame({"y_val": y_num, "x_val": x_clean, "g_val": g_clean}).dropna()
-    n_samples = int(len(sub))
+    n_samples = len(sub)
     n_groups = int(sub["g_val"].nunique()) if n_samples else 0
 
     base = {

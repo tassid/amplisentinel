@@ -26,8 +26,9 @@ import numpy as np
 import pandas as pd
 from scipy import spatial, stats
 
-from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
-from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
+from .common import safe_prefix, utc_iso, write_json_atomic, write_text_atomic
+from .decontam_py import DecontamPyRefused
+from .decontam_py import _load_metadata_sha as _load_metadata
 from .ordination import OrdinationRefused, _load_distance_tsv
 from .workspace import Workspace
 
@@ -347,7 +348,7 @@ def run_env_gradient(
     n_pairs = v_grad.size
     if n_classes == 0:
         # Sturges rule on number of pairs, capped at [3, 12]
-        n_cls = max(3, min(12, int(round(1.0 + 3.322 * math.log10(max(2, n_pairs))))))
+        n_cls = max(3, min(12, int(round(1.0 + 3.322 * math.log10(max(2, n_pairs))))))  # noqa: RUF046
     else:
         n_cls = int(n_classes)
 

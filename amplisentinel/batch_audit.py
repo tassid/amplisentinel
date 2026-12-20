@@ -28,7 +28,13 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import ZERO_METHODS, CompositionalRefused, compute_clr
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .workspace import Workspace

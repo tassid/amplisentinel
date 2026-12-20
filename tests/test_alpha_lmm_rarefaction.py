@@ -9,7 +9,7 @@ import re
 import numpy as np
 import pytest
 
-from amplisentinel import alpha_lmm, diversity, rarefaction, report, ui
+from amplisentinel import alpha_lmm, rarefaction, report, ui
 from amplisentinel.cli import main
 from amplisentinel.workspace import Workspace
 

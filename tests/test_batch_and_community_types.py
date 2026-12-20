@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from amplisentinel import batch_audit, bundle, cli, community_types, queries as q, report
+from amplisentinel import batch_audit, bundle, cli, community_types, report
+from amplisentinel import queries as q
 from amplisentinel.workspace import Workspace
 
 

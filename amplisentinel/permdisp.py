@@ -236,7 +236,7 @@ def compute_permdisp(
         strata_vals = sub_meta[strata_col].astype(str).to_numpy()
         unique_strata = list(dict.fromkeys(strata_vals.tolist()))
         blocks = [np.where(strata_vals == s)[0] for s in unique_strata]
-        strata_counts = {s: int(len(b)) for s, b in zip(unique_strata, blocks)}
+        strata_counts = {s: len(b) for s, b in zip(unique_strata, blocks)}
     else:
         strata_vals = None
         blocks = [np.arange(n)]

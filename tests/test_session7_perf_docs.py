@@ -152,7 +152,7 @@ def test_em_batch_matches_single_rows():
 def test_source_track_bootstrap_deterministic(tmp_path):
     inp = _write_inputs(tmp_path)
     ws = _ws(tmp_path)
-    kw = dict(table_path=inp["table"], metadata_path=inp["meta"], bootstraps=15, seed=9)
+    kw = {"table_path": inp["table"], "metadata_path": inp["meta"], "bootstraps": 15, "seed": 9}
     a = source_track.run_source_track(ws, prefix="st_a", **kw)
     b = source_track.run_source_track(ws, prefix="st_b", **kw)
     assert a["sinks"] == b["sinks"]
@@ -168,8 +168,8 @@ def test_source_track_bootstrap_deterministic(tmp_path):
 def test_temporal_perturbation_counts(tmp_path):
     inp = _write_inputs(tmp_path)
     ws = _ws(tmp_path)
-    base = dict(table_path=inp["table"], metadata_path=inp["meta"], time_col="time",
-                subject_col="subject", permutations=19)
+    base = {"table_path": inp["table"], "metadata_path": inp["meta"], "time_col": "time",
+                "subject_col": "subject", "permutations": 19}
 
     mid = temporal_dynamics.run_temporal_dynamics(ws, perturbation_time=2.0, prefix="td_mid", **base)
     res = mid["resilience"]
@@ -368,7 +368,7 @@ def test_every_ledger_event_in_code_is_documented():
                 and isinstance(node.args[0].value, str)
             ):
                 events.add(node.args[0].value)
-    documented = set(re.findall(r"^\| `([a-z_]+)`", (ROOT / "docs" / "ledger-events.md").read_text(encoding="utf-8"), re.M))
+    documented = set(re.findall(r"^\| `([a-z_]+)`", (ROOT / "docs" / "ledger-events.md").read_text(encoding="utf-8"), re.MULTILINE))
     assert len(events) >= 70
     assert events - documented == set()
     assert "resilience_subjects_evaluated" in (ROOT / "docs" / "ledger-events.md").read_text(encoding="utf-8")
@@ -436,7 +436,7 @@ def test_temporal_permutation_matches_previous_implementation(tmp_path, subject_
 def test_source_track_block_size_does_not_change_results(tmp_path, monkeypatch):
     inp = _write_inputs(tmp_path)
     ws = _ws(tmp_path)
-    kw = dict(table_path=inp["table"], metadata_path=inp["meta"], bootstraps=7, seed=21)
+    kw = {"table_path": inp["table"], "metadata_path": inp["meta"], "bootstraps": 7, "seed": 21}
     big = source_track.run_source_track(ws, prefix="blk_big", **kw)
     monkeypatch.setattr(source_track, "_BOOT_BLOCK_ROWS", 5)  # forces many flushes, odd boundaries
     small = source_track.run_source_track(ws, prefix="blk_small", **kw)

@@ -70,7 +70,7 @@ def _resolve_depths(
         raise RarefactionRefused(f"min_depth ({lo}) excede a maior biblioteca ({max_lib})")
 
     grid = np.linspace(lo, min(hi, max_lib), steps)
-    resolved = sorted({max(1, int(round(v))) for v in grid})
+    resolved = sorted({max(1, int(round(v))) for v in grid})  # noqa: RUF046
     return resolved
 
 

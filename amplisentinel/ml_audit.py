@@ -166,8 +166,8 @@ def run_ml_audit(
     seen_test_projects: list[str] = []
 
     for f in fold_list:
-        train_ids = set(str(x) for x in (f.get("train_samples") or []))
-        test_ids = set(str(x) for x in (f.get("test_samples") or []))
+        train_ids = {str(x) for x in (f.get("train_samples") or [])}
+        test_ids = {str(x) for x in (f.get("test_samples") or [])}
         sample_overlap = sorted(train_ids & test_ids)
         if sample_overlap:
             sample_leakage_folds += 1

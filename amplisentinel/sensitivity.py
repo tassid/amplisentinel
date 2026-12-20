@@ -28,8 +28,15 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import require_finite, sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
-from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
+from .common import (
+    require_finite,
+    safe_prefix,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .decontam_py import DecontamPyRefused
+from .decontam_py import _load_metadata_sha as _load_metadata
 from .diversity import _alpha_metrics_once, _rarefy_matrix, _validate_integer_counts
 from .ordination import _permute_indices
 from .workspace import Workspace
@@ -165,7 +172,7 @@ def _clr_da_screen(
     sig_feats = [feature_names[i] for i in order if qvals[i] < alpha]
     return {
         "features_tested": int(n_feat),
-        "features_q_below_alpha": int(len(sig_feats)),
+        "features_q_below_alpha": len(sig_feats),
         "top_k_features": top_feats,
         "sig_features": sig_feats,
         "effects_map": {feature_names[i]: float(effects[i]) for i in range(n_feat)},
@@ -414,7 +421,7 @@ def run_sensitivity(
             if depth == 0:
                 keep_cols = list(range(mat.shape[1]))
             else:
-                keep_cols = [j for j, tot in enumerate(col_totals) if int(round(tot)) >= depth]
+                keep_cols = [j for j, tot in enumerate(col_totals) if int(round(tot)) >= depth]  # noqa: RUF046
             n_kept = len(keep_cols)
             n_dropped = mat.shape[1] - n_kept
             ret_pct = round(100.0 * n_kept / mat.shape[1], 4)

@@ -12,7 +12,6 @@ Numbers and coordinates only; never chooses a merge strategy for the researcher.
 from __future__ import annotations
 
 from itertools import combinations
-from pathlib import Path
 from typing import Any
 
 from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
@@ -49,8 +48,7 @@ def _normalize_region(raw: str | None) -> str | None:
     if not raw:
         return None
     cleaned = raw.strip().upper().replace(" ", "").replace("_", "-")
-    if cleaned.startswith("16S-"):
-        cleaned = cleaned[4:]
+    cleaned = cleaned.removeprefix("16S-")
     return cleaned
 
 

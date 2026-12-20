@@ -23,7 +23,12 @@ from typing import Any
 import numpy as np
 
 from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
-from .primers import PrimersRefused, _detect_mate, _discover_fastq_files, iter_fastq_records
+from .primers import (
+    PrimersRefused,
+    _detect_mate,
+    _discover_fastq_files,
+    iter_fastq_records,
+)
 from .workspace import Workspace
 
 
@@ -66,8 +71,7 @@ def _summarize_orientation(
     for idx, (seq, qual) in enumerate(seqs_quals):
         rlen = min(len(seq), len(qual))
         lengths[idx] = rlen
-        if rlen > max_len:
-            max_len = rlen
+        max_len = max(max_len, rlen)
         if rlen > 0:
             s = seq[:rlen]
             gc = s.count("G") + s.count("C")

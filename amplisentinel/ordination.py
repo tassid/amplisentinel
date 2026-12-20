@@ -101,7 +101,7 @@ def _design_matrix(meta: pd.DataFrame, cols: list[str]) -> tuple[np.ndarray, lis
 def _proj_matrix(M: np.ndarray) -> np.ndarray:
     if M.shape[1] == 0:
         return np.zeros((M.shape[0], M.shape[0]), dtype=float)
-    Q, _ = np.linalg.qr(M, mode="reduced")
+    _Q, _ = np.linalg.qr(M, mode="reduced")
     # Drop rank-deficient columns via SVD threshold for stability
     u, s, _ = np.linalg.svd(M, full_matrices=False)
     rank = int(np.sum(s > 1e-10 * (s[0] if len(s) else 1.0)))
@@ -124,7 +124,7 @@ def _permute_indices(
 
 
 def _gower_centered(D: np.ndarray) -> np.ndarray:
-    n = D.shape[0]
+    D.shape[0]
     A = -0.5 * (D ** 2)
     row_m = A.mean(axis=1, keepdims=True)
     col_m = A.mean(axis=0, keepdims=True)
@@ -188,7 +188,7 @@ def run_db_rda(
         D = np.sqrt(np.maximum(D, 0.0))
 
     X_raw, x_names, term_slices = _design_matrix(aligned_meta, cons_cols)
-    Z_raw, z_names, _ = _design_matrix(aligned_meta, cond_cols) if cond_cols else (np.zeros((len(kept), 0)), [], {})
+    Z_raw, _z_names, _ = _design_matrix(aligned_meta, cond_cols) if cond_cols else (np.zeros((len(kept), 0)), [], {})
 
     n = len(kept)
     G = _gower_centered(D)
@@ -525,7 +525,7 @@ def run_mantel(
         "test_type": "partial_mantel" if C is not None else "mantel",
         "method": method,
         "common_samples": len(common),
-        "pairs_count": int(len(vA)),
+        "pairs_count": len(vA),
         "permutations": int(permutations),
         "seed": int(seed),
         "mantel_r": round(float(r_obs), 6),

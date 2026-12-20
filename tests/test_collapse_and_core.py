@@ -15,9 +15,9 @@ from amplisentinel import (
     cli,
     collapse_taxa,
     core_microbiome,
-    queries as q,
     report,
 )
+from amplisentinel import queries as q
 from amplisentinel.workspace import Workspace
 
 

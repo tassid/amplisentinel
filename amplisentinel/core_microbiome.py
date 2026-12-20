@@ -27,7 +27,13 @@ import pandas as pd
 from scipy import optimize, special
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .workspace import Workspace
 
@@ -285,7 +291,7 @@ def run_core_microbiome(
     primary_core_reads = float(counts_mat[primary_core_mask, :].sum())
 
     # Sloan neutral model
-    sloan_summary, valid_mask, pred_full, lo_full, hi_full = _fit_sloan_neutral(
+    sloan_summary, _valid_mask, pred_full, lo_full, hi_full = _fit_sloan_neutral(
         rel_mat, counts_mat, bootstraps=bootstraps, seed=seed
     )
 

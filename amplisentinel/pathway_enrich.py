@@ -27,7 +27,13 @@ import pandas as pd
 from scipy import stats
 
 from .batch_audit import _bh_fdr
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 ENRICH_MODES = ("ora", "rank", "both")
@@ -62,7 +68,7 @@ BUILTIN_LIBRARIES: dict[str, dict[str, tuple[str, list[str]]]] = {
         "PLASTIC_OXIDASE": ("Multicopper oxidase / catalase-peroxidase / DyP", ["K05909", "K03782", "K15733"]),
     },
 }
-BUILTIN_NAMES = tuple([*sorted(BUILTIN_LIBRARIES.keys()), "all_builtin"])
+BUILTIN_NAMES = (*sorted(BUILTIN_LIBRARIES.keys()), "all_builtin")
 
 
 class PathwayEnrichRefused(Exception):
@@ -224,9 +230,12 @@ def run_pathway_enrich(
         for fid in universe_order:
             qv = q_map.get(fid)
             sv = score_map.get(fid)
-            if qv is not None and qv <= q_threshold:
-                if min_abs_score <= 0.0 or (sv is not None and abs(sv) >= min_abs_score):
-                    ora_selected.add(fid)
+            if (
+                qv is not None
+                and qv <= q_threshold
+                and (min_abs_score <= 0.0 or (sv is not None and abs(sv) >= min_abs_score))
+            ):
+                ora_selected.add(fid)
 
     # Evaluate each pathway
     rows: list[dict[str, Any]] = []
@@ -293,7 +302,7 @@ def run_pathway_enrich(
                 )
                 leading_edge = [f for f, _ in ranked_members[:10]]
                 p_rank_list.append(float(p_mwu))
-                row["rank_n_in"] = int(len(in_scores))
+                row["rank_n_in"] = len(in_scores)
                 row["rank_mean_score_in"] = round(float(np.mean(in_scores)), 6)
                 row["rank_mean_score_out"] = round(float(np.mean(out_scores)), 6)
                 row["rank_biserial_r"] = round(float(rbc), 6)
@@ -302,7 +311,7 @@ def run_pathway_enrich(
                 row["leading_edge_features"] = ",".join(leading_edge)
             else:
                 p_rank_list.append(None)
-                row["rank_n_in"] = int(len(in_scores))
+                row["rank_n_in"] = len(in_scores)
                 row["rank_mean_score_in"] = None
                 row["rank_mean_score_out"] = None
                 row["rank_biserial_r"] = None

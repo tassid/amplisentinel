@@ -98,7 +98,7 @@ def _discover_sample_fastqs(fastq_dir: Path, sample_ids: list[str]) -> dict[str,
     )
     matched: dict[str, tuple[str, str]] = {}
     for sid in sample_ids:
-        cand = [f for f in files if f.startswith(f"{sid}_") or f.startswith(f"{sid}.")]
+        cand = [f for f in files if f.startswith((f"{sid}_", f"{sid}."))]
         r1 = next((f for f in cand if re.search(r"(?:_R1(?:_001)?|_1)\.(?:fastq|fq)(?:\.gz)?$", f)), None)
         r2 = next((f for f in cand if re.search(r"(?:_R2(?:_001)?|_2)\.(?:fastq|fq)(?:\.gz)?$", f)), None)
         if r1 is None and len(cand) == 1:
@@ -244,11 +244,7 @@ def run_mixs_export(
             if not v:
                 continue
             filled += 1
-            if field == "collection_date" and not _ISO_DATE_RE.match(v):
-                invalid_fmt += 1
-            elif field == "lat_lon" and not _LAT_LON_RE.match(v):
-                invalid_fmt += 1
-            elif field in ("env_broad_scale", "env_local_scale", "env_medium") and not _ENVO_RE.search(v):
+            if field == "collection_date" and not _ISO_DATE_RE.match(v) or field == "lat_lon" and not _LAT_LON_RE.match(v) or field in ("env_broad_scale", "env_local_scale", "env_medium") and not _ENVO_RE.search(v):
                 invalid_fmt += 1
         missing = n_samples - filled
         if is_req:

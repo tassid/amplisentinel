@@ -418,13 +418,13 @@ def _is_raw_sequencing_file(path: Path) -> bool:
 
 def _encoding_format(relpath: str) -> str:
     low = relpath.lower()
-    if low.endswith(".json") or low.endswith(".jsonl"):
+    if low.endswith((".json", ".jsonl")):
         return "application/json"
     if low.endswith(".tsv"):
         return "text/tab-separated-values"
     if low.endswith(".csv"):
         return "text/csv"
-    if low.endswith(".yaml") or low.endswith(".yml"):
+    if low.endswith((".yaml", ".yml")):
         return "application/yaml"
     if low.endswith(".html"):
         return "text/html"

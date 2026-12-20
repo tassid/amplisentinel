@@ -115,13 +115,13 @@ def run_alpha(
 
     if depth > 0:
         int_mat = _validate_integer_counts(raw_mat)
-        keep_idx = [j for j, d in enumerate(raw_depths) if int(round(d)) >= depth]
-        dropped = [sample_names[j] for j, d in enumerate(raw_depths) if int(round(d)) < depth]
+        keep_idx = [j for j, d in enumerate(raw_depths) if int(round(d)) >= depth]  # noqa: RUF046
+        dropped = [sample_names[j] for j, d in enumerate(raw_depths) if int(round(d)) < depth]  # noqa: RUF046
         if not keep_idx:
             raise DiversityRefused(f"nenhuma amostra atingiu a profundidade declarada ({depth})")
         sub_int = int_mat[:, keep_idx]
         kept_names = [sample_names[j] for j in keep_idx]
-        kept_raw_depths = [int(round(raw_depths[j])) for j in keep_idx]
+        kept_raw_depths = [int(round(raw_depths[j])) for j in keep_idx]  # noqa: RUF046
 
         rng = np.random.default_rng(seed)
         stacks: dict[str, list[np.ndarray]] = {m: [] for m in ALPHA_METRICS}
@@ -134,7 +134,7 @@ def run_alpha(
     else:
         kept_names = sample_names
         dropped = []
-        kept_raw_depths = [int(round(d)) for d in raw_depths]
+        kept_raw_depths = [int(round(d)) for d in raw_depths]  # noqa: RUF046
         vals = _alpha_metrics_once(raw_mat)
         stacks = {m: [vals[m]] for m in ALPHA_METRICS}
         eff_iterations = 1
@@ -315,8 +315,8 @@ def run_beta(
 
     if depth > 0 and metric != "aitchison":
         int_mat = _validate_integer_counts(raw_mat)
-        keep_idx = [j for j, d in enumerate(raw_depths) if int(round(d)) >= depth]
-        dropped = [sample_names[j] for j, d in enumerate(raw_depths) if int(round(d)) < depth]
+        keep_idx = [j for j, d in enumerate(raw_depths) if int(round(d)) >= depth]  # noqa: RUF046
+        dropped = [sample_names[j] for j, d in enumerate(raw_depths) if int(round(d)) < depth]  # noqa: RUF046
         if len(keep_idx) < 3:
             raise DiversityRefused(f"menos de 3 amostras atingiram a profundidade ({depth})")
         sub_int = int_mat[:, keep_idx]

@@ -29,8 +29,15 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import require_finite, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
-from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
+from .common import (
+    require_finite,
+    safe_prefix,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .decontam_py import DecontamPyRefused
+from .decontam_py import _load_metadata_sha as _load_metadata
 from .workspace import Workspace
 
 TEMPORAL_METRICS = ("braycurtis", "aitchison", "jaccard")

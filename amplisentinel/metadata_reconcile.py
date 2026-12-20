@@ -140,8 +140,8 @@ def run_metadata_reconcile(
         m_row = meta_by_acc[acc]
         e_row = ena_records[acc]
         for canon_field, aliases in _FIELD_ALIASES.items():
-            m_val = next((m_row[a] for a in aliases if a in m_row and m_row[a]), "")
-            e_val = next((e_row[a] for a in aliases if a in e_row and e_row[a]), "")
+            m_val = next((m_row[a] for a in aliases if m_row.get(a)), "")
+            e_val = next((e_row[a] for a in aliases if e_row.get(a)), "")
             if not m_val or not e_val:
                 continue
             if m_val.lower() != e_val.lower():

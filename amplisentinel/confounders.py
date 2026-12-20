@@ -166,7 +166,7 @@ def _analyze_numeric_covariate(
         return {
             "column": num_col,
             "target_col": target_col,
-            "sample_size": int(len(sub)),
+            "sample_size": len(sub),
             "dropped_missing": int(bad.sum()),
             "testable": False,
             "reason": "amostras ou grupos insuficientes após remover valores ausentes/não numéricos",
@@ -198,7 +198,7 @@ def _analyze_numeric_covariate(
     return {
         "column": num_col,
         "target_col": target_col,
-        "sample_size": int(len(sub)),
+        "sample_size": len(sub),
         "dropped_missing": int(bad.sum()),
         "testable": True,
         "kruskal_H": round(h_val, 6),

@@ -28,7 +28,13 @@ import numpy as np
 import pandas as pd
 
 from . import __version__
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, load_feature_table
 from .ml import MLRefused, extract_qza_uuid
 from .phylo import PhyloRefused, _load_tree_text
@@ -70,7 +76,7 @@ def _load_counts_or_qza(
                 biom_names = [n for n in zf.namelist() if n.endswith("/data/feature-table.biom")]
                 if not biom_names:
                     raise BioExportRefused(f".qza não contém data/feature-table.biom: {table_path}")
-                raw = zf.read(sorted(biom_names)[0])
+                raw = zf.read(min(biom_names))
         except zipfile.BadZipFile:
             raise BioExportRefused(f".qza corrompido ou inválido: {table_path}") from None
         try:
@@ -159,7 +165,7 @@ def _load_taxonomy_table(taxonomy_path: Path) -> tuple[pd.DataFrame, str | None]
                 tsv_names = [n for n in zf.namelist() if n.endswith("/data/taxonomy.tsv")]
                 if not tsv_names:
                     raise BioExportRefused(f".qza não contém data/taxonomy.tsv: {taxonomy_path}")
-                raw = zf.read(sorted(tsv_names)[0]).decode("utf-8")
+                raw = zf.read(min(tsv_names)).decode("utf-8")
         except zipfile.BadZipFile:
             raise BioExportRefused(f".qza corrompido ou inválido: {taxonomy_path}") from None
         df = pd.read_csv(io.StringIO(raw), sep="\t", dtype=str).fillna("")
@@ -306,7 +312,7 @@ def run_bio_export(
         samples_only_in_metadata = [s for s in meta_raw.index if s not in set(table_samples)]
         aligned_meta = meta_raw.loc[common_samples].copy()
         aligned_counts = counts_df[common_samples].copy()
-        samples_in_metadata = int(len(meta_raw))
+        samples_in_metadata = len(meta_raw)
     else:
         common_samples = list(table_samples)
         aligned_counts = counts_df.copy()
@@ -330,7 +336,7 @@ def run_bio_export(
         )
         aligned_tax["Taxon"] = ""
         features_with_taxonomy = 0
-        features_missing_taxonomy = int(len(feature_ids))
+        features_missing_taxonomy = len(feature_ids)
 
     tree_text: str | None = None
     tree_qza_uuid: str | None = None
@@ -360,12 +366,12 @@ def run_bio_export(
     ledger_head_hash = entries[-1]["hash"] if entries else None
 
     alignment = {
-        "samples_in_table": int(len(table_samples)),
+        "samples_in_table": len(table_samples),
         "samples_in_metadata": samples_in_metadata,
-        "samples_exported": int(len(common_samples)),
+        "samples_exported": len(common_samples),
         "samples_only_in_table": samples_only_in_table,
         "samples_only_in_metadata": samples_only_in_metadata,
-        "features_exported": int(len(feature_ids)),
+        "features_exported": len(feature_ids),
         "features_with_taxonomy": features_with_taxonomy,
         "features_missing_taxonomy": features_missing_taxonomy,
         "tree_provided": tree_text is not None,
@@ -379,7 +385,7 @@ def run_bio_export(
         "amplisentinel_version": __version__,
         "generated_at": utc_iso(),
         "ledger_verified": bool(v_res.ok),
-        "ledger_entries_at_export": int(len(entries)),
+        "ledger_entries_at_export": len(entries),
         "ledger_head_hash": ledger_head_hash,
         "source_qza_uuid": source_qza_uuid,
         "taxonomy_qza_uuid": taxonomy_qza_uuid,

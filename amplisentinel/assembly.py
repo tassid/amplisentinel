@@ -30,7 +30,13 @@ import pandas as pd
 from scipy import spatial
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .phylo import PhyloRefused, _load_tree_text, _validate_and_prepare_tree
 from .workspace import Workspace
@@ -50,7 +56,7 @@ def _compute_rc_bray(
 
     `counts_mat` has shape (n_features, n_samples).
     """
-    n_features, n_samples = counts_mat.shape
+    _n_features, n_samples = counts_mat.shape
     obs_cond = spatial.distance.pdist(counts_mat.T, metric="braycurtis")
     obs_cond = np.nan_to_num(obs_cond, nan=0.0)
     obs_bc = spatial.distance.squareform(obs_cond)
@@ -107,7 +113,7 @@ def _compute_beta_mntd_matrix(rel_mat: np.ndarray, phylo_dist: np.ndarray) -> np
 
     `rel_mat` has shape (n_taxa, n_samples) with columns summing to 1.
     """
-    n_taxa, n_samples = rel_mat.shape
+    _n_taxa, n_samples = rel_mat.shape
     present = [np.where(rel_mat[:, j] > 0.0)[0] for j in range(n_samples)]
     # Precompute directional weighted mean nearest taxon distance M[a, b] = sum_{i in a} p_a[i] * min_{k in b} D[i, k]
     out = np.zeros((n_samples, n_samples), dtype=float)
@@ -222,7 +228,7 @@ def run_assembly(
     if tree_path is not None:
         try:
             tree_text, tree_uuid = _load_tree_text(tree_path)
-            tree, tree_stats = _validate_and_prepare_tree(tree_text)
+            tree, _tree_stats = _validate_and_prepare_tree(tree_text)
         except PhyloRefused as exc:
             raise AssemblyRefused(str(exc)) from None
 

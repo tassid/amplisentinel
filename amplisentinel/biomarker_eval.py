@@ -25,9 +25,15 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, special, stats
+from scipy import optimize, stats
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 _Z_95 = 1.959963984540054
@@ -329,7 +335,7 @@ def run_biomarker_eval(
         y_true = np.array([1 if str(v).strip() == positive_label else 0 for v in raw_y.tolist()], dtype=int)
     else:
         num_y = pd.to_numeric(raw_y, errors="coerce")
-        if num_y.isna().any() or not set(num_y.unique().tolist()).issubset({0, 1, 0.0, 1.0}):
+        if num_y.isna().any() or not set(num_y.unique().tolist()).issubset({0, 1}):
             raise BiomarkerEvalRefused(
                 f"coluna '{y_true_col}' precisa ser binária 0/1 (ou informe --positive-label)"
             )
@@ -378,7 +384,7 @@ def run_biomarker_eval(
             per_study_rows.append(
                 {
                     "study": st,
-                    "n_samples": int(len(ys)),
+                    "n_samples": len(ys),
                     "n_positive": sp,
                     "n_negative": sn,
                     "prevalence": round(sp / float(len(ys)), 6),

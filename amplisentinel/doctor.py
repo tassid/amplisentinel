@@ -17,11 +17,11 @@ import shutil
 import socket
 import subprocess
 import sys
-from pathlib import Path
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from . import __version__
-from .common import sha256_file, utc_iso, write_json_atomic
+from .common import utc_iso, write_json_atomic
 from .rules import load_rules
 from .runs import ConfigError, load_runs
 from .workspace import Workspace

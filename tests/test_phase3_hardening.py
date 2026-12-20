@@ -170,7 +170,7 @@ def test_infinite_values_refused_by_all_modules(tmp_path):
     table = tmp_path / "inf.tsv"
     c.to_csv(table, sep="\t")
     meta = _meta(tmp_path, samples)
-    for name, (exc, fn) in _runners(ws, table, meta, "inf").items():
+    for (exc, fn) in _runners(ws, table, meta, "inf").values():
         with pytest.raises(exc, match="infinitos"):
             fn()
     assert ws.ledger.verify().ok
@@ -184,7 +184,7 @@ def test_repeated_sample_labels_refused(tmp_path):
     table = tmp_path / "dup.tsv"
     c.to_csv(table, sep="\t")
     meta = _meta(tmp_path, samples)
-    for name, (exc, fn) in _runners(ws, table, meta, "dup").items():
+    for (exc, fn) in _runners(ws, table, meta, "dup").values():
         with pytest.raises(exc, match="coluna repetidos: S0"):
             fn()
 
@@ -205,7 +205,7 @@ def test_all_zero_table_refused_everywhere(tmp_path):
     table = tmp_path / "zero.tsv"
     (_counts([f"A{i}" for i in range(10)], samples) * 0).to_csv(table, sep="\t")
     meta = _meta(tmp_path, samples)
-    for name, (exc, fn) in _runners(ws, table, meta, "zero").items():
+    for (exc, fn) in _runners(ws, table, meta, "zero").values():
         with pytest.raises(exc):
             fn()
     assert ws.ledger.verify().ok
@@ -229,7 +229,7 @@ def test_unicode_ids_tied_values_and_empty_sample_produce_finite_json(tmp_path):
     c.to_csv(table, sep="\t")
     meta = _meta(tmp_path, samples)
     mentions = 0
-    for name, (_exc, fn) in _runners(ws, table, meta, "uni").items():
+    for (_exc, fn) in _runners(ws, table, meta, "uni").values():
         text = _finite_json(fn())
         mentions += "Amostra_ã" in text or "ASV_ç" in text
     # per-sample modules (outlier/source/temporal) keep Unicode labels intact
@@ -244,7 +244,7 @@ def test_single_taxon_refused_or_finite(tmp_path):
     table = tmp_path / "one.tsv"
     _counts(["A0"], samples).to_csv(table, sep="\t")
     meta = _meta(tmp_path, samples)
-    for name, (exc, fn) in _runners(ws, table, meta, "one").items():
+    for (exc, fn) in _runners(ws, table, meta, "one").values():
         try:
             _finite_json(fn())
         except exc:

@@ -23,7 +23,13 @@ import pandas as pd
 from scipy import stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 DECONTAM_PY_METHODS = ("auto", "frequency", "prevalence", "combined", "minimum", "either", "both")

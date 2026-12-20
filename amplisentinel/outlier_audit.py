@@ -24,7 +24,6 @@ cutoffs exceeded per sample. Never recommends dropping or keeping any sample.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +33,16 @@ from scipy import stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
 from .collapse_taxa import CollapseTaxaRefused, _load_taxonomy_with_qza
-from .common import require_finite, sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
-from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
+from .common import (
+    require_finite,
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .decontam_py import DecontamPyRefused
+from .decontam_py import _load_metadata_sha as _load_metadata
 from .diversity import _alpha_metrics_once
 from .workspace import Workspace
 

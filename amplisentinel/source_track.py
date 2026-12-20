@@ -22,10 +22,16 @@ import pandas as pd
 from scipy import spatial
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import require_finite, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
-from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
+from .common import (
+    require_finite,
+    safe_prefix,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .decontam_py import DecontamPyRefused
+from .decontam_py import _load_metadata_sha as _load_metadata
 from .workspace import Workspace
-
 
 _BOOT_BLOCK_ROWS = 1024
 
@@ -281,7 +287,7 @@ def run_source_track(
             tot_b = float(x_b.sum())
             if tot_b <= 0.0:
                 continue
-            n_draw = max(10, min(int(round(tot_b)), 1_000_000))
+            n_draw = max(10, min(int(round(tot_b)), 1_000_000))  # noqa: RUF046
             obs_b = x_b / tot_b
             pending_rows.extend(rng.multinomial(n_draw, obs_b) for _ in range(bootstraps))
             pending_owners.append(s_pos)

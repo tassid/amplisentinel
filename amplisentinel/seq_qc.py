@@ -80,7 +80,7 @@ def _load_fasta_records(path: Path) -> tuple[list[tuple[str, str]], str | None]:
                 fa_names = [n for n in zf.namelist() if n.endswith("/data/dna-sequences.fasta")]
                 if not fa_names:
                     raise SeqQcRefused(f".qza não contém data/dna-sequences.fasta: {path}")
-                fa_name = sorted(fa_names)[0]
+                fa_name = min(fa_names)
                 qza_uuid = fa_name.split("/")[0]
                 text = zf.read(fa_name).decode("utf-8", errors="replace")
         except zipfile.BadZipFile:
@@ -177,8 +177,7 @@ def run_seq_qc(
             non_acgt_counts.update(non_acgt)
 
         hp_len, hp_base = _max_homopolymer(seq)
-        if hp_len > max_hp_overall:
-            max_hp_overall = hp_len
+        max_hp_overall = max(max_hp_overall, hp_len)
         if hp_len >= homopolymer_min:
             seq_with_hp += 1
             hp_base_counts[hp_base] += 1

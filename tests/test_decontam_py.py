@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import zipfile
 from pathlib import Path
 
@@ -11,7 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from amplisentinel import bundle, cli, decontam_py, queries as q, report
+from amplisentinel import bundle, cli, decontam_py, report
+from amplisentinel import queries as q
 from amplisentinel.workspace import Workspace
 
 
@@ -190,8 +190,8 @@ def test_decontam_py_combined_batches_zero_control_and_not_contaminant(tmp_path:
             counts["ASV_bg"].append(50)
     # Add zero-total control
     rows.append({"ID": "B1_NTC_ZERO", "is_neg": "true", "conc": 0.05, "batch": "B1"})
-    for k in counts:
-        counts[k].append(0)
+    for col in counts.values():
+        col.append(0)
 
     sample_ids = [r["ID"] for r in rows]
     counts_df = pd.DataFrame(counts, index=sample_ids).T

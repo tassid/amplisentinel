@@ -34,7 +34,13 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import (
+    safe_prefix,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .permdisp import _bh_adjust
 from .workspace import Workspace
@@ -157,13 +163,13 @@ def _umbrella_pattern_score(
 
     # 3. Interior umbrella peaks and inverted-umbrella valleys
     for p in range(1, k - 1):
-        u_l, mu_l, var_l = _std_arm(list(range(0, p + 1)), increasing=True)
+        u_l, mu_l, var_l = _std_arm(list(range(p + 1)), increasing=True)
         u_r, mu_r, var_r = _std_arm(list(range(p, k)), increasing=False)
         var_tot = var_l + var_r
         z_peak = ((u_l + u_r) - (mu_l + mu_r)) / float(np.sqrt(var_tot)) if var_tot > 1e-12 else 0.0
         candidates.append(("umbrella_peak", group_names[p], float(z_peak)))
 
-        u_lv, mu_lv, var_lv = _std_arm(list(range(0, p + 1)), increasing=False)
+        u_lv, mu_lv, var_lv = _std_arm(list(range(p + 1)), increasing=False)
         u_rv, mu_rv, var_rv = _std_arm(list(range(p, k)), increasing=True)
         var_tot_v = var_lv + var_rv
         z_val = (
@@ -374,7 +380,7 @@ def _run_ancombc_table(
         mg_meta["global_test"] = {
             "test": "ancombc_global_wald",
             "groups": ordered_levels,
-            "features_tested": int(len(g_out)),
+            "features_tested": len(g_out),
             "features_below_alpha": int(g_out["below_alpha"].sum()),
         }
 
@@ -397,7 +403,7 @@ def _run_ancombc_table(
         mg_tables["pairwise"] = p_rows.set_index("feature_id")
         mg_meta["pairwise_test"] = {
             "test": "ancombc_pairwise_mdFDR",
-            "contrasts_total": int(len(p_rows)),
+            "contrasts_total": len(p_rows),
             "contrasts_below_alpha": int(p_rows["below_alpha"].sum()),
             "features_with_any_below_alpha": int(
                 p_rows.loc[p_rows["below_alpha"], "feature_id"].nunique()
@@ -429,7 +435,7 @@ def _run_ancombc_table(
             "reference": reference,
             "bootstraps": int(bootstraps),
             "seed": int(seed),
-            "contrasts_total": int(len(d_rows)),
+            "contrasts_total": len(d_rows),
             "contrasts_below_alpha": int(d_rows["below_alpha"].sum()),
             "features_with_any_below_alpha": int(
                 d_rows.loc[d_rows["below_alpha"], "feature_id"].nunique()
@@ -502,7 +508,7 @@ def _run_ancombc_table(
             "bootstraps": int(bootstraps),
             "permutations": int(permutations),
             "seed": int(seed),
-            "features_tested": int(len(t_out)),
+            "features_tested": len(t_out),
             "features_below_alpha": int(t_out["below_alpha_ancombc_trend"].sum()),
         }
 
@@ -641,7 +647,7 @@ def _run_clr_tables(
         mg_meta["global_test"] = {
             "test": "kruskal_wallis" if method == "clr_mw" else "alexander_govern_welch",
             "groups": levels,
-            "features_tested": int(len(g_df)),
+            "features_tested": len(g_df),
             "features_below_alpha": int(g_df["below_alpha"].sum()),
         }
 
@@ -691,7 +697,7 @@ def _run_clr_tables(
         mg_meta["pairwise_test"] = {
             "test": f"{method}_pairwise_global_bh_and_holm",
             "pairs_per_feature": len(pairs),
-            "contrasts_total": int(len(pw_df)),
+            "contrasts_total": len(pw_df),
             "contrasts_below_alpha": int(pw_df["below_alpha"].sum()),
             "features_with_any_below_alpha": int(
                 pw_df.loc[pw_df["below_alpha"], "feature_id"].nunique()
@@ -790,7 +796,7 @@ def _run_clr_tables(
             "test": "scipy_dunnett_and_bh" if method == "clr_welch" else "clr_mw_holm_and_bh",
             "reference": reference,
             "seed": int(seed),
-            "contrasts_total": int(len(dun_df)),
+            "contrasts_total": len(dun_df),
             "contrasts_below_alpha": int(dun_df["below_alpha"].sum()),
             "features_with_any_below_alpha": int(
                 dun_df.loc[dun_df["below_alpha"], "feature_id"].nunique()
@@ -815,7 +821,7 @@ def _run_clr_tables(
             "trend_order": list(trend_order),
             "permutations": int(permutations),
             "seed": int(seed),
-            "features_tested": int(len(t_df)),
+            "features_tested": len(t_df),
             "features_below_alpha_jt": int(t_df["below_alpha_jt"].sum()),
             "features_below_alpha_pattern": int(t_df["below_alpha_pattern"].sum()),
         }
@@ -1031,7 +1037,7 @@ def run_diff_abund(
         "samples_used": len(kept_samples),
         "dropped_missing_samples": dropped_samples,
         "taxa_before_filter": filt_stats["taxa_before"],
-        "taxa_tested": int(len(res_df)),
+        "taxa_tested": len(res_df),
         "features_below_alpha": below_count,
         "features_up_below_alpha": up_count,
         "features_down_below_alpha": down_count,
@@ -1054,7 +1060,7 @@ def run_diff_abund(
         "pseudocount": float(pseudocount),
         "alpha": float(alpha),
         "seed": int(seed),
-        "taxa_tested": int(len(res_df)),
+        "taxa_tested": len(res_df),
         "features_below_alpha": below_count,
         "sources": sources,
         "results_table": payload["results_table"],
