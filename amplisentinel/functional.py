@@ -1,0 +1,357 @@
+"""Functional annotation, PICRUSt2 NSTI, and AMR/resistome summary bridge.
+
+`amplisentinel functional` parses and audits functional profiles without
+modifying source files:
+- Mode `picrust2` / `humann`: summarizes feature abundance tables (KO, EC,
+  MetaCyc pathways; plain TSV or `.tsv.gz`), optional `weighted_nsti.tsv[.gz]`
+  (with optional Kruskal-Wallis test of NSTI across metadata groups), and
+  targeted gene panels (built-in `nitrogen_cycle` or researcher-provided
+  `--gene-list` TSV).
+- Mode `amr`: parses AMRFinderPlus or Abricate/CARD TSV reports, summarizing
+  gene hits by drug class, gene symbol, element type/subtype, and per-sample
+  hit counts.
+
+Numbers and hashes only; never interprets inferred potential as measured expression.
+"""
+
+from __future__ import annotations
+
+import csv
+import gzip
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from .between import _is_missing_series
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .workspace import Workspace
+
+FUNC_MODES = ("picrust2", "humann", "amr")
+
+BUILTIN_PANELS: dict[str, dict[str, str]] = {
+    "nitrogen_cycle": {
+        "K10944": "amoA (ammonia monooxygenase subunit A)",
+        "K10945": "amoB (ammonia monooxygenase subunit B)",
+        "K10946": "amoC (ammonia monooxygenase subunit C)",
+        "K02588": "nifH (nitrogenase iron protein)",
+        "K00370": "narG (nitrate reductase alpha subunit)",
+        "K00371": "narH (nitrate reductase beta subunit)",
+        "K00376": "nosZ (nitrous-oxide reductase)",
+    },
+}
+
+
+class FunctionalRefused(Exception):
+    """Functional summary could not start."""
+
+
+def _read_tsv(path: Path) -> pd.DataFrame:
+    if not path.exists():
+        raise FunctionalRefused(f"arquivo não encontrado: {path}")
+    return pd.read_csv(path, sep="\t", compression="infer")
+
+
+def _load_gene_list(panel: str | None, gene_list_path: Path | None) -> dict[str, str]:
+    genes: dict[str, str] = {}
+    if panel:
+        if panel not in BUILTIN_PANELS:
+            raise FunctionalRefused(
+                f"painel desconhecido: {panel}; aceitos: {', '.join(sorted(BUILTIN_PANELS))}"
+            )
+        genes.update(BUILTIN_PANELS[panel])
+    if gene_list_path is not None:
+        if not gene_list_path.exists():
+            raise FunctionalRefused(f"lista de genes não encontrada: {gene_list_path}")
+        opener = gzip.open if gene_list_path.name.endswith(".gz") else open
+        with opener(gene_list_path, "rt", encoding="utf-8") as fh:
+            reader = csv.reader(fh, delimiter="\t")
+            rows = [r for r in reader if r and any(c.strip() for c in r)]
+        if not rows:
+            raise FunctionalRefused("lista de genes vazia")
+        start_idx = 1 if rows[0][0].strip().lower() in ("id", "gene", "ko", "ec", "feature_id", "pathway") else 0
+        for row in rows[start_idx:]:
+            gid = row[0].strip()
+            desc = row[1].strip() if len(row) > 1 else ""
+            if gid:
+                genes[gid] = desc
+    return genes
+
+
+def _summarize_nsti(
+    nsti_path: Path,
+    *,
+    metadata_path: Path | None = None,
+    group_col: str | None = None,
+    max_nsti: float | None = None,
+) -> dict[str, Any]:
+    df = _read_tsv(nsti_path)
+    if df.shape[1] < 2:
+        raise FunctionalRefused("arquivo weighted_nsti precisa de pelo menos 2 colunas (sample, weighted_NSTI)")
+    s_col = df.columns[0]
+    v_col = next((c for c in df.columns[1:] if "nsti" in str(c).lower()), df.columns[1])
+    vals = pd.to_numeric(df[v_col], errors="coerce").dropna()
+    if vals.empty:
+        raise FunctionalRefused("nenhum valor numérico encontrado em weighted_nsti")
+    arr = vals.to_numpy(dtype=float)
+    q25, q50, q75 = np.percentile(arr, [25, 50, 75])
+    out: dict[str, Any] = {
+        "source": {"path": str(nsti_path), "sha256": sha256_file(nsti_path)},
+        "samples": int(arr.size),
+        "min": round(float(arr.min()), 6),
+        "q25": round(float(q25), 6),
+        "median": round(float(q50), 6),
+        "mean": round(float(arr.mean()), 6),
+        "q75": round(float(q75), 6),
+        "max": round(float(arr.max()), 6),
+    }
+    if max_nsti is not None:
+        above = df.loc[pd.to_numeric(df[v_col], errors="coerce") > max_nsti, s_col].astype(str).tolist()
+        out["max_nsti_cutoff"] = float(max_nsti)
+        out["samples_above_max_nsti_count"] = len(above)
+        out["samples_above_max_nsti"] = above
+
+    if metadata_path is not None and group_col is not None:
+        if not metadata_path.exists():
+            raise FunctionalRefused(f"metadados não encontrados: {metadata_path}")
+        meta = pd.read_csv(metadata_path, sep="\t")
+        id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta.columns), meta.columns[0])
+        if group_col not in meta.columns:
+            raise FunctionalRefused(f"coluna '{group_col}' ausente nos metadados")
+        meta[id_col] = meta[id_col].astype(str)
+        meta = meta.set_index(id_col)
+        nsti_s = pd.Series(pd.to_numeric(df[v_col], errors="coerce").to_numpy(), index=df[s_col].astype(str)).dropna()
+        common = [s for s in nsti_s.index if s in meta.index]
+        if len(common) >= 3:
+            gser = meta.loc[common, group_col]
+            valid = ~_is_missing_series(gser)
+            common_v = [s for s, ok in zip(common, valid) if ok]
+            gvals = meta.loc[common_v, group_col].astype(str)
+            groups = sorted(gvals.unique().tolist())
+            if len(groups) >= 2:
+                arrays = [nsti_s.loc[gvals[gvals == g].index].to_numpy(dtype=float) for g in groups]
+                if len({float(v) for a in arrays for v in a}) >= 2:
+                    kw = stats.kruskal(*arrays)
+                    out["group_comparison"] = {
+                        "group_col": group_col,
+                        "samples": len(common_v),
+                        "kruskal_H": round(float(kw.statistic), 6),
+                        "kruskal_p_value": round(float(kw.pvalue), 6),
+                        "medians_by_group": {g: round(float(np.median(a)), 6) for g, a in zip(groups, arrays)},
+                    }
+    return out
+
+
+def _run_amr_summary(table_path: Path) -> tuple[dict[str, Any], pd.DataFrame]:
+    df = _read_tsv(table_path)
+    if df.empty:
+        raise FunctionalRefused("tabela AMR vazia")
+    low_map = {str(c).strip().lower(): c for c in df.columns}
+    gene_col = next(
+        (low_map[k] for k in ("gene symbol", "gene", "element symbol", "product", "aro name") if k in low_map),
+        None,
+    )
+    class_col = next(
+        (low_map[k] for k in ("class", "drug class", "resistance", "subclass") if k in low_map),
+        None,
+    )
+    sample_col = next(
+        (low_map[k] for k in ("#file", "file", "sample", "sample_id", "name") if k in low_map),
+        None,
+    )
+    type_col = next(
+        (low_map[k] for k in ("element type", "type", "scope") if k in low_map),
+        None,
+    )
+    if gene_col is None:
+        raise FunctionalRefused("tabela AMR sem coluna de gene reconhecida ('Gene symbol', 'GENE', 'Element symbol')")
+
+    genes_count = Counter(df[gene_col].dropna().astype(str).str.strip())
+    classes_count = Counter(df[class_col].dropna().astype(str).str.strip()) if class_col else Counter()
+    types_count = Counter(df[type_col].dropna().astype(str).str.strip()) if type_col else Counter()
+    samples_count = Counter(df[sample_col].dropna().astype(str).str.strip()) if sample_col else Counter()
+
+    summary_rows = [
+        {"gene": g, "hits": int(c)}
+        for g, c in sorted(genes_count.items(), key=lambda x: (-x[1], x[0]))
+    ]
+    out_df = pd.DataFrame(summary_rows)
+    payload = {
+        "total_hits": int(len(df)),
+        "unique_genes": len(genes_count),
+        "unique_samples": len(samples_count) if sample_col else None,
+        "hits_by_class": dict(sorted(classes_count.items(), key=lambda x: (-x[1], x[0]))),
+        "hits_by_element_type": dict(sorted(types_count.items(), key=lambda x: (-x[1], x[0]))),
+        "hits_by_sample": dict(sorted(samples_count.items())),
+        "top_genes": summary_rows[:25],
+    }
+    return payload, out_df
+
+
+def run_functional(
+    ws: Workspace,
+    *,
+    table_path: Path,
+    mode: str = "picrust2",
+    nsti_path: Path | None = None,
+    metadata_path: Path | None = None,
+    group_col: str | None = None,
+    max_nsti: float | None = None,
+    panel: str | None = None,
+    gene_list_path: Path | None = None,
+    prefix: str | None = None,
+) -> dict[str, Any]:
+    """Summarize PICRUSt2/HUMAnN3 functional profiles or AMR/resistome tables."""
+    if mode not in FUNC_MODES:
+        raise FunctionalRefused(f"modo inválido: {mode}; aceitos: {', '.join(FUNC_MODES)}")
+
+    sources: dict[str, Any] = {
+        "table": {"path": str(table_path), "sha256": sha256_file(table_path)} if table_path.exists() else None,
+    }
+    if not table_path.exists():
+        raise FunctionalRefused(f"tabela funcional não encontrada: {table_path}")
+
+    out_pfx = prefix or f"functional_{mode}"
+
+    if mode == "amr":
+        amr_summary, summary_df = _run_amr_summary(table_path)
+        tsv_path = ws.metrics_dir / f"{out_pfx}_summary.tsv"
+        tsv_sha = write_text_atomic(tsv_path, summary_df.to_csv(sep="\t", index=False))
+        out_path = ws.metrics_dir / f"{out_pfx}.json"
+        payload = {
+            "workspace": ws.name,
+            "generated_at": utc_iso(),
+            "mode": mode,
+            "sources": sources,
+            "summary_table": {"path": str(tsv_path), "sha256": tsv_sha},
+            **amr_summary,
+        }
+        out_sha = write_json_atomic(out_path, payload)
+        ws.ledger.append(
+            "functional_recorded",
+            {
+                "run": out_pfx,
+                "mode": mode,
+                "total_hits": amr_summary["total_hits"],
+                "unique_genes": amr_summary["unique_genes"],
+                "sources": sources,
+                "summary_table": payload["summary_table"],
+                "output": {"path": str(out_path), "sha256": out_sha},
+            },
+        )
+        return {"output": {"path": str(out_path), "sha256": out_sha}, **payload}
+
+    df = _read_tsv(table_path)
+    if df.empty or df.shape[1] < 2:
+        raise FunctionalRefused("tabela funcional precisa de coluna de ID e pelo menos 1 coluna de amostra")
+
+    id_col = df.columns[0]
+    df[id_col] = df[id_col].astype(str)
+    # Drop optional description column if non-numeric
+    sample_cols = [c for c in df.columns[1:] if str(c).strip().lower() != "description"]
+    num_df = df[sample_cols].apply(pd.to_numeric, errors="coerce")
+    if num_df.isna().all().any():
+        bad_cols = [c for c in sample_cols if num_df[c].isna().all()]
+        raise FunctionalRefused(f"colunas não numéricas na tabela funcional: {bad_cols}")
+    num_df = num_df.fillna(0.0)
+    num_df.index = df[id_col]
+
+    mat = num_df.to_numpy(dtype=float)
+    n_features, n_samples = mat.shape
+    sample_sums = mat.sum(axis=0)
+    nonzero_features = int(np.sum(mat.sum(axis=1) > 0))
+
+    genes_of_interest = _load_gene_list(panel, gene_list_path)
+    if gene_list_path is not None:
+        sources["gene_list"] = {"path": str(gene_list_path), "sha256": sha256_file(gene_list_path)}
+
+    panel_rows: list[dict[str, Any]] = []
+    if genes_of_interest:
+        for gid, desc in genes_of_interest.items():
+            # Match exact ID or prefix before ':' (HUMAnN3 style "K10944: ...")
+            matches = [idx for idx in num_df.index if idx == gid or idx.startswith(f"{gid}:")]
+            if matches:
+                sub = num_df.loc[matches].sum(axis=0).to_numpy(dtype=float)
+                prev = float(np.mean(sub > 0))
+                panel_rows.append(
+                    {
+                        "feature_id": gid,
+                        "description": desc,
+                        "detected": True,
+                        "prevalence": round(prev, 4),
+                        "samples_present": int(np.sum(sub > 0)),
+                        "total_abundance": round(float(sub.sum()), 4),
+                        "median_abundance": round(float(np.median(sub)), 4),
+                        "max_abundance": round(float(np.max(sub)), 4),
+                    }
+                )
+            else:
+                panel_rows.append(
+                    {
+                        "feature_id": gid,
+                        "description": desc,
+                        "detected": False,
+                        "prevalence": 0.0,
+                        "samples_present": 0,
+                        "total_abundance": 0.0,
+                        "median_abundance": 0.0,
+                        "max_abundance": 0.0,
+                    }
+                )
+
+    nsti_summary: dict[str, Any] | None = None
+    if nsti_path is not None:
+        nsti_summary = _summarize_nsti(
+            nsti_path,
+            metadata_path=metadata_path,
+            group_col=group_col,
+            max_nsti=max_nsti,
+        )
+        sources["weighted_nsti"] = nsti_summary["source"]
+
+    panel_df = pd.DataFrame(panel_rows) if panel_rows else pd.DataFrame(
+        columns=["feature_id", "description", "detected", "prevalence", "samples_present", "total_abundance", "median_abundance", "max_abundance"]
+    )
+    tsv_path = ws.metrics_dir / f"{out_pfx}_panel.tsv"
+    tsv_sha = write_text_atomic(tsv_path, panel_df.to_csv(sep="\t", index=False))
+
+    out_path = ws.metrics_dir / f"{out_pfx}.json"
+    payload = {
+        "workspace": ws.name,
+        "generated_at": utc_iso(),
+        "mode": mode,
+        "features_total": int(n_features),
+        "features_nonzero": nonzero_features,
+        "samples_count": int(n_samples),
+        "sample_sum_min": round(float(sample_sums.min()), 4),
+        "sample_sum_median": round(float(np.median(sample_sums)), 4),
+        "sample_sum_max": round(float(sample_sums.max()), 4),
+        "panel": panel,
+        "panel_features_queried": len(panel_rows),
+        "panel_features_detected": sum(1 for r in panel_rows if r["detected"]),
+        "panel_results": panel_rows,
+        "weighted_nsti": nsti_summary,
+        "sources": sources,
+        "panel_table": {"path": str(tsv_path), "sha256": tsv_sha},
+    }
+    out_sha = write_json_atomic(out_path, payload)
+
+    ws.ledger.append(
+        "functional_recorded",
+        {
+            "run": out_pfx,
+            "mode": mode,
+            "features_total": int(n_features),
+            "samples_count": int(n_samples),
+            "panel": panel,
+            "panel_features_detected": payload["panel_features_detected"],
+            "weighted_nsti_median": nsti_summary["median"] if nsti_summary else None,
+            "sources": sources,
+            "panel_table": payload["panel_table"],
+            "output": {"path": str(out_path), "sha256": out_sha},
+        },
+    )
+    return {"output": {"path": str(out_path), "sha256": out_sha}, **payload}

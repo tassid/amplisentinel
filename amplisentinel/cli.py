@@ -17,18 +17,36 @@ from pathlib import Path
 
 from . import (
     __version__,
+    asv_search,
     between,
+    compositional,
+    confounders,
+    cooccurrence,
+    da_consensus,
     deblur,
     decontam,
+    diff_abund,
+    diversity,
     fetch,
+    functional,
+    indval,
     listen,
+    mags,
     measure,
     merge,
+    metadata_check,
     ml,
+    ml_audit,
+    permdisp,
+    primers,
     publish,
+    qc_profile,
     reconcile,
+    refdb,
+    region_compat,
     report,
     serve_all,
+    taxonomy,
 )
 from . import inventory as inv
 from . import queries as q
@@ -179,6 +197,25 @@ def cmd_show(args) -> int:
         "fetch-manifest": lambda: q.fetch_manifest(ws, args.arg),
         "process-events": lambda: q.process_events(ws, args.arg),
         "between": lambda: q.between_metrics(ws),
+        "permdisp": lambda: q.permdisp_metrics(ws),
+        "primers": lambda: q.primers_report(ws, args.arg),
+        "qc-profile": lambda: q.qc_profile_report(ws, args.arg),
+        "metadata-validation": lambda: q.metadata_validation(ws),
+        "confounders": lambda: q.confounders_report(ws),
+        "taxonomy-check": lambda: q.taxonomy_check_report(ws, args.arg),
+        "region-compat": lambda: q.region_compat_report(ws),
+        "refdb": lambda: q.refdb_registry(ws),
+        "clr": lambda: q.clr_report(ws, args.arg),
+        "alpha": lambda: q.alpha_diversity(ws),
+        "beta": lambda: q.beta_diversity(ws, args.arg),
+        "diff-abund": lambda: q.diff_abund_report(ws, args.arg),
+        "da-consensus": lambda: q.da_consensus_report(ws),
+        "indval": lambda: q.indval_report(ws),
+        "cooccurrence": lambda: q.cooccurrence_report(ws),
+        "functional": lambda: q.functional_report(ws, args.arg),
+        "mags": lambda: q.mags_report(ws),
+        "asv-search": lambda: q.asv_search_report(ws),
+        "ml-audit": lambda: q.ml_audit_report(ws),
         "folds": lambda: q.folds(ws),
     }[args.what]
     try:
@@ -317,6 +354,9 @@ def cmd_between(args) -> int:
             table_path=Path(args.table) if args.table else None,
             study_col=args.study_col,
             diagnosis_col=args.diagnosis_col,
+            strata_col=args.strata_col,
+            stratified=not args.no_stratified,
+            sqrt_dist=args.sqrt_dist,
             permutations=args.permutations,
             seed=args.seed,
             metric=args.metric,
@@ -329,6 +369,579 @@ def cmd_between(args) -> int:
             f"{label}: R2={stats['R2']}  pseudo_F={stats['pseudo_F']}  "
             f"p={stats['p_value']}  permutations={stats['permutations']}  seed={res['seed']}"
         )
+    strat = res.get("stratified")
+    if strat:
+        print(
+            f"estratificado (SS={strat['ss_type']}  strata={strat['strata_col']}  "
+            f"sqrt_dist={strat['sqrt_dist']}  dropped={strat['dropped_count']}):"
+        )
+        for t in strat["terms"]:
+            print(
+                f"  {t['term']}: df={t['df']}  R2={t['R2']}  "
+                f"pseudo_F={t['pseudo_F']}  p={t['p_value']}"
+            )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_permdisp(args) -> int:
+    ws = _ws(args)
+    try:
+        res = permdisp.run_permdisp(
+            ws,
+            metadata_path=Path(args.metadata),
+            matrix_path=Path(args.matrix) if args.matrix else None,
+            table_path=Path(args.table) if args.table else None,
+            group_col=args.group_col,
+            strata_col=args.strata_col,
+            center=args.center,
+            bias_adjust=args.bias_adjust,
+            pairwise=args.pairwise,
+            permutations=args.permutations,
+            seed=args.seed,
+            metric=args.metric,
+        )
+    except permdisp.PermdispRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"permdisp ({res['group_col']}  center={res['center']}  strata={res['strata_col']}): "
+        f"F={res['F_statistic']}  p={res['p_value']}  permutations={res['permutations']}  seed={res['seed']}"
+    )
+    for grp, st in res["groups"].items():
+        print(
+            f"  {grp}: n={st['n']}  mean={st['mean_distance']}  "
+            f"median={st['median_distance']}  sd={st['sd_distance']}"
+        )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_primers(args) -> int:
+    ws = _ws(args)
+    try:
+        res = primers.run_primers(
+            ws,
+            args.run,
+            fastq_dir=Path(args.fastq_dir) if args.fastq_dir else None,
+            forward_primer=args.forward,
+            reverse_primer=args.reverse,
+            max_reads=args.max_reads,
+            max_error_rate=args.max_error_rate,
+            start_window=args.start_window,
+            scan_catalog=not args.no_catalog,
+        )
+    except primers.PrimersRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(f"{ws.name}/{res['run']}  arquivos={res['files_checked']}  leituras={res['total_reads_checked']}")
+    reval = res["rule_evaluation"]
+    print(f"primers.found_pct={reval['value']}  regra={reval['rule']}  resultado={reval['result']}")
+    for entry in res["catalog_summary"][:5]:
+        print(f"  catálogo {entry['name']} ({entry['region']}): {entry['hits']} ({entry['pct']}%)")
+    for adp in res["adapter_summary"]:
+        print(f"  adaptador {adp['name']}: {adp['hits']} ({adp['pct']}%)")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_qc_profile(args) -> int:
+    ws = _ws(args)
+    try:
+        res = qc_profile.run_qc_profile(
+            ws,
+            args.run,
+            fastq_dir=Path(args.fastq_dir) if args.fastq_dir else None,
+            max_reads=args.max_reads,
+            amplicon_length=args.amplicon_length,
+            trunc_f=args.trunc_f,
+            trunc_r=args.trunc_r,
+            trim_left_f=args.trim_left_f,
+            trim_left_r=args.trim_left_r,
+            max_ee_f=args.max_ee_f,
+            max_ee_r=args.max_ee_r,
+        )
+    except qc_profile.QcProfileRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(f"{ws.name}/{res['run']}  arquivos={res['files_checked']}")
+    for mate, st in res["orientations"].items():
+        print(
+            f"  {mate}: n={st['reads_checked']}  len_med={st['length_median']}  "
+            f"Q30_drop={st['first_cycle_median_below_q30']}  Q25_drop={st['first_cycle_median_below_q25']}  "
+            f"Q20_drop={st['first_cycle_median_below_q20']}  EE<=2={st['pct_reads_ee_le_2']}%"
+        )
+    for sc in res["overlap_scenarios"]:
+        print(
+            f"  {sc['scenario']}: trunc=({sc['trunc_f']},{sc['trunc_r']})  "
+            f"overlap={sc['overlap_bp']}bp  R1_kept={sc['r1_surviving_pct']}%  R2_kept={sc['r2_surviving_pct']}%"
+        )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_validate_metadata(args) -> int:
+    ws = _ws(args)
+    req_cols = [c.strip() for c in args.required_cols.split(",") if c.strip()] if args.required_cols else None
+    try:
+        res = metadata_check.run_validate_metadata(
+            ws,
+            metadata_path=Path(args.metadata),
+            mixs_package=args.mixs_package,
+            required_cols=req_cols,
+            fastq_dir=Path(args.fastq_dir) if args.fastq_dir else None,
+            table_path=Path(args.table) if args.table else None,
+        )
+    except metadata_check.MetadataRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"metadados: linhas={res['rows']}  colunas={res['columns_count']}  "
+        f"pacote={res['mixs_package']}  achados={res['issues_count']}"
+    )
+    for code, cnt in sorted(res["issue_counts_by_code"].items()):
+        print(f"  {code}: {cnt}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    if args.strict and res["issues_count"] > 0:
+        return 1
+    return 0
+
+
+def cmd_confounders(args) -> int:
+    ws = _ws(args)
+    batch_cols = [c.strip() for c in args.batch_cols.split(",") if c.strip()]
+    num_cols = [c.strip() for c in args.numeric_cols.split(",") if c.strip()] if args.numeric_cols else None
+    try:
+        res = confounders.run_confounders(
+            ws,
+            metadata_path=Path(args.metadata),
+            target_col=args.target_col,
+            batch_cols=batch_cols,
+            numeric_cols=num_cols,
+        )
+    except confounders.ConfoundersRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    for item in res["categorical"]:
+        print(
+            f"{item['batch_col']} x {item['target_col']}: n={item['sample_size']}  "
+            f"cramers_v={item['cramers_v']}  theils_u={item['theils_u_target_given_batch']}  "
+            f"p={item['chi2_p_value']}  single_class_batches={item['batches_with_single_target_class_count']}  "
+            f"lopo_evaluable={item['lopo_evaluable_batches_count']}"
+        )
+    for item in res["numeric"]:
+        if item.get("testable"):
+            print(
+                f"{item['column']} x {item['target_col']}: n={item['sample_size']}  "
+                f"H={item['kruskal_H']}  p={item['kruskal_p_value']}  eps2={item['epsilon_squared']}"
+            )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_taxonomy_check(args) -> int:
+    ws = _ws(args)
+    try:
+        res = taxonomy.run_taxonomy_check(
+            ws,
+            taxonomy_path=Path(args.taxonomy),
+            target_scheme=args.target_scheme,
+            synonyms_path=Path(args.synonyms) if args.synonyms else None,
+            run=args.run,
+        )
+    except taxonomy.TaxonomyRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"taxonomia ({res['input_format']}  scheme={res['target_scheme']}): "
+        f"features={res['features_total']}  gaps={res['hierarchy_gaps_count']}  "
+        f"ambíguos={res['ambiguous_parent_nodes_count']}  mapeamentos={res['harmonization_changes_total']}"
+    )
+    org = res["organelle_and_domain_counts"]
+    print(
+        f"  organelas/domínios: bacteria={org['bacteria']}  archaea={org['archaea']}  "
+        f"eukaryota={org['eukaryota']}  mitochondria={org['mitochondria']}  chloroplast={org['chloroplast']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_region_compat(args) -> int:
+    ws = _ws(args)
+    runs_list = [r.strip() for r in args.runs.split(",") if r.strip()] if args.runs else None
+    try:
+        res = region_compat.run_region_compat(ws, run_names=runs_list)
+    except region_compat.RegionCompatRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"corridas={res['runs_checked']}  marcadores={res['distinct_markers']}  "
+        f"regiões={res['distinct_regions']}"
+    )
+    gi = res["global_16s_intersection"]
+    if gi:
+        print(f"interseção global 16S: {gi['start']}-{gi['end']} ({gi['overlap_bp']} bp)")
+    for cls, cnt in sorted(res["pair_counts_by_class"].items()):
+        print(f"  {cls}: {cnt}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_refdb(args) -> int:
+    ws = _ws(args)
+    try:
+        if args.refdb_cmd == "register":
+            res = refdb.register_refdb(
+                ws,
+                name=args.name,
+                file_path=Path(args.path),
+                db_type=args.db_type,
+                version=args.version,
+                marker=args.marker,
+                expected_md5=args.expected_md5,
+                tool_compat=args.tool_compat,
+                notes=args.notes,
+            )
+            e = res["entry"]
+            print(
+                f"refdb registrado: {e['name']} ({e['db_type']} {e['version']})  "
+                f"md5={e['md5']}  sha256={e['sha256'][:16]}"
+            )
+            return 0
+        if args.refdb_cmd == "verify":
+            res = refdb.verify_refdbs(ws, name=args.name)
+            print(f"refdb verificado: {res['ok_count']}/{res['checked']} íntegros")
+            if res["multi_version_types"]:
+                print(f"múltiplas versões por tipo: {res['multi_version_types']}")
+            print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+            return 0 if res["all_ok"] else 1
+        reg = refdb.load_registry(ws)
+        dbs = reg.get("databases") or {}
+        if not dbs:
+            print(f"{ws.name}: nenhum banco de referência registrado")
+            return 0
+        for name, e in sorted(dbs.items()):
+            print(f"{name}  {e['db_type']}  v={e['version']}  md5={e['md5'][:12]}  {e['path']}")
+        return 0
+    except refdb.RefDBRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_clr(args) -> int:
+    ws = _ws(args)
+    try:
+        res = compositional.run_clr(
+            ws,
+            table_path=Path(args.table),
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            zero_method=args.zero_method,
+            min_total_reads=args.min_total_reads,
+            samples_as_rows=args.samples_as_rows,
+            allow_proportions=args.allow_proportions,
+            prefix=args.prefix,
+        )
+    except compositional.CompositionalRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"clr ({res['zero_method']}  prev>={res['min_prevalence']}): "
+        f"táxons {res['taxa_before']} -> {res['taxa_after']} ({res['taxa_retained_pct']}%)  "
+        f"amostras={res['samples_count']}  massa_mediana={res['read_mass_retained_pct_median']}%"
+    )
+    print(f"matriz CLR: {res['clr_matrix']['path']}  sha256={res['clr_matrix']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_alpha(args) -> int:
+    ws = _ws(args)
+    try:
+        res = diversity.run_alpha(
+            ws,
+            table_path=Path(args.table),
+            depth=args.depth,
+            iterations=args.iterations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except diversity.DiversityRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"alpha (depth={res['depth']}  iter={res['iterations']}  seed={res['seed']}): "
+        f"mantidas={res['samples_kept']}  descartadas={res['samples_dropped']}"
+    )
+    for m, st in res["metrics_summary"].items():
+        print(f"  {m}: median={st['median']}  mean={st['mean']}  cv_med={st['iteration_cv_pct_median']}%")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_beta(args) -> int:
+    ws = _ws(args)
+    try:
+        res = diversity.run_beta(
+            ws,
+            table_path=Path(args.table),
+            metric=args.metric,
+            depth=args.depth,
+            iterations=args.iterations,
+            pseudocount=args.pseudocount,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except diversity.DiversityRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    pe = res["pcoa_proportion_explained"][:3]
+    print(
+        f"beta ({res['metric']}  depth={res['depth']}  iter={res['iterations']}  seed={res['seed']}): "
+        f"mantidas={res['samples_kept']}  descartadas={res['samples_dropped']}  PCoA_top3={pe}"
+    )
+    print(f"matriz: {res['distance_matrix']['path']}  sha256={res['distance_matrix']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_diff_abund(args) -> int:
+    ws = _ws(args)
+    covs = [c.strip() for c in args.covariates.split(",") if c.strip()] if args.covariates else None
+    try:
+        res = diff_abund.run_diff_abund(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            group_col=args.group_col,
+            reference=args.reference,
+            target_level=args.target_level,
+            covariates=covs,
+            method=args.method,
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            alpha=args.alpha,
+            p_adjust=args.p_adjust,
+            sensitivity=args.sensitivity,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except diff_abund.DiffAbundRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"diff-abund ({res['method']}  {res['target_level']} vs {res['reference']}  "
+        f"alpha={res['alpha']}): testados={res['taxa_tested']}  "
+        f"abaixo_alpha={res['features_below_alpha']} (up={res['features_up_below_alpha']}  "
+        f"down={res['features_down_below_alpha']})  struc_zero={res['structural_zero_count']}"
+    )
+    print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_da_consensus(args) -> int:
+    ws = _ws(args)
+    method_tables: dict[str, Path] = {}
+    for spec in args.method:
+        if "=" not in spec:
+            print(f"recusado: --method espera formato nome=arquivo.tsv (recebido: {spec})", file=sys.stderr)
+            return 2
+        mname, mpath = spec.split("=", 1)
+        mname = mname.strip()
+        if not mname:
+            print("recusado: nome de método vazio em --method", file=sys.stderr)
+            return 2
+        method_tables[mname] = Path(mpath.strip())
+    try:
+        res = da_consensus.run_da_consensus(
+            ws,
+            method_tables=method_tables,
+            alpha=args.alpha,
+            require_same_direction=not args.ignore_direction,
+        )
+    except da_consensus.ConsensusRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"da-consensus (métodos={res['methods']}  alpha={res['alpha']}): "
+        f"união={res['features_union']}  concordância_total={res['all_methods_agree_count']}"
+    )
+    for pw in res["pairwise_overlap"]:
+        print(
+            f"  {pw['method_a']} x {pw['method_b']}: inter={pw['intersection']}  "
+            f"jaccard={pw['jaccard']}  mesmo_sinal={pw['same_direction_in_intersection']}"
+        )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_indval(args) -> int:
+    ws = _ws(args)
+    try:
+        res = indval.run_indval(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            group_col=args.group_col,
+            strata_col=args.strata_col,
+            min_prevalence=args.min_prevalence,
+            permutations=args.permutations,
+            seed=args.seed,
+            alpha=args.alpha,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except indval.IndValRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"indval ({res['group_col']}  strata={res['strata_col']}  seed={res['seed']}): "
+        f"testados={res['taxa_tested']}  abaixo_alpha={res['features_below_alpha']}  "
+        f"por_grupo={res['features_below_alpha_by_group']}"
+    )
+    print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_cooccurrence(args) -> int:
+    ws = _ws(args)
+    try:
+        res = cooccurrence.run_cooccurrence(
+            ws,
+            table_path=Path(args.table),
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            method=args.method,
+            min_abs_corr=args.min_abs_corr,
+            max_fdr=args.max_fdr,
+            hub_quantile=args.hub_quantile,
+            bootstrap_reps=args.bootstrap_reps,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except cooccurrence.CooccurrenceRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    top = res["topology"]
+    print(
+        f"cooccurrence ({res['method']}  |r|>={res['min_abs_corr']}  fdr<={res['max_fdr']}): "
+        f"nós={top['nodes_count']}  arestas={top['edges_count']} "
+        f"(+{top['positive_edges']}/-{top['negative_edges']})  "
+        f"densidade={top['density']}  componentes={top['connected_components']}"
+    )
+    print(f"graphml: {res['graphml']['path']}  sha256={res['graphml']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_functional(args) -> int:
+    ws = _ws(args)
+    try:
+        res = functional.run_functional(
+            ws,
+            table_path=Path(args.table),
+            mode=args.mode,
+            nsti_path=Path(args.nsti) if args.nsti else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            max_nsti=args.max_nsti,
+            panel=args.panel,
+            gene_list_path=Path(args.gene_list) if args.gene_list else None,
+            prefix=args.prefix,
+        )
+    except functional.FunctionalRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    if args.mode == "amr":
+        print(f"functional (amr): hits={res['total_hits']}  genes_únicos={res['unique_genes']}")
+    else:
+        print(
+            f"functional ({res['mode']}): features={res['features_total']}  "
+            f"amostras={res['samples_count']}  painel_detectados={res['panel_features_detected']}/{res['panel_features_queried']}"
+        )
+        if res.get("weighted_nsti"):
+            nsti = res["weighted_nsti"]
+            print(f"  weighted_nsti: median={nsti['median']}  max={nsti['max']}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_mags(args) -> int:
+    ws = _ws(args)
+    try:
+        res = mags.run_mags(
+            ws,
+            checkm2_path=Path(args.checkm2),
+            gtdbtk_path=Path(args.gtdbtk) if args.gtdbtk else None,
+            quast_path=Path(args.quast) if args.quast else None,
+            rna_path=Path(args.rna_table) if args.rna_table else None,
+        )
+    except mags.MagsRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    t = res["counts_by_tier"]
+    print(
+        f"mags: total={res['mags_total']}  high={t['high']}  high_comp_only={t['high_completeness_only']}  "
+        f"medium={t['medium']}  low={t['low']}  contaminated={t['contaminated']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_asv_search(args) -> int:
+    ws = _ws(args)
+    fasta_map: dict[str, Path] | None = None
+    if args.fasta:
+        fasta_map = {}
+        for spec in args.fasta:
+            if "=" not in spec:
+                print(f"recusado: --fasta espera formato RUN=arquivo.fasta (recebido: {spec})", file=sys.stderr)
+                return 2
+            rname, fpath = spec.split("=", 1)
+            fasta_map[rname.strip()] = Path(fpath.strip())
+    try:
+        res = asv_search.run_asv_search(
+            ws,
+            fasta_map=fasta_map,
+            query_seq=args.query,
+            query_fasta=Path(args.query_fasta) if args.query_fasta else None,
+            kmer_size=args.kmer_size,
+            min_jaccard=args.min_jaccard,
+            top_k=args.top_k,
+        )
+    except asv_search.AsvSearchRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"asv-search: corridas={res['runs_indexed']}  únicas={res['unique_sequences_total']}  "
+        f"compartilhadas={res['shared_across_runs_count']}"
+    )
+    for qr in res["queries"]:
+        print(f"  query {qr['query_id']} ({qr['query_length']} bp): {qr['hits_count']} hits")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_ml_audit(args) -> int:
+    ws = _ws(args)
+    try:
+        res = ml_audit.run_ml_audit(
+            ws,
+            folds_path=Path(args.folds) if args.folds else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            shap_path=Path(args.shap) if args.shap else None,
+            study_col=args.study_col,
+            top_k=args.top_k,
+        )
+    except ml_audit.MlAuditRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"ml-audit: folds={res['n_folds']}  zero_leakage={res['zero_leakage']}  "
+        f"sample_leak={res['sample_leakage_folds']}  study_leak={res['study_leakage_folds']}  "
+        f"single_class_test={res['single_class_test_folds']}"
+    )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -475,16 +1088,215 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("merge", help="une corridas PUBLISHED/CLEANED, atribui taxonomia SILVA e gera replay-supplement")
     s.set_defaults(func=cmd_merge)
 
-    s = sub.add_parser("between", help="PERMANOVA entre estudos e diagnósticos (scikit-bio)")
+    s = sub.add_parser("between", help="PERMANOVA global e sequencial estratificada entre estudos e diagnósticos")
     s.add_argument("--metadata", required=True)
     s.add_argument("--matrix")
     s.add_argument("--table")
     s.add_argument("--study-col", default="study")
     s.add_argument("--diagnosis-col", default="diagnosis")
+    s.add_argument("--strata-col", default=None, help="coluna de estratificação das permutações (padrão: --study-col)")
+    s.add_argument("--no-stratified", action="store_true", help="desativa o bloco sequencial estratificado")
+    s.add_argument("--sqrt-dist", action="store_true", help="usa raiz quadrada das distâncias na PERMANOVA sequencial")
     s.add_argument("--permutations", type=int, default=999)
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--metric", default="braycurtis")
     s.set_defaults(func=cmd_between)
+
+    s = sub.add_parser("permdisp", help="homogeneidade de dispersão multivariada (PERMDISP) com permutação estratificada")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--matrix")
+    s.add_argument("--table")
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--strata-col", default=None, help="restringe as permutações de resíduos a blocos desta coluna")
+    s.add_argument("--center", choices=["median", "centroid"], default="median")
+    s.add_argument("--bias-adjust", action="store_true", help="ajuste para grupos pequenos sqrt(n/(n-1))")
+    s.add_argument("--pairwise", action="store_true", help="executa comparações pareadas com FDR Benjamini-Hochberg")
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--metric", default="braycurtis")
+    s.set_defaults(func=cmd_permdisp)
+
+    s = sub.add_parser("primers", help="inspeciona primers IUPAC, read-through e adaptadores nos FASTQ de uma corrida")
+    s.add_argument("run")
+    s.add_argument("--fastq-dir", default=None, help="pasta alternativa com arquivos FASTQ/FASTQ.gz")
+    s.add_argument("--forward", default=None, help="primer forward (padrão: config/runs.yaml)")
+    s.add_argument("--reverse", default=None, help="primer reverse (padrão: config/runs.yaml)")
+    s.add_argument("--max-reads", type=int, default=2000)
+    s.add_argument("--max-error-rate", type=float, default=0.1)
+    s.add_argument("--start-window", type=int, default=35)
+    s.add_argument("--no-catalog", action="store_true", help="não varre o catálogo padrão de primers/adaptadores")
+    s.set_defaults(func=cmd_primers)
+
+    s = sub.add_parser("qc-profile", help="calcula perfil Phred por ciclo, EE e tabela aritmética de sobreposição R1/R2")
+    s.add_argument("run")
+    s.add_argument("--fastq-dir", default=None, help="pasta alternativa com arquivos FASTQ/FASTQ.gz")
+    s.add_argument("--max-reads", type=int, default=5000)
+    s.add_argument("--amplicon-length", type=int, default=None, help="comprimento esperado do amplicon (pb) para cálculo de overlap")
+    s.add_argument("--trunc-f", type=int, default=None)
+    s.add_argument("--trunc-r", type=int, default=None)
+    s.add_argument("--trim-left-f", type=int, default=0)
+    s.add_argument("--trim-left-r", type=int, default=0)
+    s.add_argument("--max-ee-f", type=float, default=2.0)
+    s.add_argument("--max-ee-r", type=float, default=2.0)
+    s.set_defaults(func=cmd_qc_profile)
+
+    s = sub.add_parser("validate-metadata", help="valida metadados de amostras (QIIME 2, MIxS/MIMARKS, unidades e cruzamento)")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--mixs-package", choices=["none", "mimarks-survey", "mimarks-soil", "mimarks-human"], default="none")
+    s.add_argument("--required-cols", default=None, help="colunas obrigatórias separadas por vírgula")
+    s.add_argument("--fastq-dir", default=None, help="pasta FASTQ para conferir correspondência de IDs")
+    s.add_argument("--table", default=None, help="tabela de abundância para conferir correspondência de IDs")
+    s.add_argument("--strict", action="store_true", help="retorna código 1 se houver qualquer achado")
+    s.set_defaults(func=cmd_validate_metadata)
+
+    s = sub.add_parser("confounders", help="mede confundimento e colinearidade entre variável alvo e variáveis técnicas/estudo")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--target-col", default="diagnosis")
+    s.add_argument("--batch-cols", default="study", help="colunas categóricas de lote/estudo separadas por vírgula")
+    s.add_argument("--numeric-cols", default=None, help="covariáveis numéricas separadas por vírgula")
+    s.set_defaults(func=cmd_confounders)
+
+    s = sub.add_parser("taxonomy-check", help="valida hierarquia taxonômica, detecta homônimos/organelas e harmoniza SILVA/GTDB/NCBI")
+    s.add_argument("--taxonomy", required=True)
+    s.add_argument("--target-scheme", choices=["none", "gtdb", "ncbi", "silva"], default="none")
+    s.add_argument("--synonyms", default=None, help="TSV opcional com colunas rank, source_name, target_name")
+    s.add_argument("--run", default=None, help="identificador opcional da corrida")
+    s.set_defaults(func=cmd_taxonomy_check)
+
+    s = sub.add_parser("region-compat", help="analisa sobreposição de coordenadas 16S/ITS/18S e compatibilidade de primers entre corridas")
+    s.add_argument("--runs", default=None, help="subconjunto de corridas separadas por vírgula (padrão: todas)")
+    s.set_defaults(func=cmd_region_compat)
+
+    s = sub.add_parser("refdb", help="registra, lista e verifica bancos de referência biológicos (SILVA, GTDB, UNITE, CARD...) por MD5")
+    rsub = s.add_subparsers(dest="refdb_cmd", required=True)
+    sr = rsub.add_parser("register", help="registra um arquivo de banco de referência com checksum")
+    sr.add_argument("--name", required=True)
+    sr.add_argument("--path", required=True)
+    sr.add_argument("--db-type", choices=list(refdb.DB_TYPES), required=True)
+    sr.add_argument("--version", required=True)
+    sr.add_argument("--marker", default=None)
+    sr.add_argument("--expected-md5", default=None)
+    sr.add_argument("--tool-compat", default=None)
+    sr.add_argument("--notes", default=None)
+    sr.set_defaults(func=cmd_refdb)
+    sv = rsub.add_parser("verify", help="recalcula MD5/SHA-256 e checa integridade dos bancos registrados")
+    sv.add_argument("--name", default=None)
+    sv.set_defaults(func=cmd_refdb)
+    sl = rsub.add_parser("list", help="lista os bancos de referência registrados")
+    sl.set_defaults(func=cmd_refdb)
+
+    s = sub.add_parser("clr", help="aplica filtro de prevalência declarado e transformação composicional CLR")
+    s.add_argument("--table", required=True)
+    s.add_argument("--min-prevalence", type=float, required=True, help="fração mínima de amostras com presença (>=, entre 0 e 1)")
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--zero-method", choices=["pseudocount", "multi_replace"], default="pseudocount")
+    s.add_argument("--min-total-reads", type=float, default=0.0)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--allow-proportions", action="store_true")
+    s.add_argument("--prefix", default="clr")
+    s.set_defaults(func=cmd_clr)
+
+    s = sub.add_parser("alpha", help="diversidade alfa (Observed, Shannon, Simpson, Pielou, Chao1) com rarefação repetida determinística")
+    s.add_argument("--table", required=True)
+    s.add_argument("--depth", type=int, required=True, help="profundidade de rarefação declarada (use 0 para não rarefazer)")
+    s.add_argument("--iterations", type=int, default=10)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_alpha)
+
+    s = sub.add_parser("beta", help="matrizes de diversidade beta (Bray-Curtis, Jaccard, Sørensen, Aitchison) e PCoA")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metric", choices=list(diversity.BETA_METRICS), default="braycurtis")
+    s.add_argument("--depth", type=int, default=0, help="profundidade de rarefação avgdist (0 = sem rarefação)")
+    s.add_argument("--iterations", type=int, default=10)
+    s.add_argument("--pseudocount", type=float, default=0.5, help="pseudo-contagem para Aitchison")
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_beta)
+
+    s = sub.add_parser("diff-abund", help="abundância diferencial composicional (ancombc, clr_mw, clr_welch)")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--reference", default=None, help="nível de referência explícito para o contraste")
+    s.add_argument("--target-level", default=None, help="nível alvo comparado contra a referência")
+    s.add_argument("--covariates", default=None, help="covariáveis separadas por vírgula para fórmula ANCOM-BC (ex.: study)")
+    s.add_argument("--method", choices=list(diff_abund.DA_METHODS), default="ancombc")
+    s.add_argument("--min-prevalence", type=float, default=0.0)
+    s.add_argument("--pseudocount", type=float, default=1.0)
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--p-adjust", default="bh")
+    s.add_argument("--sensitivity", action="store_true", help="análise de sensibilidade a pseudocontagem (0.1, 0.5, 1.0) no ANCOM-BC")
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_diff_abund)
+
+    s = sub.add_parser("da-consensus", help="calcula concordância, direção e sobreposição Jaccard entre métodos de abundância diferencial")
+    s.add_argument("--method", action="append", required=True, help="par nome=caminho.tsv (repita >= 2 vezes)")
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--ignore-direction", action="store_true", help="não exige o mesmo sinal de efeito para concordância total")
+    s.set_defaults(func=cmd_da_consensus)
+
+    s = sub.add_parser("indval", help="espécies indicadoras estratificadas (IndVal.g) com permutação em blocos e FDR")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--strata-col", default=None)
+    s.add_argument("--min-prevalence", type=float, default=0.05)
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_indval)
+
+    s = sub.add_parser("cooccurrence", help="rede de coocorrência composicional (CLR), centralidade, estabilidade bootstrap e GraphML")
+    s.add_argument("--table", required=True)
+    s.add_argument("--min-prevalence", type=float, default=0.2)
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--method", choices=list(cooccurrence.CORR_METHODS), default="clr_spearman")
+    s.add_argument("--min-abs-corr", type=float, default=0.5)
+    s.add_argument("--max-fdr", type=float, default=0.05)
+    s.add_argument("--hub-quantile", type=float, default=0.95)
+    s.add_argument("--bootstrap-reps", type=int, default=0)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_cooccurrence)
+
+    s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3) ou resistoma (AMRFinderPlus/CARD)")
+    s.add_argument("--table", required=True)
+    s.add_argument("--mode", choices=list(functional.FUNC_MODES), default="picrust2")
+    s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")
+    s.add_argument("--metadata", default=None)
+    s.add_argument("--group-col", default=None, help="coluna de grupo nos metadados para comparar NSTI (Kruskal-Wallis)")
+    s.add_argument("--max-nsti", type=float, default=None, help="corte declarado de NSTI para contagem de amostras acima")
+    s.add_argument("--panel", default=None, help="painel embutido (ex.: nitrogen_cycle)")
+    s.add_argument("--gene-list", default=None, help="TSV opcional com IDs de genes/vias de interesse")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_functional)
+
+    s = sub.add_parser("mags", help="audita genomas montados (MAGs) pelos critérios MIMAG usando CheckM2, GTDB-Tk, QUAST e rRNA/tRNA")
+    s.add_argument("--checkm2", required=True)
+    s.add_argument("--gtdbtk", default=None)
+    s.add_argument("--quast", default=None)
+    s.add_argument("--rna-table", default=None, help="TSV com colunas genome, 23S, 16S, 5S, tRNA")
+    s.set_defaults(func=cmd_mags)
+
+    s = sub.add_parser("asv-search", help="indexa sequências ASV entre corridas e busca exata/reverso-complementar/k-mer")
+    s.add_argument("--fasta", action="append", default=None, help="par RUN=caminho.fasta (pode repetir; padrão: autodescoberta)")
+    s.add_argument("--query", default=None, help="sequência DNA para buscar")
+    s.add_argument("--query-fasta", default=None, help="arquivo FASTA de sequências para buscar")
+    s.add_argument("--kmer-size", type=int, default=8)
+    s.add_argument("--min-jaccard", type=float, default=0.3)
+    s.add_argument("--top-k", type=int, default=20)
+    s.set_defaults(func=cmd_asv_search)
+
+    s = sub.add_parser("ml-audit", help="audita vazamento em folds LOPO, balanceamento de classes, proveniência e estabilidade SHAP")
+    s.add_argument("--folds", default=None, help="caminho alternativo para folds.json")
+    s.add_argument("--metadata", default=None, help="metadados para checar vazamento por estudo e estabilidade SHAP por estudo")
+    s.add_argument("--shap", default=None, help="caminho alternativo para shap_values.tsv")
+    s.add_argument("--study-col", default="study")
+    s.add_argument("--top-k", type=int, default=10)
+    s.set_defaults(func=cmd_ml_audit)
 
     s = sub.add_parser("export", help="exporta tabela para TSV/Parquet gravando UUID do .qza")
     s.add_argument("--qza", required=True)
@@ -519,6 +1331,25 @@ def main(argv: list[str] | None = None) -> int:
             "fetch-manifest",
             "process-events",
             "between",
+            "permdisp",
+            "primers",
+            "qc-profile",
+            "metadata-validation",
+            "confounders",
+            "taxonomy-check",
+            "region-compat",
+            "refdb",
+            "clr",
+            "alpha",
+            "beta",
+            "diff-abund",
+            "da-consensus",
+            "indval",
+            "cooccurrence",
+            "functional",
+            "mags",
+            "asv-search",
+            "ml-audit",
             "folds",
         ],
     )

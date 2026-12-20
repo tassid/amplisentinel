@@ -171,6 +171,129 @@ def between_metrics(ws: Workspace) -> dict:
     return {"workspace": ws.name, "between": data, "source": _source(path)}
 
 
+def permdisp_metrics(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "permdisp.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "permdisp": data, "source": _source(path)}
+
+
+def primers_report(ws: Workspace, run: str) -> dict:
+    _check_run(ws, run)
+    path = ws.metrics_dir / f"primers_{run}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "primers": data, "source": _source(path)}
+
+
+def qc_profile_report(ws: Workspace, run: str) -> dict:
+    _check_run(ws, run)
+    path = ws.metrics_dir / f"qc_profile_{run}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "qc_profile": data, "source": _source(path)}
+
+
+def metadata_validation(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "metadata_validation.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "metadata_validation": data, "source": _source(path)}
+
+
+def confounders_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "confounders.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "confounders": data, "source": _source(path)}
+
+
+def taxonomy_check_report(ws: Workspace, run: str | None = None) -> dict:
+    if run is not None:
+        _check_run(ws, run)
+    suffix = f"_{run}" if run else ""
+    path = ws.metrics_dir / f"taxonomy_check{suffix}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "taxonomy_check": data, "source": _source(path)}
+
+
+def region_compat_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "region_compat.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "region_compat": data, "source": _source(path)}
+
+
+def refdb_registry(ws: Workspace) -> dict:
+    path = ws.home / "refdb.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "refdb": data, "source": _source(path)}
+
+
+def clr_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = prefix or "clr"
+    path = ws.metrics_dir / f"{pfx}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "clr": data, "source": _source(path)}
+
+
+def alpha_diversity(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "alpha.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "alpha": data, "source": _source(path)}
+
+
+def beta_diversity(ws: Workspace, metric: str | None = None) -> dict:
+    m = metric or "braycurtis"
+    path = ws.metrics_dir / f"beta_{m}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "metric": m, "beta": data, "source": _source(path)}
+
+
+def diff_abund_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = prefix or "diff_abund_ancombc"
+    path = ws.metrics_dir / f"{pfx}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "diff_abund": data, "source": _source(path)}
+
+
+def da_consensus_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "da_consensus.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "da_consensus": data, "source": _source(path)}
+
+
+def indval_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "indval.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "indval": data, "source": _source(path)}
+
+
+def cooccurrence_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "cooccurrence.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "cooccurrence": data, "source": _source(path)}
+
+
+def functional_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = prefix or "functional_picrust2"
+    path = ws.metrics_dir / f"{pfx}.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "functional": data, "source": _source(path)}
+
+
+def mags_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "mags.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "mags": data, "source": _source(path)}
+
+
+def asv_search_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "asv_search.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "asv_search": data, "source": _source(path)}
+
+
+def ml_audit_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "ml_audit.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "ml_audit": data, "source": _source(path)}
+
+
 def folds(ws: Workspace) -> dict:
     path = ws.home / "ml" / "folds.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None

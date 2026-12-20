@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,13 +82,30 @@ def save_log(ws: Workspace, label: str, data: bytes) -> dict:
     return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def subprocess_runner(argv: list[str]) -> CallResult:
+def subprocess_runner(
+    argv: list[str],
+    *,
+    env: Mapping[str, str] | None = None,
+) -> CallResult:
     """Run a real command. A missing executable is reported as exit code 127."""
+    proc_env = dict(env) if env is not None else None
     try:
-        proc = subprocess.run(argv, capture_output=True, check=False)
+        proc = subprocess.run(argv, capture_output=True, check=False, env=proc_env)
     except OSError as exc:
         return CallResult(returncode=127, stdout=b"", stderr=str(exc).encode("utf-8"))
     return CallResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+
+
+def make_subprocess_runner(env: Mapping[str, str] | None = None) -> Runner:
+    """Build a Runner that executes subprocesses with an explicit environment."""
+    if env is None:
+        return subprocess_runner
+    frozen_env = dict(env)
+
+    def _run(argv: list[str]) -> CallResult:
+        return subprocess_runner(argv, env=frozen_env)
+
+    return _run
 
 
 def _sha256(data: bytes) -> str:
