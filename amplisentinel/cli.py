@@ -20,6 +20,8 @@ from . import (
     alpha_lmm,
     asv_search,
     between,
+    bio_export,
+    bundle,
     compositional,
     confounders,
     cooccurrence,
@@ -28,10 +30,12 @@ from . import (
     decontam,
     diff_abund,
     diversity,
+    doctor,
     fetch,
     functional,
     indval,
     listen,
+    longitudinal,
     mags,
     measure,
     merge,
@@ -41,6 +45,7 @@ from . import (
     mixs_export,
     ml,
     ml_audit,
+    ordination,
     permdisp,
     phylo,
     power,
@@ -234,6 +239,12 @@ def cmd_show(args) -> int:
         "seq-qc": lambda: q.seq_qc_report(ws, args.arg),
         "mixs-export": lambda: q.mixs_export_report(ws),
         "metadata-reconcile": lambda: q.metadata_reconcile_report(ws),
+        "bio-export": lambda: q.bio_export_report(ws, args.arg),
+        "bundle": lambda: q.bundle_report(ws),
+        "doctor": lambda: q.doctor_report(ws),
+        "db-rda": lambda: q.db_rda_report(ws),
+        "mantel": lambda: q.mantel_report(ws),
+        "longitudinal": lambda: q.longitudinal_report(ws),
         "folds": lambda: q.folds(ws),
     }[args.what]
     try:
@@ -283,6 +294,49 @@ def cmd_listen(args) -> int:
 
 def cmd_measure(args) -> int:
     ws = _ws(args)
+    rules_path = Path(args.rules) if args.rules else None
+    if args.bioinfo_dry_run:
+        try:
+            res = measure.evaluate_bioinfo_rules(ws, rules_path=rules_path)
+        except (measure.MeasureRefused, ConfigError) as exc:
+            print(f"recusado: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"{ws.name} (bioinfo dry-run): métricas={res['metrics_evaluated']}  "
+                f"violações={res['violations_count']}"
+            )
+            for v in res["violations"]:
+                print(f"  {v['metric']}: {v['value']} ({v['result']} {v['rule']})")
+        return 0 if res["violations_count"] == 0 else 1
+
+    if not args.run:
+        print("recusado: informe <run> ou --bioinfo-dry-run", file=sys.stderr)
+        return 2
+
+    if args.dry_run:
+        try:
+            res = measure.dry_run_measure(ws, args.run, rules_path=rules_path)
+        except (measure.MeasureRefused, ConfigError) as exc:
+            print(f"recusado: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"{ws.name}/{res['run']} (dry-run, {res['source_mode']}): "
+                f"atual={res['current_state']} -> simulado={res['simulated_state']}"
+            )
+            print(
+                f"métricas: {res['metrics_count']}  violações: {res['violations_count']}  "
+                f"alterações: {len(res['changes_vs_recorded'])}"
+            )
+            for v in res["violations"]:
+                print(f"  {v['metric']}: {v['value']} ({v['result']} {v['rule']})")
+        return 0 if res["simulated_state"] == "MEASURED" else 1
+
     try:
         res = measure.measure_run(ws, args.run)
     except measure.MeasureRefused as exc:
@@ -294,6 +348,44 @@ def cmd_measure(args) -> int:
         print(f"  {v['metric']}: {v['value']} ({v['result']} {v['rule']})")
     print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
     return 0 if res["state"] == "MEASURED" else 1
+
+
+def cmd_doctor(args) -> int:
+    ws = None
+    try:
+        ws = _ws(args)
+    except WorkspaceError:
+        if args.record:
+            print("recusado: --record exige um workspace válido", file=sys.stderr)
+            return 2
+    ports = [int(p.strip()) for p in args.ports.split(",") if p.strip()] if args.ports else None
+    res = doctor.run_doctor(ws, ports=ports, record=args.record)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(f"doctor (AmpliSentinel {res['amplisentinel_version']}  Python {res['python']['version']})")
+        print(
+            f"pacotes python: {res['python_packages_installed']}/{res['python_packages_total']}  "
+            f"ferramentas externas: {res['external_tools_found']}/{res['external_tools_total']}"
+        )
+        for t in res["external_tools"]:
+            st = t["version_line"] or t["path"] if t["found"] else "ausente"
+            print(f"  {t['tool']}: {st}")
+        for p in res["ports"]:
+            print(f"  porta {p['host']}:{p['port']}: {'em_uso' if p['in_use'] else 'livre'}")
+        wc = res.get("workspace_check")
+        if wc:
+            print(
+                f"workspace {wc['workspace']}: ledger_ok={wc['ledger_ok']} ({wc['ledger_entries']} entradas)  "
+                f"runs_ok={wc['runs_yaml_valid']}  rules_ok={wc['rules_yaml_valid']}  "
+                f"disco_livre_gb={wc['disk_free_gb']}"
+            )
+        if res.get("output"):
+            print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    wc = res.get("workspace_check")
+    if wc and (not wc["ledger_ok"] or not wc["runs_yaml_valid"] or not wc["rules_yaml_valid"]):
+        return 1
+    return 0
 
 
 def cmd_decontam(args) -> int:
@@ -974,6 +1066,11 @@ def cmd_metadata_reconcile(args) -> int:
 def cmd_diff_abund(args) -> int:
     ws = _ws(args)
     covs = [c.strip() for c in args.covariates.split(",") if c.strip()] if args.covariates else None
+    trend_order = (
+        [x.strip() for x in args.trend_order.split(",") if x.strip()]
+        if args.trend_order
+        else None
+    )
     try:
         res = diff_abund.run_diff_abund(
             ws,
@@ -989,6 +1086,13 @@ def cmd_diff_abund(args) -> int:
             alpha=args.alpha,
             p_adjust=args.p_adjust,
             sensitivity=args.sensitivity,
+            global_test=args.global_test,
+            pairwise=args.pairwise,
+            dunnett=args.dunnett,
+            trend_order=trend_order,
+            bootstraps=args.bootstraps,
+            permutations=args.permutations,
+            seed=args.seed,
             samples_as_rows=args.samples_as_rows,
             prefix=args.prefix,
         )
@@ -1002,6 +1106,8 @@ def cmd_diff_abund(args) -> int:
         f"down={res['features_down_below_alpha']})  struc_zero={res['structural_zero_count']}"
     )
     print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
+    for mg_name, mg_ref in sorted((res.get("multigroup_tables") or {}).items()):
+        print(f"multigrupo[{mg_name}]: {mg_ref['path']}  sha256={mg_ref['sha256'][:16]}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -1130,6 +1236,145 @@ def cmd_cooccurrence_compare(args) -> int:
         f"perms={res['permutations']}  seed={res['seed']}): "
         f"edge_jaccard={ov['edge_jaccard']}  hub_jaccard={ov['hub_jaccard']}  "
         f"diff_edges_q<0.05={res['diff_edges_q_below_0_05']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_bio_export(args) -> int:
+    ws = _ws(args)
+    fmts = [f.strip() for f in args.formats.split(",") if f.strip()] if args.formats else None
+    try:
+        res = bio_export.run_bio_export(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            taxonomy_path=Path(args.taxonomy) if args.taxonomy else None,
+            tree_path=Path(args.tree) if args.tree else None,
+            qza_path=Path(args.qza) if args.qza else None,
+            formats=fmts,
+            outdir=Path(args.outdir) if args.outdir else None,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except bio_export.BioExportRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    al = res["alignment"]
+    print(
+        f"bio-export ({','.join(res['formats'])}): amostras={al['samples_exported']}  "
+        f"features={al['features_exported']}  taxonomia={al['features_with_taxonomy']}  "
+        f"qza_uuid={res['source_qza_uuid'] or 'none'}  arquivos={len(res['artifacts'])}"
+    )
+    print(f"outdir: {res['outdir']}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_bundle(args) -> int:
+    ws = _ws(args)
+    try:
+        res = bundle.create_bundle(
+            ws,
+            out_path=Path(args.out) if args.out else None,
+            include_report=not args.no_report,
+            title=args.title,
+            description=args.description,
+        )
+    except bundle.BundleRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"bundle ({res['format']}): arquivos={res['files_packaged_count']}  "
+        f"raw_excluidos={res['excluded_raw_files_count']}  "
+        f"citacoes={len(res['citations_keys'])}  ledger_ok={res['ledger_verified']}"
+    )
+    print(f"zip: {res['bundle']['path']}  sha256={res['bundle']['sha256'][:16]}  bytes={res['bundle']['bytes']}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_db_rda(args) -> int:
+    ws = _ws(args)
+    cons = [c.strip() for c in args.constraints.split(",") if c.strip()]
+    cond = [c.strip() for c in args.condition.split(",") if c.strip()] if args.condition else None
+    try:
+        res = ordination.run_db_rda(
+            ws,
+            dist_path=Path(args.dist),
+            metadata_path=Path(args.metadata),
+            constraints=cons,
+            condition=cond,
+            strata_col=args.strata,
+            permutations=args.permutations,
+            seed=args.seed,
+            sqrt_dist=args.sqrt_dist,
+        )
+    except ordination.OrdinationRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"db-rda (n={res['samples_used']}  perms={res['permutations']}  seed={res['seed']}): "
+        f"R2={res['R2']}  R2_adj={res['R2_adjusted']}  F={res['F_statistic']}  p={res['p_value']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_mantel(args) -> int:
+    ws = _ws(args)
+    try:
+        res = ordination.run_mantel(
+            ws,
+            dist_a_path=Path(args.dist_a),
+            dist_b_path=Path(args.dist_b),
+            control_dist_path=Path(args.control_dist) if args.control_dist else None,
+            method=args.method,
+            permutations=args.permutations,
+            seed=args.seed,
+            procrustes_axes=args.procrustes_axes,
+        )
+    except ordination.OrdinationRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    pr = res["procrustes"]
+    print(
+        f"{res['test_type']} ({res['method']}  n={res['common_samples']}  perms={res['permutations']}  seed={res['seed']}): "
+        f"r={res['mantel_r']}  p={res['p_value_two_sided']}  "
+        f"procrustes_M2={pr['M2']}  procrustes_p={pr['p_value']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_longitudinal(args) -> int:
+    ws = _ws(args)
+    t_order = [t.strip() for t in args.time_order.split(",") if t.strip()]
+    m_cols = [c.strip() for c in args.metrics_cols.split(",") if c.strip()] if args.metrics_cols else None
+    try:
+        res = longitudinal.run_longitudinal(
+            ws,
+            metadata_path=Path(args.metadata),
+            subject_col=args.subject_col,
+            time_col=args.time_col,
+            time_order=t_order,
+            metrics_path=Path(args.metrics_tsv) if args.metrics_tsv else None,
+            metrics_cols=m_cols,
+            table_path=Path(args.table) if args.table else None,
+            dist_path=Path(args.dist) if args.dist else None,
+            group_col=args.group_col,
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            alpha=args.alpha,
+            samples_as_rows=args.samples_as_rows,
+        )
+    except longitudinal.LongitudinalRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"longitudinal ({res['design']}  {res['target_kind']}  sujeitos={res['complete_subjects_count']}  "
+        f"incompletos_removidos={res['incomplete_subjects_dropped_count']}): "
+        f"alvos={res['targets_tested']}  abaixo_alpha={res['targets_below_alpha']}"
     )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
@@ -1370,8 +1615,18 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_listen)
 
     s = sub.add_parser("measure", help="extrai métricas do ampliseq e compara com config/rules.yaml")
-    s.add_argument("run")
+    s.add_argument("run", nargs="?", default=None)
+    s.add_argument("--dry-run", action="store_true", help="simula avaliação contra config/rules.yaml ou --rules sem alterar ledger ou estado")
+    s.add_argument("--bioinfo-dry-run", action="store_true", help="avalia regras opcionais de bioinformática (permdisp/alpha/mags/functional/ml_audit) sem mutação")
+    s.add_argument("--rules", default=None, help="arquivo rules.yaml alternativo para --dry-run ou --bioinfo-dry-run")
+    s.add_argument("--json", action="store_true", help="imprime saída completa em JSON")
     s.set_defaults(func=cmd_measure)
+
+    s = sub.add_parser("doctor", help="auditoria pré-voo de Python, ferramentas externas, portas, disco, configs e ledger")
+    s.add_argument("--ports", default=None, help="portas locais separadas por vírgula (padrão: 8765,8701)")
+    s.add_argument("--record", action="store_true", help="grava .amplisentinel/metrics/doctor.json e registra evento no ledger")
+    s.add_argument("--json", action="store_true", help="imprime saída completa em JSON")
+    s.set_defaults(func=cmd_doctor)
 
     s = sub.add_parser("decontam", help="identifica contaminantes quando runs.yaml declara negative_controls")
     s.add_argument("run")
@@ -1619,6 +1874,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--alpha", type=float, default=0.05)
     s.add_argument("--p-adjust", default="bh")
     s.add_argument("--sensitivity", action="store_true", help="análise de sensibilidade a pseudocontagem (0.1, 0.5, 1.0) no ANCOM-BC")
+    s.add_argument("--global-test", action="store_true", help="teste global multigrupo (requer >= 3 grupos)")
+    s.add_argument("--pairwise", action="store_true", help="comparações par a par multigrupo com controle de FDR")
+    s.add_argument("--dunnett", action="store_true", help="comparações de todos os grupos contra --reference (Dunnett / mdFDR)")
+    s.add_argument("--trend-order", default=None, help="ordem explícita dos grupos separada por vírgula para teste de tendência e guarda-chuva (ex.: low,mid,high)")
+    s.add_argument("--bootstraps", type=int, default=100, help="iterações bootstrap para Dunnett/trend do ANCOM-BC")
+    s.add_argument("--permutations", type=int, default=199, help="permutações determinísticas para o teste de padrão guarda-chuva")
+    s.add_argument("--seed", type=int, default=42)
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_diff_abund)
@@ -1712,6 +1974,62 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--table", required=True)
     s.set_defaults(func=cmd_export)
 
+    s = sub.add_parser("bio-export", help="exporta tabela alinhada para BIOM v1, phyloseq e AnnData preservando UUID .qza e hash do ledger")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza FeatureTable")
+    s.add_argument("--metadata", default=None, help="TSV de metadados das amostras (alinhado por ID)")
+    s.add_argument("--taxonomy", default=None, help="TSV ou .qza FeatureData[Taxonomy]")
+    s.add_argument("--tree", default=None, help="árvore Newick (.nwk) ou .qza Phylogeny")
+    s.add_argument("--qza", default=None, help="arquivo .qza de origem para gravar UUID de proveniência")
+    s.add_argument("--formats", default="biom,phyloseq,anndata", help="formatos separados por vírgula: biom,phyloseq,anndata")
+    s.add_argument("--outdir", default=None, help="diretório de saída (padrão: <workspace>/exports/<prefix>)")
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="bio_export")
+    s.set_defaults(func=cmd_bio_export)
+
+    s = sub.add_parser("bundle", help="empacota o workspace em arquivo ZIP RO-Crate 1.1 com ledger verificado, citações BibTeX e manifesto SHA-256 (sem FASTQs)")
+    s.add_argument("--out", default=None, help="caminho de saída do arquivo .zip")
+    s.add_argument("--no-report", action="store_true", help="não gerar relatório HTML se ainda não existir")
+    s.add_argument("--title", default=None)
+    s.add_argument("--description", default=None)
+    s.set_defaults(func=cmd_bundle)
+
+    s = sub.add_parser("db-rda", help="ordenação restrita db-RDA / parcial com R2 ajustado e teste de permutação global e marginal")
+    s.add_argument("--dist", required=True, help="matriz de distância TSV")
+    s.add_argument("--metadata", required=True, help="TSV de metadados das amostras")
+    s.add_argument("--constraints", required=True, help="variáveis explicativas separadas por vírgula")
+    s.add_argument("--condition", default=None, help="covariáveis condicionantes separadas por vírgula (db-RDA parcial)")
+    s.add_argument("--strata", default=None, help="coluna de estrato para permutação restrita")
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--sqrt-dist", action="store_true", help="aplica raiz quadrada na distância (reduz autovalores negativos)")
+    s.set_defaults(func=cmd_db_rda)
+
+    s = sub.add_parser("mantel", help="teste de Mantel / Mantel parcial e Procrustes (protest) entre matrizes de distância")
+    s.add_argument("--dist-a", required=True, help="primeira matriz de distância TSV")
+    s.add_argument("--dist-b", required=True, help="segunda matriz de distância TSV")
+    s.add_argument("--control-dist", default=None, help="terceira matriz de distância TSV para Mantel parcial")
+    s.add_argument("--method", choices=list(ordination.MANTEL_METHODS), default="spearman")
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--procrustes-axes", type=int, default=3)
+    s.set_defaults(func=cmd_mantel)
+
+    s = sub.add_parser("longitudinal", help="análise pareada (Wilcoxon) e longitudinal (Friedman, Kendall W, volatilidade beta)")
+    s.add_argument("--metadata", required=True, help="TSV de metadados com sujeito e tempo")
+    s.add_argument("--subject-col", required=True, help="coluna de identificador de sujeito")
+    s.add_argument("--time-col", required=True, help="coluna de tempo")
+    s.add_argument("--time-order", required=True, help="ordem explícita dos tempos separada por vírgula (ex.: T0,T1 ou T0,T1,T2)")
+    s.add_argument("--metrics-tsv", default=None, help="TSV de métricas por amostra (ex.: alpha_samples.tsv)")
+    s.add_argument("--metrics-cols", default=None, help="colunas numéricas separadas por vírgula para testar")
+    s.add_argument("--table", default=None, help="tabela de contagens de features (transformada em CLR)")
+    s.add_argument("--dist", default=None, help="matriz de distância TSV para volatilidade beta intra-sujeito")
+    s.add_argument("--group-col", default=None, help="coluna de grupo para comparar deltas/slopes/volatilidade")
+    s.add_argument("--min-prevalence", type=float, default=0.0)
+    s.add_argument("--pseudocount", type=float, default=1.0)
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.set_defaults(func=cmd_longitudinal)
+
     s = sub.add_parser("folds", help="gera folds leave-one-project-out determinísticos")
     s.add_argument("--metadata", required=True)
     s.add_argument("--study-col", default="study")
@@ -1769,6 +2087,12 @@ def main(argv: list[str] | None = None) -> int:
             "seq-qc",
             "mixs-export",
             "metadata-reconcile",
+            "bio-export",
+            "bundle",
+            "doctor",
+            "db-rda",
+            "mantel",
+            "longitudinal",
             "folds",
         ],
     )

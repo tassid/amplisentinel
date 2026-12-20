@@ -384,6 +384,43 @@ def metadata_reconcile_report(ws: Workspace) -> dict:
     return {"workspace": ws.name, "metadata_reconcile": data, "source": _source(path)}
 
 
+def bio_export_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "bio_export" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "bio_export": data, "source": _source(path)}
+
+
+def bundle_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "bundle.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "bundle": data, "source": _source(path)}
+
+
+def doctor_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "doctor.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "doctor": data, "source": _source(path)}
+
+
+def db_rda_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "db_rda.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "db_rda": data, "source": _source(path)}
+
+
+def mantel_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "mantel.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "mantel": data, "source": _source(path)}
+
+
+def longitudinal_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "longitudinal.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "longitudinal": data, "source": _source(path)}
+
+
 _EXACT_METRIC_KINDS: dict[str, str] = {
     "between": "between",
     "permdisp": "permdisp",
@@ -408,6 +445,12 @@ _EXACT_METRIC_KINDS: dict[str, str] = {
     "seq_qc": "seq_qc",
     "mixs_export": "mixs_export",
     "metadata_reconcile": "metadata_reconcile",
+    "bio_export": "bio_export",
+    "bundle": "bundle",
+    "doctor": "doctor",
+    "db_rda": "db_rda",
+    "mantel": "mantel",
+    "longitudinal": "longitudinal",
     "clr": "clr",
 }
 
@@ -438,6 +481,8 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "diff_abund", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("functional"):
         return {"kind": "functional", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("bio_export"):
+        return {"kind": "bio_export", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("clr"):
         return {"kind": "clr", "run": None, "prefix": stem, "metric": None}
     return {"kind": "other", "run": None, "prefix": stem, "metric": None}

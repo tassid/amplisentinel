@@ -53,6 +53,12 @@ BIOINFO_TOOL_NAMES = {
     "seq_qc_report",
     "mixs_export_report",
     "metadata_reconcile_report",
+    "bio_export_report",
+    "bundle_report",
+    "doctor_report",
+    "db_rda_report",
+    "mantel_report",
+    "longitudinal_report",
 }
 
 
@@ -100,6 +106,12 @@ def _populate_bioinfo_ws(tmp_path, name: str, run: str) -> Workspace:
         f"seq_qc_{run}.json": {"workspace_tag": name, "run": run, "sequences_total": 12},
         "mixs_export.json": {"workspace_tag": name, "submitted": False},
         "metadata_reconcile.json": {"workspace_tag": name, "discrepancies_count": 0},
+        "bio_export.json": {"workspace_tag": name, "formats": ["biom"]},
+        "bundle.json": {"workspace_tag": name, "format": "ro-crate-1.1"},
+        "doctor.json": {"workspace_tag": name, "recorded": True},
+        "db_rda.json": {"workspace_tag": name, "R2": 0.42},
+        "mantel.json": {"workspace_tag": name, "mantel_r": 0.71},
+        "longitudinal.json": {"workspace_tag": name, "design": "paired"},
     }
     for fname, payload in artifacts.items():
         (ws.metrics_dir / fname).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
@@ -137,7 +149,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         tools = await srv_a.list_tools()
         names = {t.name for t in tools}
         assert BIOINFO_TOOL_NAMES.issubset(names)
-        assert len(tools) == 42
+        assert len(tools) == 48
 
         forbidden_param_names = ("path", "file", "dir", "folder")
         opinion_words = ("recommend", "suspicious", "should ", "optimal", "best choice")
@@ -196,6 +208,12 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
             ("seq_qc_report", {"run": "P1"}, "seq_qc", "cervical"),
             ("mixs_export_report", {}, "mixs_export", "cervical"),
             ("metadata_reconcile_report", {}, "metadata_reconcile", "cervical"),
+            ("bio_export_report", {}, "bio_export", "cervical"),
+            ("bundle_report", {}, "bundle", "cervical"),
+            ("doctor_report", {}, "doctor", "cervical"),
+            ("db_rda_report", {}, "db_rda", "cervical"),
+            ("mantel_report", {}, "mantel", "cervical"),
+            ("longitudinal_report", {}, "longitudinal", "cervical"),
         ]
         for tool_name, args, data_key, expected_tag in checks:
             out = await call_json(srv_a, tool_name, args)
@@ -212,7 +230,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         # bioinfo_catalog lists all recorded bioinformatics artifacts and excludes run_metrics (P1.json)
         cat_a = await call_json(srv_a, "bioinfo_catalog", {})
         assert cat_a["workspace"] == "cervical"
-        assert cat_a["total_artifacts"] == 37  # 35 metrics + refdb + folds
+        assert cat_a["total_artifacts"] == 43  # 41 metrics + refdb + folds
         stems = {a["stem"] for a in cat_a["artifacts"]}
         assert "P1" not in stems
         assert {"permdisp", "alpha", "beta_aitchison", "clr_v4", "functional_amr", "refdb", "folds"}.issubset(stems)
@@ -288,6 +306,12 @@ def test_bioinfo_mcp_empty_workspace_returns_missing_sources(tmp_path):
             ("seq_qc_report", {}, "seq_qc"),
             ("mixs_export_report", {}, "mixs_export"),
             ("metadata_reconcile_report", {}, "metadata_reconcile"),
+            ("bio_export_report", {}, "bio_export"),
+            ("bundle_report", {}, "bundle"),
+            ("doctor_report", {}, "doctor"),
+            ("db_rda_report", {}, "db_rda"),
+            ("mantel_report", {}, "mantel"),
+            ("longitudinal_report", {}, "longitudinal"),
         ]:
             res = json.loads((await srv.call_tool(tool_name, args)).content[0].text)
             assert res[key] is None
@@ -333,6 +357,8 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
         q.diff_abund_report(ws, prefix=bad_token)
     with pytest.raises(q.QueryError):
         q.functional_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.bio_export_report(ws, prefix=bad_token)
 
     async def go():
         for tool_name, param in [
@@ -340,6 +366,7 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
             ("beta_diversity", "metric"),
             ("diff_abund_report", "prefix"),
             ("functional_report", "prefix"),
+            ("bio_export_report", "prefix"),
         ]:
             with pytest.raises(McpToolError):
                 await srv.call_tool(tool_name, {param: bad_token})

@@ -64,6 +64,8 @@ BIOINFO_WS_ACTIONS: dict[str, tuple[str, list[str]]] = {
     "refdb-verify": ("refdb verify", ["refdb", "verify"]),
     "asv-search": ("asv-search", ["asv-search"]),
     "ml-audit": ("ml-audit", ["ml-audit"]),
+    "doctor-record": ("doctor --record", ["doctor", "--record"]),
+    "bundle": ("bundle (RO-Crate)", ["bundle"]),
 }
 
 # Run level buttons: label, argv with {run} replaced by the run name.
@@ -439,6 +441,66 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         if form.get("pairwise") == "yes":
             args.append("--pairwise")
         return args
+    if action == "bio-export":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        fmt_raw = (form.get("formats") or "biom,phyloseq,anndata").strip()
+        fmts = [f.strip() for f in fmt_raw.split(",") if f.strip()]
+        if not fmts or any(f not in ("biom", "phyloseq", "anndata") for f in fmts):
+            raise UiRefused(f"formatos inválidos: {fmt_raw}")
+        args = ["bio-export", "--table", tbl_p, "--formats", ",".join(fmts)]
+        if (form.get("metadata") or "").strip():
+            args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+        if (form.get("taxonomy") or "").strip():
+            args += ["--taxonomy", _ws_relative_file(ws, form.get("taxonomy", ""), "taxonomy")]
+        return args
+    if action == "db-rda":
+        dist_p = _ws_relative_file(ws, form.get("dist", ""), "dist")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        cons_raw = (form.get("constraints") or "").strip()
+        cons = [_safe_col(c, "constraints") for c in cons_raw.split(",") if c.strip()]
+        if not cons:
+            raise UiRefused("constraints obrigatório")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=99999, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = [
+            "db-rda", "--dist", dist_p, "--metadata", meta_p,
+            "--constraints", ",".join(cons), "--permutations", str(perms), "--seed", str(seed),
+        ]
+        if (form.get("condition") or "").strip():
+            cond = [_safe_col(c, "condition") for c in form.get("condition", "").split(",") if c.strip()]
+            args += ["--condition", ",".join(cond)]
+        return args
+    if action == "mantel":
+        da_p = _ws_relative_file(ws, form.get("dist_a", ""), "dist_a")
+        db_p = _ws_relative_file(ws, form.get("dist_b", ""), "dist_b")
+        method = form.get("method", "spearman")
+        if method not in ("pearson", "spearman"):
+            raise UiRefused(f"método mantel inválido: {method}")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=99999, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "mantel", "--dist-a", da_p, "--dist-b", db_p,
+            "--method", method, "--permutations", str(perms), "--seed", str(seed),
+        ]
+    if action == "longitudinal":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        subj = _safe_col(form.get("subject_col", ""), "subject_col", default="subject")
+        tcol = _safe_col(form.get("time_col", ""), "time_col", default="time")
+        tord_raw = (form.get("time_order") or "").strip()
+        tord = [_safe_col(t, "time_order") for t in tord_raw.split(",") if t.strip()]
+        if len(tord) < 2:
+            raise UiRefused("time_order precisa de >= 2 tempos")
+        args = [
+            "longitudinal", "--metadata", meta_p,
+            "--subject-col", subj, "--time-col", tcol, "--time-order", ",".join(tord),
+        ]
+        if (form.get("metrics_tsv") or "").strip():
+            args += ["--metrics-tsv", _ws_relative_file(ws, form.get("metrics_tsv", ""), "metrics_tsv")]
+        elif (form.get("table") or "").strip():
+            args += ["--table", _ws_relative_file(ws, form.get("table", ""), "table")]
+        else:
+            raise UiRefused("longitudinal exige metrics_tsv ou table")
+        return args
 
     run = form.get("run", "")
     if run not in known:
@@ -802,6 +864,42 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>perms <input name="permutations" value="999" size="5"></label> '
                 '<label>seed <input name="seed" value="42" size="5"></label> '
                 '<label><input type="checkbox" name="pairwise" value="yes"> pairwise</label> ',
+            ),
+            _form(
+                token,
+                "bio-export",
+                "bio-export",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="12"></label> '
+                '<label>formats <input name="formats" value="biom,phyloseq,anndata" size="20"></label> ',
+            ),
+            _form(
+                token,
+                "db-rda",
+                "db-rda",
+                extra='<label>dist <input name="dist" placeholder="dist.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>constraints <input name="constraints" placeholder="pH,treatment" required size="14"></label> '
+                '<label>condition <input name="condition" placeholder="study" size="10"></label> ',
+            ),
+            _form(
+                token,
+                "mantel",
+                "mantel",
+                extra='<label>dist_a <input name="dist_a" placeholder="dist_a.tsv" required></label> '
+                '<label>dist_b <input name="dist_b" placeholder="dist_b.tsv" required></label> '
+                '<label>method <select name="method"><option value="spearman">spearman</option>'
+                '<option value="pearson">pearson</option></select></label> ',
+            ),
+            _form(
+                token,
+                "longitudinal",
+                "longitudinal",
+                extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>metrics_tsv <input name="metrics_tsv" placeholder="alpha_samples.tsv"></label> '
+                '<label>subject <input name="subject_col" value="subject" size="8"></label> '
+                '<label>time <input name="time_col" value="time" size="6"></label> '
+                '<label>order <input name="time_order" placeholder="T0,T1" required size="10"></label> ',
             ),
         ]
     )

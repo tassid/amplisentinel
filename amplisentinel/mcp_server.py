@@ -211,6 +211,30 @@ def build_server(ws: Workspace):
     def metadata_reconcile_report() -> dict[str, Any]:
         return q.metadata_reconcile_report(ws)
 
+    @server.tool(annotations=ro, description="Interoperability export summary (BIOM v1, phyloseq, AnnData) with sample/feature alignment counts, QZA UUIDs and SHA-256 digests. Optional prefix.")
+    def bio_export_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.bio_export_report, prefix)
+
+    @server.tool(annotations=ro, description="Reproducible RO-Crate 1.1 ZIP bundle summary (ledger verification status, head hash, citations, packaged and excluded raw counts).")
+    def bundle_report() -> dict[str, Any]:
+        return q.bundle_report(ws)
+
+    @server.tool(annotations=ro, description="Recorded preflight environment and workspace doctor audit (Python packages, external binaries, ports, configs and ledger status).")
+    def doctor_report() -> dict[str, Any]:
+        return q.doctor_report(ws)
+
+    @server.tool(annotations=ro, description="Constrained ordination (partial db-RDA) inertia, R2, adjusted R2, canonical axes and global/marginal permutation pseudo-F p-values.")
+    def db_rda_report() -> dict[str, Any]:
+        return q.db_rda_report(ws)
+
+    @server.tool(annotations=ro, description="Mantel / Partial Mantel distance-matrix correlation and PCoA Procrustes protest (M2, correlation r, permutation p-value, seed).")
+    def mantel_report() -> dict[str, Any]:
+        return q.mantel_report(ws)
+
+    @server.tool(annotations=ro, description="Paired and longitudinal repeated-measures analysis (Wilcoxon signed-rank, Friedman, Kendall W, per-subject deltas, beta volatility).")
+    def longitudinal_report() -> dict[str, Any]:
+        return q.longitudinal_report(ws)
+
     @server.tool(annotations=ro, description="Deterministic leave-one-project-out ML cross-validation folds.")
     def folds() -> dict[str, Any]:
         return q.folds(ws)

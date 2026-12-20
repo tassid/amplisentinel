@@ -153,6 +153,12 @@ def test_bioinfo_dashboard_end_to_end_csrf_and_charts(bio_server):
     assert "Bioinformática" in body
     assert 'action="/action/region-compat"' in body
     assert 'action="/action/alpha"' in body
+    assert 'action="/action/doctor-record"' in body
+    assert 'action="/action/bundle"' in body
+    assert 'action="/action/bio-export"' in body
+    assert 'action="/action/db-rda"' in body
+    assert 'action="/action/mantel"' in body
+    assert 'action="/action/longitudinal"' in body
     assert "<script" not in body.lower()
     assert "\u2014" not in body and "\u2013" not in body
 

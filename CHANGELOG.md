@@ -11,7 +11,12 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 - Project renamed to AmpliSentinel everywhere: Python package `amplisentinel`, command `amplisentinel`, variable `AMPLISENTINEL_WORKSPACE`, workspace file `amplisentinel.yaml`, data folder `.amplisentinel/`, `~/.amplisentinel/workspaces.yaml`, ledger actor `amplisentinel`, repository `tassid/amplisentinel`.
 
 ### Added
-- `amplisentinel ui`: local browser dashboard on 127.0.0.1 (runs, states, Nextflow process events, metrics with rules, errors, ledger, report) with buttons that run the same CLI commands one at a time, recorded as `ui_command` and `ui_command_finished`. Starts the weblog receiver with it.
+- `amplisentinel ui`: local browser dashboard on 127.0.0.1 (runs, states, Nextflow process events, metrics with rules, errors, ledger, report, and `/bioinfo` tab with allowlisted bioinformatics forms) with buttons that run the same CLI commands one at a time, recorded as `ui_command` and `ui_command_finished`. Starts the weblog receiver with it.
+- Bioinformatics suite (data only, deterministic seeds, hash-chained ledger, atomic SHA-256 outputs, 48 read-only MCP tools, and inline SVG HTML report sections):
+  - QC & metadata: `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `validate-metadata`, `confounders`, `taxonomy-check`, `mixs-export`, `metadata-reconcile`.
+  - Diversity, ordination & longitudinal: `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `beta`, `phylo` (Faith's PD, weighted/unweighted UniFrac), `between` (stratified Type I sequential PERMANOVA), `permdisp`, `db-rda` (partial db-RDA), `mantel` (Mantel, Partial Mantel & Procrustes `protest`), `longitudinal` (paired Wilcoxon, Friedman, Kendall's W, beta volatility), `power`, `meta-effect` (DerSimonian-Laird RE / IVW FE / LOSO).
+  - Differential abundance, networks, function, MAGs & ML: `diff-abund` (`ancombc`, `clr_mw`, `clr_welch` with multi-group `global`, `pairwise` mdFDR, `dunnett`, and monotonic/umbrella `trend` tests), `da-consensus`, `indval`, `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/NSTI/nitrogen panel, HUMAnN3, AMR), `mags` (MIMAG), `ml-audit`.
+  - Interoperability & operations: `bio-export` (BIOM v1.0 JSON, phyloseq, AnnData preserving `.qza` UUID & ledger hash), `bundle` (RO-Crate 1.1 ZIP with verified ledger, `MANIFEST.sha256`, method-derived `citations.bib`, excluding raw reads), `doctor` (preflight audit), `measure --dry-run` / `--bioinfo-dry-run`, and opt-in `rules.yaml` groups (`permdisp`, `alpha`, `mags`, `functional`, `ml_audit`).
 
 ### Fixed
 - `environment.yml`: `shap==0.54.1` moved to the pip section; that version is not on conda-forge, so `conda env create` failed.

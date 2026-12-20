@@ -857,6 +857,31 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         artifact_count += 1
         d = json.loads(dapath.read_text(encoding="utf-8"))
         sha = sha256_file(dapath)
+        mg = d.get("multigroup") or {}
+        mg_rows = ""
+        for mg_key, mg_val in sorted(mg.items()):
+            if not isinstance(mg_val, dict):
+                continue
+            below_v = (
+                mg_val.get("features_below_alpha")
+                if "features_below_alpha" in mg_val
+                else mg_val.get("contrasts_below_alpha", mg_val.get("features_below_alpha_pattern"))
+            )
+            tested_v = (
+                mg_val.get("features_tested")
+                if "features_tested" in mg_val
+                else mg_val.get("contrasts_total")
+            )
+            mg_rows += (
+                f"<tr><td>{_code(mg_key)}</td><td>{_code(mg_val.get('test'))}</td>"
+                f"<td>{_esc(tested_v)}</td><td>{_esc(below_v)}</td></tr>"
+            )
+        mg_tbl = (
+            "<table><thead><tr><th>Multi-group block</th><th>Test</th><th>Tested</th><th>Below alpha</th></tr></thead>"
+            f"<tbody>{mg_rows}</tbody></table>"
+            if mg_rows
+            else ""
+        )
         sections.append(
             f"<h3>Differential abundance ({_esc(d.get('prefix') or dapath.stem)})</h3>\n"
             f"{_source_line(ws, dapath, sha)}\n"
@@ -868,7 +893,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<td>{_esc(d.get('alpha'))}</td><td>{_esc(d.get('taxa_tested'))}</td>"
             f"<td>{_esc(d.get('features_below_alpha'))}</td>"
             f"<td>{_esc(d.get('features_up_below_alpha'))} / {_esc(d.get('features_down_below_alpha'))}</td>"
-            "</tr></tbody></table>"
+            f"</tr></tbody></table>\n{mg_tbl}"
         )
 
     for dcpath in by_kind.get("da_consensus", []):
@@ -1191,6 +1216,125 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"Only in metadata: {_esc(d.get('only_in_metadata_count'))} | "
             f"Only in ENA: {_esc(d.get('only_in_ena_count'))} | "
             f"Discrepancies: {_esc(d.get('discrepancies_count'))}</p>\n{disc_tbl}"
+        )
+
+    for bepath in by_kind.get("bio_export", []):
+        artifact_count += 1
+        d = json.loads(bepath.read_text(encoding="utf-8"))
+        sha = sha256_file(bepath)
+        al = d.get("alignment") or {}
+        art_rows = "".join(
+            f"<tr><td>{_code(k)}</td><td>{_code(v.get('path'))}</td><td>{_code((v.get('sha256') or '')[:16])}</td></tr>"
+            for k, v in sorted((d.get("artifacts") or {}).items())
+        )
+        sections.append(
+            f"<h3>Interoperability export ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, bepath, sha)}\n"
+            f"<p>Formats: {_esc(', '.join(d.get('formats') or []))} | "
+            f"Samples exported: {_esc(al.get('samples_exported'))} | "
+            f"Features exported: {_esc(al.get('features_exported'))} | "
+            f"QZA UUID: {_code(d.get('source_qza_uuid') or 'none')} | "
+            f"Ledger verified: {_code(d.get('ledger_verified'))}</p>\n"
+            "<table><thead><tr><th>Artifact</th><th>Path</th><th>SHA-256</th></tr></thead>"
+            f"<tbody>{art_rows}</tbody></table>"
+        )
+
+    for bpath in by_kind.get("bundle", []):
+        artifact_count += 1
+        d = json.loads(bpath.read_text(encoding="utf-8"))
+        sha = sha256_file(bpath)
+        b_info = d.get("bundle") or {}
+        sections.append(
+            f"<h3>Reproducible RO-Crate bundle ({_esc(d.get('format'))})</h3>\n"
+            f"{_source_line(ws, bpath, sha)}\n"
+            f"<p>Archive: {_code(b_info.get('path'))} (sha256={_code((b_info.get('sha256') or '')[:16])}, "
+            f"bytes={_esc(b_info.get('bytes'))}) | "
+            f"Files packaged: {_esc(d.get('files_packaged_count'))} | "
+            f"Raw files excluded: {_esc(d.get('excluded_raw_files_count'))} | "
+            f"Citations: {_esc(', '.join(d.get('citations_keys') or []))}</p>"
+        )
+
+    for dpath in by_kind.get("doctor", []):
+        artifact_count += 1
+        d = json.loads(dpath.read_text(encoding="utf-8"))
+        sha = sha256_file(dpath)
+        wc = d.get("workspace_check") or {}
+        tool_rows = "".join(
+            f"<tr><td>{_code(t.get('tool'))}</td><td>{_code(t.get('found'))}</td>"
+            f"<td>{_esc(t.get('version_line') or '')}</td></tr>"
+            for t in (d.get("external_tools") or [])
+        )
+        sections.append(
+            "<h3>Preflight environment &amp; workspace doctor</h3>\n"
+            f"{_source_line(ws, dpath, sha)}\n"
+            f"<p>Python: {_esc((d.get('python') or {}).get('version'))} | "
+            f"Packages: {_esc(d.get('python_packages_installed'))}/{_esc(d.get('python_packages_total'))} | "
+            f"External tools: {_esc(d.get('external_tools_found'))}/{_esc(d.get('external_tools_total'))} | "
+            f"Ledger OK: {_code(wc.get('ledger_ok'))} | "
+            f"Disk free: {_esc(wc.get('disk_free_gb'))} GB</p>\n"
+            "<table><thead><tr><th>Tool</th><th>Found</th><th>Version</th></tr></thead>"
+            f"<tbody>{tool_rows}</tbody></table>"
+        )
+
+    for rdapath in by_kind.get("db_rda", []):
+        artifact_count += 1
+        d = json.loads(rdapath.read_text(encoding="utf-8"))
+        sha = sha256_file(rdapath)
+        term_rows = "".join(
+            f"<tr><td>{_code(r.get('term'))}</td><td>{_esc(r.get('df'))}</td>"
+            f"<td>{_esc(r.get('R2_marginal'))}</td><td>{_esc(r.get('F_statistic'))}</td>"
+            f"<td>{_esc(r.get('p_value'))}</td></tr>"
+            for r in (d.get("term_tests") or [])
+        )
+        axis_bars = [
+            (str(ax.get("axis")), round(float(ax.get("proportion_of_total") or 0.0) * 100.0, 2), "%")
+            for ax in (d.get("axes") or [])[:5]
+        ]
+        sections.append(
+            "<h3>Constrained ordination (db-RDA)</h3>\n"
+            f"{_source_line(ws, rdapath, sha)}\n"
+            f"<p>Constraints: {_esc(', '.join(d.get('constraints') or []))} | "
+            f"Condition: {_esc(', '.join(d.get('condition') or []) or 'none')} | "
+            f"R2={_esc(d.get('R2'))} | R2_adj={_esc(d.get('R2_adjusted'))} | "
+            f"F={_esc(d.get('F_statistic'))} | p={_esc(d.get('p_value'))} | seed={_esc(d.get('seed'))}</p>\n"
+            f"{_svg_bar_chart('db-RDA canonical axes (% of total inertia)', axis_bars)}\n"
+            "<table><thead><tr><th>Term</th><th>df</th><th>R2 marginal</th><th>F</th><th>p</th></tr></thead>"
+            f"<tbody>{term_rows}</tbody></table>"
+        )
+
+    for mtpath in by_kind.get("mantel", []):
+        artifact_count += 1
+        d = json.loads(mtpath.read_text(encoding="utf-8"))
+        sha = sha256_file(mtpath)
+        pr = d.get("procrustes") or {}
+        sections.append(
+            f"<h3>Distance matrix concordance ({_esc(d.get('test_type'))} &amp; Procrustes)</h3>\n"
+            f"{_source_line(ws, mtpath, sha)}\n"
+            f"<p>Method: {_code(d.get('method'))} | Samples: {_esc(d.get('common_samples'))} | "
+            f"Mantel r={_esc(d.get('mantel_r'))} (p={_esc(d.get('p_value_two_sided'))}) | "
+            f"Procrustes M2={_esc(pr.get('M2'))}, r={_esc(pr.get('procrustes_r'))} "
+            f"(p={_esc(pr.get('p_value'))}) | seed={_esc(d.get('seed'))}</p>"
+        )
+
+    for lgpath in by_kind.get("longitudinal", []):
+        artifact_count += 1
+        d = json.loads(lgpath.read_text(encoding="utf-8"))
+        sha = sha256_file(lgpath)
+        res_rows = "".join(
+            f"<tr><td>{_code(r.get('target'))}</td><td>{_code(r.get('test'))}</td>"
+            f"<td>{_esc(r.get('statistic'))}</td><td>{_esc(r.get('p_value'))}</td>"
+            f"<td>{_esc(r.get('q_value'))}</td></tr>"
+            for r in (d.get("results") or [])[:30]
+        )
+        sections.append(
+            f"<h3>Paired &amp; longitudinal analysis ({_esc(d.get('design'))})</h3>\n"
+            f"{_source_line(ws, lgpath, sha)}\n"
+            f"<p>Time order: {_esc(' -> '.join(d.get('time_order') or []))} | "
+            f"Complete subjects: {_esc(d.get('complete_subjects_count'))} | "
+            f"Targets tested: {_esc(d.get('targets_tested'))} | "
+            f"Below alpha: {_esc(d.get('targets_below_alpha'))}</p>\n"
+            "<table><thead><tr><th>Target</th><th>Test</th><th>Stat</th><th>p</th><th>q</th></tr></thead>"
+            f"<tbody>{res_rows}</tbody></table>"
         )
 
     return sections, artifact_count

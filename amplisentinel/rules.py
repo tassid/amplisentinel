@@ -69,6 +69,32 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
         "fastqc_avg_sequence_length_min",
         "fastqc_avg_sequence_length_max",
     ),
+    "permdisp": (
+        "p_value_min",
+        "f_statistic_max",
+    ),
+    "alpha": (
+        "observed_median_min",
+        "shannon_median_min",
+        "simpson_median_min",
+        "samples_dropped_max",
+    ),
+    "mags": (
+        "high_quality_min",
+        "completeness_median_min",
+        "contamination_median_max",
+        "low_quality_max",
+    ),
+    "functional": (
+        "weighted_nsti_median_max",
+        "samples_above_max_nsti_max",
+    ),
+    "ml_audit": (
+        "sample_leakage_folds_max",
+        "study_leakage_folds_max",
+        "single_class_test_folds_max",
+        "min_class_count_min",
+    ),
 }
 
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")

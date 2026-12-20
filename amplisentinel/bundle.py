@@ -1,0 +1,553 @@
+"""Reproducible RO-Crate ZIP packager (`amplisentinel bundle`).
+
+Creates a self-contained RO-Crate 1.1 archive containing:
+- Verified `.amplisentinel/ledger.jsonl` and `.amplisentinel/state.json`
+- Workspace configs (`amplisentinel.yaml`, `config/*`, `inventory/*`)
+- Metrics artifacts (`.amplisentinel/metrics/*`, `.amplisentinel/refdb.json`, `ml/folds.json`)
+- Deterministic HTML report (`reports/index.html`) when present or requested
+- Method-derived `citations.bib` (only cites methods/tools present in the workspace)
+- `ro-crate-metadata.json` (RO-Crate 1.1 JSON-LD with per-file SHA-256 and size)
+- `MANIFEST.sha256` covering all packaged files
+
+Strictly refuses to package an unverified ledger and never includes raw sequencing
+reads (FASTQ/FQ/BAM/CRAM/SRA/PART) or Nextflow work directories. Data only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from . import __version__, report
+from .common import sha256_file, utc_iso, write_json_atomic
+from .workspace import Workspace
+
+RAW_SEQUENCE_SUFFIXES = (
+    ".fastq",
+    ".fastq.gz",
+    ".fq",
+    ".fq.gz",
+    ".bam",
+    ".cram",
+    ".sra",
+    ".part",
+)
+
+FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+
+_BIBTEX_CATALOG: dict[str, str] = {
+    "amplisentinel": (
+        "@software{amplisentinel,\n"
+        "  title = {AmpliSentinel: Hash-chained audit and bioinformatics ledger for amplicon studies},\n"
+        "  version = {" + __version__ + "},\n"
+        "  note = {Local reproducible workspace package}\n"
+        "}\n"
+    ),
+    "anderson2001permanova": (
+        "@article{anderson2001permanova,\n"
+        "  author = {Anderson, Marti J.},\n"
+        "  title = {A new method for non-parametric multivariate analysis of variance},\n"
+        "  journal = {Austral Ecology},\n"
+        "  year = {2001},\n"
+        "  volume = {26},\n"
+        "  pages = {32--46},\n"
+        "  doi = {10.1111/j.1442-9993.2001.01070.pp.x}\n"
+        "}\n"
+    ),
+    "anderson2006permdisp": (
+        "@article{anderson2006permdisp,\n"
+        "  author = {Anderson, Marti J.},\n"
+        "  title = {Distance-based tests for homogeneity of multivariate dispersions},\n"
+        "  journal = {Biometrics},\n"
+        "  year = {2006},\n"
+        "  volume = {62},\n"
+        "  pages = {245--253},\n"
+        "  doi = {10.1111/j.1541-0420.2005.00440.x}\n"
+        "}\n"
+    ),
+    "aitchison1986compositional": (
+        "@book{aitchison1986compositional,\n"
+        "  author = {Aitchison, John},\n"
+        "  title = {The Statistical Analysis of Compositional Data},\n"
+        "  publisher = {Chapman and Hall},\n"
+        "  year = {1986}\n"
+        "}\n"
+    ),
+    "lin2020ancombc": (
+        "@article{lin2020ancombc,\n"
+        "  author = {Lin, Huang and Peddada, Shyamal Das},\n"
+        "  title = {Analysis of compositions of microbiomes with bias correction},\n"
+        "  journal = {Nature Communications},\n"
+        "  year = {2020},\n"
+        "  volume = {11},\n"
+        "  pages = {3514},\n"
+        "  doi = {10.1038/s41467-020-17041-7}\n"
+        "}\n"
+    ),
+    "lin2024ancombc2": (
+        "@article{lin2024ancombc2,\n"
+        "  author = {Lin, Huang and Peddada, Shyamal Das},\n"
+        "  title = {Multigroup analysis of compositions of microbiomes with covariate adjustments and repeated measures},\n"
+        "  journal = {Nature Methods},\n"
+        "  year = {2024},\n"
+        "  volume = {21},\n"
+        "  pages = {83--91},\n"
+        "  doi = {10.1038/s41592-023-02092-7}\n"
+        "}\n"
+    ),
+    "decaceres2009indval": (
+        "@article{decaceres2009indval,\n"
+        "  author = {De Caceres, Miquel and Legendre, Pierre},\n"
+        "  title = {Associations between species and groups of sites: indices and statistical inference},\n"
+        "  journal = {Ecology},\n"
+        "  year = {2009},\n"
+        "  volume = {90},\n"
+        "  pages = {3566--3574},\n"
+        "  doi = {10.1890/08-1823.1}\n"
+        "}\n"
+    ),
+    "dersimonian1986meta": (
+        "@article{dersimonian1986meta,\n"
+        "  author = {DerSimonian, Rebecca and Laird, Nan},\n"
+        "  title = {Meta-analysis in clinical trials},\n"
+        "  journal = {Controlled Clinical Trials},\n"
+        "  year = {1986},\n"
+        "  volume = {7},\n"
+        "  pages = {177--188},\n"
+        "  doi = {10.1016/0197-2456(86)90046-2}\n"
+        "}\n"
+    ),
+    "faith1992pd": (
+        "@article{faith1992pd,\n"
+        "  author = {Faith, Daniel P.},\n"
+        "  title = {Conservation evaluation and phylogenetic diversity},\n"
+        "  journal = {Biological Conservation},\n"
+        "  year = {1992},\n"
+        "  volume = {61},\n"
+        "  pages = {1--10},\n"
+        "  doi = {10.1016/0006-3207(92)91201-3}\n"
+        "}\n"
+    ),
+    "lozupone2005unifrac": (
+        "@article{lozupone2005unifrac,\n"
+        "  author = {Lozupone, Catherine and Knight, Rob},\n"
+        "  title = {UniFrac: a new phylogenetic method for comparing microbial communities},\n"
+        "  journal = {Applied and Environmental Microbiology},\n"
+        "  year = {2005},\n"
+        "  volume = {71},\n"
+        "  pages = {8228--8235},\n"
+        "  doi = {10.1128/AEM.71.12.8228-8235.2005}\n"
+        "}\n"
+    ),
+    "bowers2017mimag": (
+        "@article{bowers2017mimag,\n"
+        "  author = {Bowers, Robert M. and others},\n"
+        "  title = {Minimum information about a single amplified genome (MISAG) and a metagenome-assembled genome (MIMAG) of bacteria and archaea},\n"
+        "  journal = {Nature Biotechnology},\n"
+        "  year = {2017},\n"
+        "  volume = {35},\n"
+        "  pages = {725--731},\n"
+        "  doi = {10.1038/nbt.3893}\n"
+        "}\n"
+    ),
+    "douglas2020picrust2": (
+        "@article{douglas2020picrust2,\n"
+        "  author = {Douglas, Gavin M. and others},\n"
+        "  title = {PICRUSt2 for prediction of metagenome functions},\n"
+        "  journal = {Nature Biotechnology},\n"
+        "  year = {2020},\n"
+        "  volume = {38},\n"
+        "  pages = {685--688},\n"
+        "  doi = {10.1038/s41587-020-0548-6}\n"
+        "}\n"
+    ),
+    "yilmaz2011mixs": (
+        "@article{yilmaz2011mixs,\n"
+        "  author = {Yilmaz, Pelin and others},\n"
+        "  title = {Minimum information about a marker gene sequence (MIMARKS) and minimum information about any (x) sequence (MIxS) specifications},\n"
+        "  journal = {Nature Biotechnology},\n"
+        "  year = {2011},\n"
+        "  volume = {29},\n"
+        "  pages = {415--420},\n"
+        "  doi = {10.1038/nbt.1823}\n"
+        "}\n"
+    ),
+    "mcdonald2012biom": (
+        "@article{mcdonald2012biom,\n"
+        "  author = {McDonald, Daniel and others},\n"
+        "  title = {The Biological Observation Matrix (BIOM) format or: how I learned to stop worrying and love the ome-ome},\n"
+        "  journal = {GigaScience},\n"
+        "  year = {2012},\n"
+        "  volume = {1},\n"
+        "  pages = {7},\n"
+        "  doi = {10.1186/2047-217X-1-7}\n"
+        "}\n"
+    ),
+    "bolyen2019qiime2": (
+        "@article{bolyen2019qiime2,\n"
+        "  author = {Bolyen, Evan and others},\n"
+        "  title = {Reproducible, interactive, scalable and extensible microbiome data science using QIIME 2},\n"
+        "  journal = {Nature Biotechnology},\n"
+        "  year = {2019},\n"
+        "  volume = {37},\n"
+        "  pages = {852--857},\n"
+        "  doi = {10.1038/s41587-019-0209-9}\n"
+        "}\n"
+    ),
+    "straub2020ampliseq": (
+        "@article{straub2020ampliseq,\n"
+        "  author = {Straub, Daniel and others},\n"
+        "  title = {Interpretations of environmental microbial community studies are biased by the selected 16S rRNA (gene) amplicon sequencing pipeline},\n"
+        "  journal = {Frontiers in Microbiology},\n"
+        "  year = {2020},\n"
+        "  volume = {11},\n"
+        "  pages = {550420},\n"
+        "  doi = {10.3389/fmicb.2020.550420}\n"
+        "}\n"
+    ),
+    "legendre1999dbrda": (
+        "@article{legendre1999dbrda,\n"
+        "  author = {Legendre, Pierre and Anderson, Marti J.},\n"
+        "  title = {Distance-based redundancy analysis: testing multispecies responses in multifactorial ecological experiments},\n"
+        "  journal = {Ecological Monographs},\n"
+        "  year = {1999},\n"
+        "  volume = {69},\n"
+        "  pages = {1--24},\n"
+        "  doi = {10.1890/0012-9615(1999)069[0001:DBRATM]2.0.CO;2}\n"
+        "}\n"
+    ),
+    "mantel1967": (
+        "@article{mantel1967,\n"
+        "  author = {Mantel, Nathan},\n"
+        "  title = {The detection of disease clustering and a generalized regression approach},\n"
+        "  journal = {Cancer Research},\n"
+        "  year = {1967},\n"
+        "  volume = {27},\n"
+        "  pages = {209--220}\n"
+        "}\n"
+    ),
+}
+
+
+class BundleRefused(Exception):
+    """RO-Crate bundle creation was refused."""
+
+
+def _is_raw_sequencing_file(path: Path) -> bool:
+    low = path.name.lower()
+    return any(low.endswith(suf) for suf in RAW_SEQUENCE_SUFFIXES)
+
+
+def _encoding_format(relpath: str) -> str:
+    low = relpath.lower()
+    if low.endswith(".json") or low.endswith(".jsonl"):
+        return "application/json"
+    if low.endswith(".tsv"):
+        return "text/tab-separated-values"
+    if low.endswith(".csv"):
+        return "text/csv"
+    if low.endswith(".yaml") or low.endswith(".yml"):
+        return "application/yaml"
+    if low.endswith(".html"):
+        return "text/html"
+    if low.endswith(".bib"):
+        return "application/x-bibtex"
+    if low.endswith(".graphml"):
+        return "application/xml"
+    if low.endswith(".nwk"):
+        return "text/plain"
+    return "text/plain"
+
+
+def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
+    """Select BibTeX citation keys strictly from methods recorded in the ledger."""
+    keys: set[str] = {"amplisentinel"}
+    event_types = {str(e.get("event", "")) for e in entries}
+
+    if {"between_metrics", "between_recorded", "power_estimated"} & event_types:
+        keys.add("anderson2001permanova")
+    if {"permdisp_metrics", "permdisp_recorded"} & event_types:
+        keys.add("anderson2006permdisp")
+    if {"clr_transformed", "cooccurrence_recorded", "cooccurrence_compared"} & event_types:
+        keys.add("aitchison1986compositional")
+    if "diff_abund_recorded" in event_types:
+        for e in entries:
+            if e.get("event") == "diff_abund_recorded":
+                data = e.get("data") or {}
+                if data.get("method") == "ancombc":
+                    keys.add("lin2020ancombc")
+                    if data.get("multigroup_tests"):
+                        keys.add("lin2024ancombc2")
+                else:
+                    keys.add("aitchison1986compositional")
+    if "indval_recorded" in event_types:
+        keys.add("decaceres2009indval")
+    if "meta_effect_recorded" in event_types:
+        keys.add("dersimonian1986meta")
+    if "phylo_diversity_recorded" in event_types:
+        keys.add("faith1992pd")
+        keys.add("lozupone2005unifrac")
+    if "mags_audited" in event_types:
+        keys.add("bowers2017mimag")
+    if "functional_recorded" in event_types:
+        keys.add("douglas2020picrust2")
+    if {"metadata_validated", "mixs_exported"} & event_types:
+        keys.add("yilmaz2011mixs")
+    if "bio_exported" in event_types:
+        keys.add("mcdonald2012biom")
+    if {"export", "merge", "experiment_recorded"} & event_types:
+        keys.add("bolyen2019qiime2")
+    if {"environment", "run_completed", "process_started", "process_completed"} & event_types:
+        keys.add("straub2020ampliseq")
+    if "db_rda_recorded" in event_types:
+        keys.add("legendre1999dbrda")
+    if "mantel_recorded" in event_types:
+        keys.add("mantel1967")
+
+    return sorted(keys)
+
+
+def _collect_workspace_files(
+    ws: Workspace, *, include_report: bool
+) -> tuple[list[tuple[str, Path]], int, list[str]]:
+    """Gather provenance, config, inventory, and metrics files; never raw FASTQ reads."""
+    collected: dict[str, Path] = {}
+
+    def _add(p: Path) -> None:
+        if not p.is_file() or _is_raw_sequencing_file(p):
+            return
+        rel = p.resolve().relative_to(ws.root.resolve()).as_posix()
+        collected[rel] = p
+
+    for fixed in (
+        ws.root / "amplisentinel.yaml",
+        ws.ledger.path,
+        ws.state.path,
+        ws.home / "refdb.json",
+        ws.home / "ml" / "folds.json",
+    ):
+        if fixed.is_file():
+            _add(fixed)
+
+    for folder in (ws.root / "config", ws.inventory_dir, ws.metrics_dir):
+        if folder.is_dir():
+            for p in sorted(folder.rglob("*")):
+                if p.is_file() and p.name != "bundle.json" and not p.name.endswith(".lock"):
+                    _add(p)
+
+    report_path = ws.home / "report.html"
+    if include_report:
+        if not report_path.is_file():
+            report.generate_report(ws)
+        if report_path.is_file():
+            _add(report_path)
+    elif report_path.is_file():
+        _add(report_path)
+
+    # Audit workspace for raw sequencing files to confirm exclusion
+    excluded_raw = 0
+    excluded_exts: set[str] = set()
+    for p in ws.root.rglob("*"):
+        if p.is_file() and _is_raw_sequencing_file(p):
+            excluded_raw += 1
+            for suf in RAW_SEQUENCE_SUFFIXES:
+                if p.name.lower().endswith(suf):
+                    excluded_exts.add(suf)
+                    break
+
+    items = sorted(collected.items(), key=lambda kv: kv[0])
+    return items, excluded_raw, sorted(excluded_exts)
+
+
+def create_bundle(
+    ws: Workspace,
+    *,
+    out_path: Path | None = None,
+    include_report: bool = True,
+    title: str | None = None,
+    description: str | None = None,
+) -> dict[str, Any]:
+    """Package verified workspace artifacts into a reproducible RO-Crate 1.1 ZIP."""
+    v_res = ws.ledger.verify()
+    if not v_res.ok:
+        raise BundleRefused(
+            f"ledger quebrado na linha {v_res.broken_at}: {v_res.reason}"
+        )
+
+    entries = ws.ledger.entries()
+    ledger_head_hash = entries[-1]["hash"] if entries else None
+
+    files_to_pack, excluded_raw_count, excluded_raw_exts = _collect_workspace_files(
+        ws, include_report=include_report
+    )
+    if not files_to_pack:
+        raise BundleRefused("nenhum artefato encontrado no workspace para empacotar")
+
+    citation_keys = _detect_citations(entries)
+    bibtex_text = "\n".join(_BIBTEX_CATALOG[k] for k in citation_keys if k in _BIBTEX_CATALOG)
+    bibtex_bytes = bibtex_text.encode("utf-8")
+
+    # Compute exact SHA-256 and size for every packaged file
+    file_records: list[dict[str, Any]] = []
+    file_payloads: dict[str, bytes] = {}
+    for rel, path in files_to_pack:
+        raw = path.read_bytes()
+        file_payloads[rel] = raw
+        file_records.append(
+            {
+                "path": rel,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw),
+                "encodingFormat": _encoding_format(rel),
+            }
+        )
+
+    file_payloads["citations.bib"] = bibtex_bytes
+    file_records.append(
+        {
+            "path": "citations.bib",
+            "sha256": hashlib.sha256(bibtex_bytes).hexdigest(),
+            "bytes": len(bibtex_bytes),
+            "encodingFormat": "application/x-bibtex",
+        }
+    )
+    file_records.sort(key=lambda r: r["path"])
+
+    generated_at = utc_iso()
+    crate_title = title or ws.meta.get("title") or ws.name
+    crate_desc = description or ws.meta.get("description") or f"AmpliSentinel workspace {ws.name}"
+
+    graph: list[dict[str, Any]] = [
+        {
+            "@type": "CreativeWork",
+            "@id": "ro-crate-metadata.json",
+            "conformsTo": {"@id": "https://w3id.org/ro/crate/1.1"},
+            "about": {"@id": "./"},
+        },
+        {
+            "@id": "./",
+            "@type": "Dataset",
+            "name": crate_title,
+            "description": crate_desc,
+            "datePublished": generated_at,
+            "identifier": ws.name,
+            "hasPart": [{"@id": rec["path"]} for rec in file_records]
+            + [{"@id": "MANIFEST.sha256"}],
+        },
+        {
+            "@id": "#amplisentinel-bundle-action",
+            "@type": "CreateAction",
+            "name": "AmpliSentinel RO-Crate bundle generation",
+            "endTime": generated_at,
+            "instrument": {
+                "@type": "SoftwareApplication",
+                "name": "AmpliSentinel",
+                "version": __version__,
+            },
+            "additionalProperty": [
+                {"@type": "PropertyValue", "name": "ledger_verified", "value": True},
+                {"@type": "PropertyValue", "name": "ledger_entries", "value": len(entries)},
+                {
+                    "@type": "PropertyValue",
+                    "name": "ledger_head_hash",
+                    "value": ledger_head_hash or "",
+                },
+                {
+                    "@type": "PropertyValue",
+                    "name": "excluded_raw_files_count",
+                    "value": excluded_raw_count,
+                },
+            ],
+        },
+    ]
+    for rec in file_records:
+        graph.append(
+            {
+                "@id": rec["path"],
+                "@type": "File",
+                "encodingFormat": rec["encodingFormat"],
+                "contentSize": rec["bytes"],
+                "sha256": rec["sha256"],
+            }
+        )
+
+    ro_crate_doc = {
+        "@context": "https://w3id.org/ro/crate/1.1/context",
+        "@graph": graph,
+    }
+    ro_crate_bytes = (json.dumps(ro_crate_doc, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    file_payloads["ro-crate-metadata.json"] = ro_crate_bytes
+    file_records.append(
+        {
+            "path": "ro-crate-metadata.json",
+            "sha256": hashlib.sha256(ro_crate_bytes).hexdigest(),
+            "bytes": len(ro_crate_bytes),
+            "encodingFormat": "application/ld+json",
+        }
+    )
+    file_records.sort(key=lambda r: r["path"])
+
+    manifest_lines = [f"{rec['sha256']}  {rec['path']}" for rec in file_records]
+    manifest_bytes = ("\n".join(manifest_lines) + "\n").encode("utf-8")
+    file_payloads["MANIFEST.sha256"] = manifest_bytes
+
+    zip_dest = out_path if out_path is not None else (ws.root / "exports" / f"{ws.name}-rocrate.zip")
+    zip_dest.parent.mkdir(parents=True, exist_ok=True)
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-bundle-", suffix=".zip", dir=str(zip_dest.parent))
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for arcname in sorted(file_payloads.keys()):
+                zi = zipfile.ZipInfo(filename=arcname, date_time=FIXED_ZIP_TIME)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(zi, file_payloads[arcname])
+        os.replace(tmp_name, zip_dest)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+    zip_sha = sha256_file(zip_dest)
+    zip_bytes = zip_dest.stat().st_size
+
+    metrics_path = ws.metrics_dir / "bundle.json"
+    payload = {
+        "workspace": ws.name,
+        "generated_at": generated_at,
+        "format": "ro-crate-1.1",
+        "bundle": {"path": str(zip_dest), "sha256": zip_sha, "bytes": zip_bytes},
+        "ledger_verified": True,
+        "ledger_entries_at_bundle": len(entries),
+        "ledger_head_hash": ledger_head_hash,
+        "files_packaged_count": len(file_payloads),
+        "excluded_raw_files_count": excluded_raw_count,
+        "excluded_raw_extensions": excluded_raw_exts,
+        "citations_keys": citation_keys,
+        "packaged_files": [
+            {"path": rec["path"], "sha256": rec["sha256"], "bytes": rec["bytes"]}
+            for rec in file_records
+        ],
+    }
+    metrics_sha = write_json_atomic(metrics_path, payload)
+
+    ws.ledger.append(
+        "bundle_created",
+        {
+            "run": "bundle",
+            "format": "ro-crate-1.1",
+            "bundle": payload["bundle"],
+            "ledger_verified": True,
+            "ledger_head_hash": ledger_head_hash,
+            "files_packaged_count": len(file_payloads),
+            "excluded_raw_files_count": excluded_raw_count,
+            "citations_keys": citation_keys,
+            "output": {"path": str(metrics_path), "sha256": metrics_sha},
+        },
+    )
+    return {"output": {"path": str(metrics_path), "sha256": metrics_sha}, **payload}
