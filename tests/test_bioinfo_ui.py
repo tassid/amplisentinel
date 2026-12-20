@@ -84,6 +84,14 @@ def test_bioinfo_build_args_allowlist_and_security_refusals(tmp_path):
     assert ui.build_args(ws, "mixs-export", {"metadata": "metadata.tsv", "package": "mimarks-soil", "layout": "paired"})[0] == "mixs-export"
     assert ui.build_args(ws, "metadata-reconcile", {"metadata": "metadata.tsv"})[0] == "metadata-reconcile"
     assert ui.build_args(ws, "cooccurrence-compare", {"table": "counts.tsv", "metadata": "metadata.tsv", "group_col": "diagnosis"})[0] == "cooccurrence-compare"
+    assert ui.build_args(ws, "decontam-py", {"table": "counts.tsv", "metadata": "metadata.tsv", "method": "prevalence", "neg_col": "diagnosis"})[0] == "decontam-py"
+    assert ui.build_args(ws, "collapse-taxa", {"table": "counts.tsv", "taxonomy": "taxonomy.tsv", "rank": "genus"})[0] == "collapse-taxa"
+    assert ui.build_args(ws, "core-microbiome", {"table": "counts.tsv", "core_prevalence": "0.8", "core_detection": "0.001"})[0] == "core-microbiome"
+    assert ui.build_args(ws, "batch-audit", {"table": "counts.tsv", "metadata": "metadata.tsv", "batch_col": "study", "adjust": "clr_center"})[0] == "batch-audit"
+    assert ui.build_args(ws, "community-types", {"table": "counts.tsv", "metric": "jsd", "method": "pam", "k_range": "2..3"})[0] == "community-types"
+    assert ui.build_args(ws, "biomarker-eval", {"predictions": "effects.tsv", "y_true_col": "y_true", "y_prob_col": "y_prob"})[0] == "biomarker-eval"
+    assert ui.build_args(ws, "pathway-enrich", {"stats": "effects.tsv", "mode": "both", "library": "kegg_nitrogen"})[0] == "pathway-enrich"
+    assert ui.build_args(ws, "assembly", {"table": "counts.tsv", "tree": "tree.nwk", "null_reps": "19", "prune_missing": "yes"})[0] == "assembly"
     assert "--pairwise" in ui.build_args(
         ws,
         "permdisp",
@@ -159,6 +167,14 @@ def test_bioinfo_dashboard_end_to_end_csrf_and_charts(bio_server):
     assert 'action="/action/db-rda"' in body
     assert 'action="/action/mantel"' in body
     assert 'action="/action/longitudinal"' in body
+    assert 'action="/action/decontam-py"' in body
+    assert 'action="/action/collapse-taxa"' in body
+    assert 'action="/action/core-microbiome"' in body
+    assert 'action="/action/batch-audit"' in body
+    assert 'action="/action/community-types"' in body
+    assert 'action="/action/biomarker-eval"' in body
+    assert 'action="/action/pathway-enrich"' in body
+    assert 'action="/action/assembly"' in body
     assert "<script" not in body.lower()
     assert "\u2014" not in body and "\u2013" not in body
 

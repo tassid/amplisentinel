@@ -245,12 +245,12 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 
 | Domain | Commands |
 |---|---|
-| Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb` |
-| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check` |
-| Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `beta`, `phylo`, `power` |
-| Multivariate & longitudinal | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `mantel` (+ Procrustes), `longitudinal` |
+| Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `decontam-py` |
+| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `collapse-taxa`, `batch-audit` |
+| Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`) |
+| Multivariate & longitudinal | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `mantel` (+ Procrustes), `longitudinal`, `community-types` (PAM/Ward/Prediction Strength) |
 | Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `da-consensus`, `indval`, `meta-effect` |
-| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/AMR), `mags` (MIMAG), `ml-audit` |
+| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
 | Interoperability & packaging | `bio-export` (BIOM v1, phyloseq, AnnData), `bundle` (RO-Crate 1.1 ZIP), `doctor`, `measure --dry-run` |
 
 New project:

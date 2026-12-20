@@ -501,6 +501,130 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         else:
             raise UiRefused("longitudinal exige metrics_tsv ou table")
         return args
+    if action == "decontam-py":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        method = form.get("method", "auto")
+        if method not in ("auto", "frequency", "prevalence", "combined", "minimum", "either", "both"):
+            raise UiRefused(f"método decontam-py inválido: {method}")
+        args = ["decontam-py", "--table", tbl_p, "--metadata", meta_p, "--method", method]
+        if (form.get("neg_col") or "").strip():
+            args += ["--neg-col", _safe_col(form.get("neg_col", ""), "neg_col")]
+        if (form.get("neg_value") or "").strip():
+            vals = [_safe_col(v, "neg_value") for v in form.get("neg_value", "").split(",") if v.strip()]
+            if vals:
+                args += ["--neg-value", ",".join(vals)]
+        if (form.get("conc_col") or "").strip():
+            args += ["--conc-col", _safe_col(form.get("conc_col", ""), "conc_col")]
+        if (form.get("batch_col") or "").strip():
+            args += ["--batch-col", _safe_col(form.get("batch_col", ""), "batch_col")]
+        if (form.get("threshold") or "").strip():
+            thr = _safe_float(form.get("threshold", ""), "threshold", lo=0.0001, hi=1.0, default=0.1)
+            args += ["--threshold", str(thr)]
+        return args
+    if action == "collapse-taxa":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        tax_p = _ws_relative_file(ws, form.get("taxonomy", ""), "taxonomy")
+        rank = (form.get("rank") or "genus").strip().lower()
+        if rank not in ("domain", "kingdom", "phylum", "class", "order", "family", "genus", "species"):
+            raise UiRefused(f"rank inválido: {rank}")
+        umode = (form.get("unclassified_mode") or "ancestor").strip()
+        if umode not in ("ancestor", "merge_all", "drop"):
+            raise UiRefused(f"unclassified_mode inválido: {umode}")
+        return [
+            "collapse-taxa", "--table", tbl_p, "--taxonomy", tax_p,
+            "--rank", rank, "--unclassified-mode", umode,
+        ]
+    if action == "core-microbiome":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        cprev = _safe_float(form.get("core_prevalence", ""), "core_prevalence", lo=0.0, hi=1.0, default=0.8)
+        cdet = _safe_float(form.get("core_detection", ""), "core_detection", lo=0.0, hi=1.0, default=0.001)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = [
+            "core-microbiome", "--table", tbl_p,
+            "--core-prevalence", str(cprev), "--core-detection", str(cdet), "--seed", str(seed),
+        ]
+        if (form.get("metadata") or "").strip() and (form.get("group_col") or "").strip():
+            args += [
+                "--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata"),
+                "--group-col", _safe_col(form.get("group_col", ""), "group_col"),
+            ]
+        return args
+    if action == "batch-audit":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        bcol = _safe_col(form.get("batch_col", ""), "batch_col", default="study")
+        adj = (form.get("adjust") or "none").strip()
+        if adj not in ("none", "clr_center", "clr_zscore"):
+            raise UiRefused(f"adjust inválido: {adj}")
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = [
+            "batch-audit", "--table", tbl_p, "--metadata", meta_p,
+            "--batch-col", bcol, "--adjust", adj, "--seed", str(seed),
+        ]
+        if (form.get("target_col") or "").strip():
+            args += ["--target-col", _safe_col(form.get("target_col", ""), "target_col")]
+        return args
+    if action == "community-types":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        metric = (form.get("metric") or "jsd").strip()
+        if metric not in ("jsd", "braycurtis", "jaccard", "aitchison"):
+            raise UiRefused(f"métrica inválida: {metric}")
+        method = (form.get("method") or "pam").strip()
+        if method not in ("pam", "ward", "average", "both"):
+            raise UiRefused(f"método inválido: {method}")
+        kr = (form.get("k_range") or "2..5").strip()
+        if not all(c in "0123456789.," for c in kr) or not kr:
+            raise UiRefused(f"k_range inválido: {kr}")
+        boots = _safe_int(form.get("bootstraps", ""), "bootstraps", lo=0, hi=500, default=30)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "community-types", "--table", tbl_p, "--metric", metric, "--method", method,
+            "--k-range", kr, "--bootstraps", str(boots), "--seed", str(seed),
+        ]
+    if action == "biomarker-eval":
+        pred_p = _ws_relative_file(ws, form.get("predictions", ""), "predictions")
+        ycol = _safe_col(form.get("y_true_col", ""), "y_true_col", default="y_true")
+        pcol = _safe_col(form.get("y_prob_col", ""), "y_prob_col", default="y_prob")
+        boots = _safe_int(form.get("bootstraps", ""), "bootstraps", lo=0, hi=2000, default=200)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = [
+            "biomarker-eval", "--predictions", pred_p,
+            "--y-true-col", ycol, "--y-prob-col", pcol,
+            "--bootstraps", str(boots), "--seed", str(seed),
+        ]
+        if (form.get("study_col") or "").strip():
+            args += ["--study-col", _safe_col(form.get("study_col", ""), "study_col")]
+        return args
+    if action == "pathway-enrich":
+        st_p = _ws_relative_file(ws, form.get("stats", ""), "stats")
+        mode = (form.get("mode") or "both").strip()
+        if mode not in ("ora", "rank", "both"):
+            raise UiRefused(f"modo pathway-enrich inválido: {mode}")
+        lib = (form.get("library") or "all_builtin").strip()
+        if lib not in (
+            "all_builtin", "kegg_nitrogen", "kegg_sulfur", "kegg_carbon",
+            "kegg_scfa", "kegg_plastic_degradation", "none",
+        ):
+            raise UiRefused(f"biblioteca inválida: {lib}")
+        qthr = _safe_float(form.get("q_threshold", ""), "q_threshold", lo=0.0001, hi=1.0, default=0.05)
+        args = [
+            "pathway-enrich", "--stats", st_p, "--mode", mode,
+            "--library", lib, "--q-threshold", str(qthr),
+        ]
+        if (form.get("gmt") or "").strip():
+            args += ["--gmt", _ws_relative_file(ws, form.get("gmt", ""), "gmt")]
+        return args
+    if action == "assembly":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        nreps = _safe_int(form.get("null_reps", ""), "null_reps", lo=9, hi=999, default=99)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = ["assembly", "--table", tbl_p, "--null-reps", str(nreps), "--seed", str(seed)]
+        if (form.get("tree") or "").strip():
+            args += ["--tree", _ws_relative_file(ws, form.get("tree", ""), "tree")]
+        if form.get("prune_missing") == "yes":
+            args.append("--prune-missing")
+        return args
 
     run = form.get("run", "")
     if run not in known:
@@ -900,6 +1024,98 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>subject <input name="subject_col" value="subject" size="8"></label> '
                 '<label>time <input name="time_col" value="time" size="6"></label> '
                 '<label>order <input name="time_order" placeholder="T0,T1" required size="10"></label> ',
+            ),
+            _form(
+                token,
+                "decontam-py",
+                "decontam-py",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>method <select name="method"><option value="auto">auto</option>'
+                '<option value="prevalence">prevalence</option><option value="frequency">frequency</option>'
+                '<option value="combined">combined</option></select></label> '
+                '<label>neg_col <input name="neg_col" placeholder="is_control" size="10"></label> '
+                '<label>conc_col <input name="conc_col" placeholder="dna_conc" size="10"></label> '
+                '<label>threshold <input name="threshold" value="0.1" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "collapse-taxa",
+                "collapse-taxa",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>taxonomy <input name="taxonomy" placeholder="taxonomy.tsv" required></label> '
+                '<label>rank <select name="rank"><option value="genus">genus</option>'
+                '<option value="family">family</option><option value="phylum">phylum</option>'
+                '<option value="species">species</option></select></label> '
+                '<label>unclass <select name="unclassified_mode"><option value="ancestor">ancestor</option>'
+                '<option value="merge_all">merge_all</option><option value="drop">drop</option></select></label> ',
+            ),
+            _form(
+                token,
+                "core-microbiome",
+                "core-microbiome",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>prev <input name="core_prevalence" value="0.8" size="5"></label> '
+                '<label>det <input name="core_detection" value="0.001" size="6"></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="10"></label> '
+                '<label>group <input name="group_col" placeholder="opcional" size="8"></label> ',
+            ),
+            _form(
+                token,
+                "batch-audit",
+                "batch-audit",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>batch <input name="batch_col" value="study" size="8"></label> '
+                '<label>target <input name="target_col" placeholder="opcional" size="8"></label> '
+                '<label>adjust <select name="adjust"><option value="none">none</option>'
+                '<option value="clr_center">clr_center</option><option value="clr_zscore">clr_zscore</option></select></label> ',
+            ),
+            _form(
+                token,
+                "community-types",
+                "community-types",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metric <select name="metric"><option value="jsd">jsd</option>'
+                '<option value="braycurtis">braycurtis</option><option value="aitchison">aitchison</option>'
+                '<option value="jaccard">jaccard</option></select></label> '
+                '<label>method <select name="method"><option value="pam">pam</option>'
+                '<option value="ward">ward</option><option value="both">both</option></select></label> '
+                '<label>k <input name="k_range" value="2..4" size="6"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "biomarker-eval",
+                "biomarker-eval",
+                extra='<label>predictions <input name="predictions" placeholder="preds.tsv" required></label> '
+                '<label>y_true <input name="y_true_col" value="y_true" size="7"></label> '
+                '<label>y_prob <input name="y_prob_col" value="y_prob" size="7"></label> '
+                '<label>study <input name="study_col" placeholder="opcional" size="8"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "pathway-enrich",
+                "pathway-enrich",
+                extra='<label>stats <input name="stats" placeholder="ko_stats.tsv" required></label> '
+                '<label>mode <select name="mode"><option value="both">both</option>'
+                '<option value="ora">ora</option><option value="rank">rank</option></select></label> '
+                '<label>library <select name="library"><option value="all_builtin">all_builtin</option>'
+                '<option value="kegg_nitrogen">kegg_nitrogen</option><option value="kegg_sulfur">kegg_sulfur</option>'
+                '<option value="kegg_carbon">kegg_carbon</option><option value="kegg_scfa">kegg_scfa</option>'
+                '<option value="kegg_plastic_degradation">kegg_plastic_degradation</option></select></label> '
+                '<label>q_thr <input name="q_threshold" value="0.05" size="5"></label> ',
+            ),
+            _form(
+                token,
+                "assembly",
+                "assembly",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>tree <input name="tree" placeholder="opcional .nwk" size="12"></label> '
+                '<label>null_reps <input name="null_reps" value="99" size="4"></label> '
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> ',
             ),
         ]
     )

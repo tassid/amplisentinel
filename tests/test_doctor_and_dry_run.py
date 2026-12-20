@@ -292,3 +292,81 @@ def test_extended_opt_in_bioinfo_rules_and_report_rendering(tmp_path, capsys):
     assert "Preflight environment" in html_text
     assert "Interoperability export" in html_text
     assert "Reproducible RO-Crate bundle" in html_text
+
+
+def test_phase2_opt_in_rules_decontam_batch_biomarker(tmp_path) -> None:
+    ws = _setup_measured_workspace(tmp_path)
+    ws.metrics_dir.mkdir(parents=True, exist_ok=True)
+    (ws.metrics_dir / "decontam_py.json").write_text(
+        json.dumps(
+            {
+                "flagged_pct": 12.5,
+                "biological_reads_removed_pct_median": 4.2,
+                "zero_total_controls": ["NTC_0"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ws.metrics_dir / "batch_audit.json").write_text(
+        json.dumps(
+            {
+                "before": {
+                    "permanova_batch": {"R2": 0.35},
+                    "silhouette_batch": 0.42,
+                    "kbet_local_mixing": {"rejection_rate": 0.8},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ws.metrics_dir / "biomarker_eval.json").write_text(
+        json.dumps(
+            {
+                "discrimination": {"roc_auc": 0.72, "pr_auc": 0.68},
+                "calibration": {"brier_score": 0.19, "ece": 0.11},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rpath = tmp_path / "phase2_rules.yaml"
+    rpath.write_text(
+        "decontam_py:\n  flagged_pct_max: 10.0\n  zero_total_controls_max: 0\n"
+        "batch_audit:\n  r2_batch_max: 0.2\n  kbet_rejection_max: 0.5\n"
+        "biomarker_eval:\n  roc_auc_min: 0.8\n  ece_max: 0.08\n",
+        encoding="utf-8",
+    )
+    ev = measure.evaluate_bioinfo_rules(ws, rules_path=rpath)
+    violated = {v["metric"] for v in ev["violations"]}
+    assert violated == {
+        "decontam_py.flagged_pct",
+        "decontam_py.zero_total_controls",
+        "batch_audit.r2_batch",
+        "batch_audit.kbet_rejection",
+        "biomarker_eval.roc_auc",
+        "biomarker_eval.ece",
+    }
+
+
+def test_all_cli_subcommands_help_succeeds(capsys) -> None:
+    """Verify --help renders cleanly for root CLI and all new Phase 2 commands (catches unescaped % in argparse)."""
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    capsys.readouterr()
+
+    for subcmd in (
+        "seq-qc",
+        "decontam-py",
+        "collapse-taxa",
+        "core-microbiome",
+        "batch-audit",
+        "community-types",
+        "biomarker-eval",
+        "pathway-enrich",
+        "assembly",
+    ):
+        with pytest.raises(SystemExit) as s_exc:
+            main([subcmd, "--help"])
+        assert s_exc.value.code == 0
+        out = capsys.readouterr().out
+        assert "usage:" in out.lower()

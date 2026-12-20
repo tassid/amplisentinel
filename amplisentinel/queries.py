@@ -421,6 +421,62 @@ def longitudinal_report(ws: Workspace) -> dict:
     return {"workspace": ws.name, "longitudinal": data, "source": _source(path)}
 
 
+def decontam_py_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "decontam_py" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "decontam_py": data, "source": _source(path)}
+
+
+def collapse_taxa_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "collapse_taxa_genus" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "collapse_taxa": data, "source": _source(path)}
+
+
+def core_microbiome_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "core_microbiome" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "core_microbiome": data, "source": _source(path)}
+
+
+def batch_audit_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "batch_audit" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "batch_audit": data, "source": _source(path)}
+
+
+def community_types_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "community_types" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "community_types": data, "source": _source(path)}
+
+
+def biomarker_eval_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "biomarker_eval" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "biomarker_eval": data, "source": _source(path)}
+
+
+def pathway_enrich_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "pathway_enrich" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "pathway_enrich": data, "source": _source(path)}
+
+
+def assembly_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "assembly" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "assembly": data, "source": _source(path)}
+
+
 _EXACT_METRIC_KINDS: dict[str, str] = {
     "between": "between",
     "permdisp": "permdisp",
@@ -451,6 +507,13 @@ _EXACT_METRIC_KINDS: dict[str, str] = {
     "db_rda": "db_rda",
     "mantel": "mantel",
     "longitudinal": "longitudinal",
+    "decontam_py": "decontam_py",
+    "core_microbiome": "core_microbiome",
+    "batch_audit": "batch_audit",
+    "community_types": "community_types",
+    "biomarker_eval": "biomarker_eval",
+    "pathway_enrich": "pathway_enrich",
+    "assembly": "assembly",
     "clr": "clr",
 }
 
@@ -483,6 +546,22 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "functional", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("bio_export"):
         return {"kind": "bio_export", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("decontam_py"):
+        return {"kind": "decontam_py", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("collapse_taxa"):
+        return {"kind": "collapse_taxa", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("core_microbiome"):
+        return {"kind": "core_microbiome", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("batch_audit"):
+        return {"kind": "batch_audit", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("community_types"):
+        return {"kind": "community_types", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("biomarker_eval"):
+        return {"kind": "biomarker_eval", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("pathway_enrich"):
+        return {"kind": "pathway_enrich", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("assembly"):
+        return {"kind": "assembly", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("clr"):
         return {"kind": "clr", "run": None, "prefix": stem, "metric": None}
     return {"kind": "other", "run": None, "prefix": stem, "metric": None}

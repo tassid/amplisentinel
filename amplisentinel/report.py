@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import html
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,345 @@ def _rel(ws: Workspace, path: Path) -> str:
 
 def _source_line(ws: Workspace, path: Path, digest: str) -> str:
     return f"<p>Source: {_code(_rel(ws, path))} (sha256 {_code(digest)})</p>"
+
+
+def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
+    """Deterministic inline SVG volcano plot (effect / LFC vs -log10(q_value))."""
+    if not tsv_path.is_file():
+        return ""
+    pts: list[tuple[float, float, float]] = []
+    try:
+        with tsv_path.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh, delimiter="\t")
+            cols = list(reader.fieldnames or [])
+            xcol = next((c for c in ("lfc", "effect", "log2fc", "clr_diff") if c in cols), None)
+            qcol = next((c for c in ("q_value", "qval", "padj", "p_value") if c in cols), None)
+            if not xcol or not qcol:
+                return ""
+            for row in reader:
+                try:
+                    xv = float(row[xcol])
+                    qv = float(row[qcol])
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(xv) and math.isfinite(qv) and qv >= 0.0:
+                    yv = min(15.0, -math.log10(max(qv, 1e-15)))
+                    pts.append((xv, yv, qv))
+    except OSError:
+        return ""
+    if len(pts) < 2:
+        return ""
+
+    width, height = 620, 260
+    pad_l, pad_r, pad_t, pad_b = 54, 24, 32, 38
+    pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
+    max_abs_x = max((abs(p[0]) for p in pts), default=1.0) * 1.1 or 1.0
+    max_y = max(max((p[1] for p in pts), default=2.0), -math.log10(max(alpha, 1e-15)) + 0.5) * 1.1
+
+    def sx(x: float) -> float:
+        return pad_l + (x + max_abs_x) / (2.0 * max_abs_x) * pw
+
+    def sy(y: float) -> float:
+        return pad_t + (1.0 - max(0.0, min(max_y, y)) / max_y) * ph
+
+    y_alpha = sy(-math.log10(max(alpha, 1e-15)))
+    x_zero = sx(0.0)
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
+        f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + ph}" stroke="#4a5568"/>',
+        f'<line x1="{pad_l}" y1="{pad_t + ph}" x2="{pad_l + pw}" y2="{pad_t + ph}" stroke="#4a5568"/>',
+        f'<line x1="{x_zero:.1f}" y1="{pad_t}" x2="{x_zero:.1f}" y2="{pad_t + ph}" stroke="#cbd5e0" stroke-dasharray="3,3"/>',
+        f'<line x1="{pad_l}" y1="{y_alpha:.1f}" x2="{pad_l + pw}" y2="{y_alpha:.1f}" stroke="#c05621" stroke-dasharray="4,3"/>',
+    ]
+    for xv, yv, qv in pts[:500]:
+        col = "#718096" if qv >= alpha else ("#c05621" if xv >= 0 else "#2b6cb0")
+        out.append(f'<circle cx="{sx(xv):.1f}" cy="{sy(yv):.1f}" r="3.0" fill="{col}" fill-opacity="0.8"/>')
+    out.append(
+        f'<text x="{pad_l + pw / 2:.1f}" y="{height - 8}" text-anchor="middle" font-size="11" fill="#2d3748">'
+        f'Effect / LFC [-{max_abs_x:.2f} .. +{max_abs_x:.2f}]</text>'
+    )
+    out.append(
+        f'<text x="14" y="{pad_t + ph / 2:.1f}" text-anchor="middle" font-size="11" fill="#2d3748" '
+        f'transform="rotate(-90 14 {pad_t + ph / 2:.1f})">-log10(q)</text>'
+    )
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def _svg_stacked_taxa_barplot(title: str, rel_tsv_path: Path, *, max_samples: int = 24, top_n: int = 6) -> str:
+    """Deterministic inline SVG stacked relative-abundance barplot across samples."""
+    if not rel_tsv_path.is_file():
+        return ""
+    try:
+        with rel_tsv_path.open("r", encoding="utf-8", newline="") as fh:
+            rows = list(csv.reader(fh, delimiter="\t"))
+    except OSError:
+        return ""
+    if len(rows) < 2 or len(rows[0]) < 2:
+        return ""
+    samples = rows[0][1 : 1 + max_samples]
+    taxa_vals: list[tuple[str, list[float]]] = []
+    for r in rows[1:]:
+        if len(r) < 2:
+            continue
+        lbl = r[0]
+        vals = [float(r[i]) if i < len(r) else 0.0 for i in range(1, 1 + len(samples))]
+        taxa_vals.append((lbl, vals))
+    if not taxa_vals:
+        return ""
+
+    taxa_vals.sort(key=lambda t: (-sum(t[1]) / max(len(t[1]), 1), t[0]))
+    top = taxa_vals[:top_n]
+    rest = taxa_vals[top_n:]
+    if rest:
+        other_vals = [sum(t[1][si] for t in rest) for si in range(len(samples))]
+        top.append(("Other", other_vals))
+
+    colors = [*_PALETTE, "#a0aec0"]
+    width, height = 660, 270
+    pad_l, pad_r, pad_t, pad_b = 46, 175, 32, 48
+    pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
+    n_s = len(samples)
+    slot_w = pw / float(max(n_s, 1))
+    bar_w = max(4.0, slot_w * 0.72)
+
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
+        f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + ph}" stroke="#4a5568"/>',
+        f'<line x1="{pad_l}" y1="{pad_t + ph}" x2="{pad_l + pw}" y2="{pad_t + ph}" stroke="#4a5568"/>',
+    ]
+    for si, sid in enumerate(samples):
+        bx = pad_l + si * slot_w + (slot_w - bar_w) / 2.0
+        cum = 0.0
+        for ti, (_, vals) in enumerate(top):
+            v = max(0.0, min(1.0 - cum, vals[si]))
+            if v <= 1e-6:
+                continue
+            y_top = pad_t + (1.0 - (cum + v)) * ph
+            bh = v * ph
+            out.append(f'<rect x="{bx:.1f}" y="{y_top:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" fill="{colors[ti % len(colors)]}"/>')
+            cum += v
+        if n_s <= 16 or si % 2 == 0:
+            out.append(
+                f'<text x="{bx + bar_w / 2:.1f}" y="{pad_t + ph + 13}" text-anchor="middle" '
+                f'font-size="9" fill="#4a5568">{_esc(sid[:8])}</text>'
+            )
+
+    lx = pad_l + pw + 10
+    for ti, (lbl, _) in enumerate(top):
+        ly = pad_t + 6 + ti * 18
+        short_lbl = lbl.split(";")[-1][:22]
+        out.append(f'<rect x="{lx}" y="{ly}" width="10" height="10" fill="{colors[ti % len(colors)]}"/>')
+        out.append(f'<text x="{lx + 14}" y="{ly + 9}" font-size="10" fill="#2d3748">{_esc(short_lbl)}</text>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def _svg_core_heatmap(title: str, grid_rows: list[dict[str, Any]]) -> str:
+    """Deterministic inline SVG heatmap for core microbiome prevalence x detection grid."""
+    if not grid_rows:
+        return ""
+    dets = sorted({float(r["detection_threshold"]) for r in grid_rows})
+    prevs = sorted({float(r["prevalence_threshold"]) for r in grid_rows})
+    if not dets or not prevs:
+        return ""
+    lookup = {(float(r["detection_threshold"]), float(r["prevalence_threshold"])): r for r in grid_rows}
+    cell_w, cell_h = 74, 30
+    pad_l, pad_t, pad_r, pad_b = 92, 46, 20, 26
+    width = pad_l + len(prevs) * cell_w + pad_r
+    height = pad_t + len(dets) * cell_h + pad_b
+
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
+        f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+    ]
+    for pi, p in enumerate(prevs):
+        cx = pad_l + pi * cell_w + cell_w / 2.0
+        out.append(f'<text x="{cx:.1f}" y="{pad_t - 8}" text-anchor="middle" font-size="10" fill="#2d3748">&gt;={p:g}</text>')
+    for di, d in enumerate(dets):
+        cy = pad_t + di * cell_h + cell_h / 2.0 + 4
+        out.append(f'<text x="{pad_l - 8}" y="{cy:.1f}" text-anchor="end" font-size="10" fill="#2d3748">det {d:g}</text>')
+        for pi, p in enumerate(prevs):
+            cell = lookup.get((d, p))
+            pct = float(cell["core_read_mass_pct"]) if cell else 0.0
+            cnt = int(cell["core_taxa_count"]) if cell else 0
+            # Interpolate blue intensity from read-mass percentage [0..100]
+            alpha_f = 0.08 + 0.78 * max(0.0, min(1.0, pct / 100.0))
+            x0 = pad_l + pi * cell_w
+            y0 = pad_t + di * cell_h
+            out.append(
+                f'<rect x="{x0}" y="{y0}" width="{cell_w - 2}" height="{cell_h - 2}" '
+                f'fill="#2b6cb0" fill-opacity="{alpha_f:.2f}" stroke="#cbd5e0"/>'
+            )
+            txt_col = "#ffffff" if alpha_f > 0.55 else "#1a202c"
+            out.append(
+                f'<text x="{x0 + (cell_w - 2) / 2:.1f}" y="{y0 + 18}" text-anchor="middle" '
+                f'font-size="10" fill="{txt_col}">{cnt} ({pct:.0f}%)</text>'
+            )
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def _svg_roc_and_calibration(
+    title: str,
+    roc_pts: list[dict[str, Any]],
+    cal_bins: list[dict[str, Any]],
+    auc_val: Any,
+    ece_val: Any,
+) -> str:
+    """Side-by-side deterministic inline SVG: ROC curve (left) and calibration reliability (right)."""
+    if not roc_pts:
+        return ""
+    width, height = 660, 290
+    pad_t, pad_b = 38, 40
+    size = 205
+    x1_l = 52
+    x2_l = 395
+
+    def _panel_axes(xl: int, heading: str, xlab: str, ylab: str) -> list[str]:
+        out = [
+            f'<text x="{xl}" y="22" font-size="12" font-weight="600" fill="#1a365d">{_esc(heading)}</text>',
+            f'<rect x="{xl}" y="{pad_t}" width="{size}" height="{size}" fill="#ffffff" stroke="#cbd5e0"/>',
+            f'<line x1="{xl}" y1="{pad_t + size}" x2="{xl + size}" y2="{pad_t}" stroke="#a0aec0" stroke-dasharray="4,3"/>',
+            f'<text x="{xl + size / 2:.1f}" y="{height - 10}" text-anchor="middle" font-size="10" fill="#2d3748">{_esc(xlab)}</text>',
+            f'<text x="{xl - 34}" y="{pad_t + size / 2:.1f}" text-anchor="middle" font-size="10" fill="#2d3748" '
+            f'transform="rotate(-90 {xl - 34} {pad_t + size / 2:.1f})">{_esc(ylab)}</text>',
+        ]
+        for t in (0.0, 0.5, 1.0):
+            xx = xl + t * size
+            yy = pad_t + (1.0 - t) * size
+            out.append(f'<text x="{xx:.1f}" y="{pad_t + size + 13}" text-anchor="middle" font-size="9" fill="#4a5568">{t:.1f}</text>')
+            out.append(f'<text x="{xl - 6}" y="{yy + 3:.1f}" text-anchor="end" font-size="9" fill="#4a5568">{t:.1f}</text>')
+        return out
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
+    ]
+    parts.extend(_panel_axes(x1_l, f"ROC curve (AUC={auc_val})", "False positive rate", "True positive rate"))
+    roc_coords = " ".join(
+        f"{x1_l + float(p['fpr']) * size:.1f},{pad_t + (1.0 - float(p['tpr'])) * size:.1f}"
+        for p in roc_pts
+    )
+    parts.append(f'<polyline fill="none" stroke="#2b6cb0" stroke-width="2.0" points="{roc_coords}"/>')
+
+    parts.extend(_panel_axes(x2_l, f"Reliability diagram (ECE={ece_val})", "Mean predicted prob.", "Observed positive rate"))
+    valid_bins = [b for b in cal_bins if (b.get("count") or 0) > 0 and b.get("mean_predicted") is not None]
+    if valid_bins:
+        cal_coords = " ".join(
+            f"{x2_l + float(b['mean_predicted']) * size:.1f},{pad_t + (1.0 - float(b['observed_rate'])) * size:.1f}"
+            for b in valid_bins
+        )
+        parts.append(f'<polyline fill="none" stroke="#c05621" stroke-width="1.8" points="{cal_coords}"/>')
+        for b in valid_bins:
+            cx = x2_l + float(b["mean_predicted"]) * size
+            cy = pad_t + (1.0 - float(b["observed_rate"])) * size
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.5" fill="#c05621"/>')
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _svg_sloan_occupancy(title: str, points: list[dict[str, Any]], sloan: dict[str, Any]) -> str:
+    """Deterministic log10(mean relative abundance) vs occupancy scatter with Sloan curve & 95% PI."""
+    valid_pts = [
+        p
+        for p in points
+        if isinstance(p.get("mean_rel_abund"), (int, float))
+        and float(p["mean_rel_abund"]) > 0.0
+        and isinstance(p.get("occupancy_observed"), (int, float))
+    ]
+    if not valid_pts:
+        return ""
+    width, height = 640, 280
+    pad_l, pad_r, pad_t, pad_b = 58, 24, 34, 42
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+
+    xs_log = [math.log10(float(p["mean_rel_abund"])) for p in valid_pts]
+    xmin = min(xs_log) - 0.15
+    xmax = max(xs_log) + 0.15
+    if xmax <= xmin:
+        xmax = xmin + 1.0
+
+    def sx(lx: float) -> float:
+        return pad_l + (lx - xmin) / (xmax - xmin) * plot_w
+
+    def sy(occ: float) -> float:
+        return pad_t + (1.0 - max(0.0, min(1.0, occ))) * plot_h
+
+    band_colors = {
+        "above_upper_95pi": "#c05621",
+        "within_95pi": "#2b6cb0",
+        "below_lower_95pi": "#2f855a",
+        "not_fitted": "#718096",
+    }
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{_esc(title)}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" stroke="#e2e8f0"/>',
+        f'<text x="{pad_l}" y="20" font-size="13" font-weight="600" fill="#1a365d">{_esc(title)}</text>',
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + plot_h}" stroke="#4a5568"/>',
+        f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{pad_l + plot_w}" y2="{pad_t + plot_h}" stroke="#4a5568"/>',
+    ]
+
+    for ytick in (0.0, 0.25, 0.5, 0.75, 1.0):
+        yy = sy(ytick)
+        parts.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{pad_l + plot_w}" y2="{yy:.1f}" stroke="#edf2f7"/>')
+        parts.append(
+            f'<text x="{pad_l - 6}" y="{yy + 4:.1f}" text-anchor="end" font-size="10" fill="#4a5568">{ytick:.2f}</text>'
+        )
+
+    for p in valid_pts:
+        cx = sx(math.log10(float(p["mean_rel_abund"])))
+        cy = sy(float(p["occupancy_observed"]))
+        col = band_colors.get(str(p.get("sloan_band")), "#718096")
+        parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.0" fill="{col}" fill-opacity="0.75"/>')
+
+    if sloan.get("fitted"):
+        curve_pts = sorted(
+            [
+                (
+                    math.log10(float(p["mean_rel_abund"])),
+                    float(p["sloan_occupancy_predicted"]),
+                    float(p["sloan_pi95_lower"]),
+                    float(p["sloan_pi95_upper"]),
+                )
+                for p in valid_pts
+                if p.get("sloan_occupancy_predicted") is not None
+                and p.get("sloan_pi95_lower") is not None
+                and p.get("sloan_pi95_upper") is not None
+            ],
+            key=lambda t: t[0],
+        )
+        if len(curve_pts) >= 2:
+            mid_d = " ".join(f"{sx(t[0]):.1f},{sy(t[1]):.1f}" for t in curve_pts)
+            lo_d = " ".join(f"{sx(t[0]):.1f},{sy(t[2]):.1f}" for t in curve_pts)
+            hi_d = " ".join(f"{sx(t[0]):.1f},{sy(t[3]):.1f}" for t in curve_pts)
+            parts.append(f'<polyline fill="none" stroke="#1a202c" stroke-width="1.8" points="{mid_d}"/>')
+            parts.append(f'<polyline fill="none" stroke="#4a5568" stroke-width="1.1" stroke-dasharray="4,3" points="{lo_d}"/>')
+            parts.append(f'<polyline fill="none" stroke="#4a5568" stroke-width="1.1" stroke-dasharray="4,3" points="{hi_d}"/>')
+
+    parts.append(
+        f'<text x="{pad_l + plot_w / 2:.1f}" y="{height - 8}" text-anchor="middle" font-size="11" fill="#2d3748">'
+        f'log10(mean relative abundance) [{xmin:.2f} .. {xmax:.2f}]</text>'
+    )
+    parts.append(
+        f'<text x="14" y="{pad_t + plot_h / 2:.1f}" text-anchor="middle" font-size="11" fill="#2d3748" '
+        f'transform="rotate(-90 14 {pad_t + plot_h / 2:.1f})">Observed occupancy</text>'
+    )
+    parts.append("</svg>")
+    return "\n".join(parts)
 
 
 def _svg_bar_chart(title: str, items: list[tuple[str, float, str]]) -> str:
@@ -882,9 +1222,18 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             if mg_rows
             else ""
         )
+        volcano_svg = ""
+        res_tsv_info = (d.get("artifacts") or {}).get("results_tsv") or {}
+        if isinstance(res_tsv_info, dict) and res_tsv_info.get("path"):
+            volcano_svg = _svg_volcano_plot(
+                f"Volcano plot ({d.get('prefix') or dapath.stem})",
+                Path(res_tsv_info["path"]),
+                float(d.get("alpha") or 0.05),
+            )
         sections.append(
             f"<h3>Differential abundance ({_esc(d.get('prefix') or dapath.stem)})</h3>\n"
             f"{_source_line(ws, dapath, sha)}\n"
+            f"{volcano_svg}\n"
             "<table><thead><tr><th>Method</th><th>Group</th><th>Comparison</th>"
             "<th>Alpha</th><th>Taxa tested</th><th>Below alpha</th>"
             "<th>Up / Down</th></tr></thead><tbody><tr>"
@@ -1335,6 +1684,270 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"Below alpha: {_esc(d.get('targets_below_alpha'))}</p>\n"
             "<table><thead><tr><th>Target</th><th>Test</th><th>Stat</th><th>p</th><th>q</th></tr></thead>"
             f"<tbody>{res_rows}</tbody></table>"
+        )
+
+    for dppath in by_kind.get("decontam_py", []):
+        artifact_count += 1
+        d = json.loads(dppath.read_text(encoding="utf-8"))
+        sha = sha256_file(dppath)
+        bp = d.get("blank_profile") or {}
+        imp_bars = [
+            (str(r.get("sample_id")), float(r.get("reads_removed_pct") or 0.0), "%")
+            for r in (d.get("sample_impact") or [])[:15]
+        ]
+        flag_rows = "".join(
+            f"<tr><td>{_code(r.get('feature_id'))}</td><td>{_esc(r.get('prevalence_pos'))}</td>"
+            f"<td>{_esc(r.get('prevalence_neg'))}</td><td>{_esc(r.get('p_freq'))}</td>"
+            f"<td>{_esc(r.get('p_prev'))}</td><td>{_esc(r.get('p_score'))}</td></tr>"
+            for r in (d.get("flagged_features") or [])[:30]
+        )
+        flag_tbl = (
+            "<table><thead><tr><th>Feature</th><th>Prev (bio)</th><th>Prev (ctrl)</th>"
+            "<th>p_freq</th><th>p_prev</th><th>p_score</th></tr></thead>"
+            f"<tbody>{flag_rows}</tbody></table>"
+            if flag_rows
+            else "<p>Flagged features count: 0.</p>"
+        )
+        sections.append(
+            f"<h3>Pure-Python decontamination audit ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, dppath, sha)}\n"
+            f"<p>Method: {_code(d.get('method'))} | Mode: {_code(d.get('mode'))} | "
+            f"Threshold: {_esc(d.get('threshold'))} | "
+            f"Flagged: {_esc(d.get('features_flagged_contaminant'))}/{_esc(d.get('features_total'))} "
+            f"({_esc(d.get('flagged_pct'))}%) | Active controls: {_esc(bp.get('n_controls_nonzero'))} | "
+            f"Bio reads in control features: {_esc(bp.get('biological_reads_in_control_features_pct'))}%</p>\n"
+            f"{_svg_bar_chart('Reads removed per sample (%)', imp_bars)}\n{flag_tbl}"
+        )
+
+    for ctpath in by_kind.get("collapse_taxa", []):
+        artifact_count += 1
+        d = json.loads(ctpath.read_text(encoding="utf-8"))
+        sha = sha256_file(ctpath)
+        top_bars = [
+            (str(r.get("taxon"))[-32:], round(float(r.get("mean_rel_abund") or 0.0) * 100.0, 2), "%")
+            for r in (d.get("top_taxa") or [])[:12]
+        ]
+        top_rows = "".join(
+            f"<tr><td>{_code(r.get('taxon'))}</td><td>{_esc(r.get('features_merged'))}</td>"
+            f"<td>{_esc(r.get('total_reads'))}</td><td>{_esc(r.get('mean_rel_abund'))}</td>"
+            f"<td>{_esc(r.get('prevalence'))}</td></tr>"
+            for r in (d.get("top_taxa") or [])[:20]
+        )
+        rel_art = (d.get("artifacts") or {}).get("collapsed_relabund_tsv") or {}
+        stacked_svg = (
+            _svg_stacked_taxa_barplot(
+                f"Per-sample stacked composition ({d.get('rank')})",
+                Path(rel_art["path"]),
+            )
+            if isinstance(rel_art, dict) and rel_art.get("path")
+            else ""
+        )
+        sections.append(
+            f"<h3>Taxonomic collapse ({_esc(d.get('rank'))}: {_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, ctpath, sha)}\n"
+            f"<p>Features in: {_esc(d.get('features_before'))} | Taxa out: {_esc(d.get('taxa_after'))} | "
+            f"Unclassified mode: {_code(d.get('unclassified_mode'))} | "
+            f"Unclassified reads: {_esc(d.get('unclassified_reads_pct'))}% | "
+            f"Missing taxonomy features: {_esc(d.get('features_missing_taxonomy'))} | "
+            f"Homonym collisions: {_esc(d.get('homonym_collisions_count'))}</p>\n"
+            f"{stacked_svg}\n"
+            f"{_svg_bar_chart('Top collapsed taxa (mean relative abundance %)', top_bars)}\n"
+            "<table><thead><tr><th>Taxon</th><th>Features merged</th><th>Total reads</th>"
+            "<th>Mean rel abund</th><th>Prevalence</th></tr></thead>"
+            f"<tbody>{top_rows}</tbody></table>"
+        )
+
+    for cmpath in by_kind.get("core_microbiome", []):
+        artifact_count += 1
+        d = json.loads(cmpath.read_text(encoding="utf-8"))
+        sha = sha256_file(cmpath)
+        pc = d.get("primary_core") or {}
+        sn = d.get("sloan_neutral") or {}
+        pts = d.get("occupancy_plot_points") or []
+        sloan_svg = _svg_sloan_occupancy(
+            f"Occupancy-abundance & Sloan neutral model ({d.get('prefix')})", pts, sn
+        )
+        heat_svg = _svg_core_heatmap(
+            f"Core grid: taxa count (read mass %) ({d.get('prefix')})", d.get("grid") or []
+        )
+        g_rows = "".join(
+            f"<tr><td>{_esc(r.get('detection_operator'))} {_esc(r.get('detection_threshold'))}</td>"
+            f"<td>&gt;= {_esc(r.get('prevalence_threshold'))}</td>"
+            f"<td>{_esc(r.get('core_taxa_count'))}</td>"
+            f"<td>{_esc(r.get('core_taxa_pct'))}%</td>"
+            f"<td>{_esc(r.get('core_read_mass_pct'))}%</td></tr>"
+            for r in (d.get("grid") or [])
+        )
+        sections.append(
+            f"<h3>Core microbiome &amp; Sloan neutral model ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, cmpath, sha)}\n"
+            f"<p>Primary core (prev &gt;= {_esc(pc.get('prevalence_threshold'))}, "
+            f"det {_esc(pc.get('detection_operator'))} {_esc(pc.get('detection_threshold'))}): "
+            f"{_esc(pc.get('core_taxa_count'))}/{_esc(d.get('features_total'))} "
+            f"({_esc(pc.get('core_read_mass_pct'))}% reads) | "
+            f"Sloan m={_esc(sn.get('migration_rate_m'))}, Nm={_esc(sn.get('Nm_hat'))}, "
+            f"R2={_esc(sn.get('r2_neutral'))}, within 95% PI={_esc(sn.get('taxa_within_95pi_pct'))}%</p>\n"
+            f"{sloan_svg}\n{heat_svg}\n"
+            "<table><thead><tr><th>Detection</th><th>Prevalence</th><th>Core taxa</th>"
+            "<th>Taxa %</th><th>Read mass %</th></tr></thead>"
+            f"<tbody>{g_rows}</tbody></table>"
+        )
+
+    for bapath in by_kind.get("batch_audit", []):
+        artifact_count += 1
+        d = json.loads(bapath.read_text(encoding="utf-8"))
+        sha = sha256_file(bapath)
+        bef = d.get("before") or {}
+        pb = bef.get("permanova_batch") or {}
+        kb = bef.get("kbet_local_mixing") or {}
+        bva = d.get("before_vs_after") or {}
+        pc_bars = [
+            (f"{r.get('pc')} batch eta2", round(float(r.get("eta2_batch") or 0.0) * 100.0, 2), "%")
+            for r in (bef.get("pc_variance_partition") or [])
+        ]
+        pc_rows = "".join(
+            f"<tr><td>{_code(r.get('pc'))}</td><td>{_esc(r.get('variance_explained_pct'))}%</td>"
+            f"<td>{_esc(r.get('eta2_batch'))}</td><td>{_esc(r.get('p_batch'))}</td>"
+            f"<td>{_esc(r.get('eta2_target'))}</td><td>{_esc(r.get('p_target'))}</td></tr>"
+            for r in (bef.get("pc_variance_partition") or [])
+        )
+        after_line = ""
+        if bva:
+            after_line = (
+                f"<p>After adjustment ({_code(bva.get('adjust_mode'))}): "
+                f"R2_batch={_esc(bva.get('r2_batch_after'))} (delta={_esc(bva.get('r2_batch_delta'))}) | "
+                f"Silhouette batch={_esc(bva.get('silhouette_batch_after'))} | "
+                f"kBET rejection={_esc(bva.get('kbet_rejection_after'))}</p>\n"
+            )
+        sections.append(
+            f"<h3>Batch-effect &amp; CLR adjustment audit ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, bapath, sha)}\n"
+            f"<p>Batch col: {_code(d.get('batch_col'))} ({_esc(d.get('batches_count'))} batches) | "
+            f"Target col: {_code(d.get('target_col') or 'none')} | "
+            f"R2_batch={_esc(pb.get('R2'))} (p={_esc(pb.get('p_value'))}) | "
+            f"Silhouette batch={_esc(bef.get('silhouette_batch'))} | "
+            f"kBET rejection={_esc(kb.get('rejection_rate'))} | seed={_esc(d.get('seed'))}</p>\n"
+            f"{after_line}"
+            f"{_svg_bar_chart('PC variance explained by batch (eta2 %)', pc_bars)}\n"
+            "<table><thead><tr><th>PC</th><th>Var %</th><th>eta2 batch</th><th>p batch</th>"
+            "<th>eta2 target</th><th>p target</th></tr></thead>"
+            f"<tbody>{pc_rows}</tbody></table>"
+        )
+
+    for ct2path in by_kind.get("community_types", []):
+        artifact_count += 1
+        d = json.loads(ct2path.read_text(encoding="utf-8"))
+        sha = sha256_file(ct2path)
+        kevals = d.get("k_evaluations") or []
+        sil_bars = [
+            (f"{r.get('method')} k={r.get('k')}", float(r.get("silhouette_mean") or 0.0), "")
+            for r in kevals
+        ]
+        k_rows = "".join(
+            f"<tr><td>{_code(r.get('method'))}</td><td>{_esc(r.get('k'))}</td>"
+            f"<td>{_esc(r.get('silhouette_mean'))}</td><td>{_esc(r.get('calinski_harabasz'))}</td>"
+            f"<td>{_esc(r.get('davies_bouldin'))}</td><td>{_esc(r.get('prediction_strength_mean'))}</td>"
+            f"<td>{_esc(r.get('bootstrap_ari_mean'))}</td><td>{_esc(r.get('min_cluster_size'))}</td></tr>"
+            for r in kevals
+        )
+        sections.append(
+            f"<h3>Community typing &amp; stability audit ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, ct2path, sha)}\n"
+            f"<p>Method: {_code(d.get('method'))} | Metric: {_code((d.get('source') or {}).get('metric'))} | "
+            f"Samples: {_esc(d.get('samples_count'))} | Bootstraps: {_esc(d.get('bootstraps'))} | "
+            f"Seed: {_esc(d.get('seed'))}</p>\n"
+            f"{_svg_bar_chart('Mean silhouette width by k', sil_bars)}\n"
+            "<table><thead><tr><th>Method</th><th>k</th><th>Silhouette</th><th>CH</th>"
+            "<th>DB</th><th>Pred. Strength</th><th>Boot ARI</th><th>Min size</th></tr></thead>"
+            f"<tbody>{k_rows}</tbody></table>"
+        )
+
+    for bmpath in by_kind.get("biomarker_eval", []):
+        artifact_count += 1
+        d = json.loads(bmpath.read_text(encoding="utf-8"))
+        sha = sha256_file(bmpath)
+        disc = d.get("discrimination") or {}
+        cal = d.get("calibration") or {}
+        roc_svg = _svg_roc_and_calibration(
+            f"Biomarker ROC & calibration ({d.get('prefix')})",
+            d.get("roc_curve") or [],
+            d.get("calibration_bins") or [],
+            disc.get("roc_auc"),
+            cal.get("ece"),
+        )
+        c_rows = "".join(
+            f"<tr><td>{_esc(r.get('cutoff'))}</td><td>{_esc(r.get('tp'))}</td><td>{_esc(r.get('fp'))}</td>"
+            f"<td>{_esc(r.get('tn'))}</td><td>{_esc(r.get('fn'))}</td><td>{_esc(r.get('sensitivity'))}</td>"
+            f"<td>{_esc(r.get('specificity'))}</td><td>{_esc(r.get('f1'))}</td><td>{_esc(r.get('mcc'))}</td></tr>"
+            for r in (d.get("cutoffs") or [])
+        )
+        sections.append(
+            f"<h3>Biomarker evaluation &amp; calibration audit ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, bmpath, sha)}\n"
+            f"<p>Samples: {_esc(d.get('n_samples'))} (pos={_esc(d.get('n_positive'))}, neg={_esc(d.get('n_negative'))}) | "
+            f"ROC-AUC={_esc(disc.get('roc_auc'))} (DeLong 95% CI {_esc(disc.get('delong_ci95'))}) | "
+            f"PR-AUC={_esc(disc.get('pr_auc'))} | Brier={_esc(cal.get('brier_score'))} | "
+            f"ECE={_esc(cal.get('ece'))} | seed={_esc(d.get('seed'))}</p>\n"
+            f"{roc_svg}\n"
+            "<table><thead><tr><th>Cutoff</th><th>TP</th><th>FP</th><th>TN</th><th>FN</th>"
+            "<th>Sens</th><th>Spec</th><th>F1</th><th>MCC</th></tr></thead>"
+            f"<tbody>{c_rows}</tbody></table>"
+        )
+
+    for pepath in by_kind.get("pathway_enrich", []):
+        artifact_count += 1
+        d = json.loads(pepath.read_text(encoding="utf-8"))
+        sha = sha256_file(pepath)
+        res_list = d.get("results") or []
+        bars: list[tuple[str, float, str]] = []
+        for r in res_list[:12]:
+            p_raw = r.get("ora_p_value") if r.get("ora_p_value") is not None else r.get("rank_p_value")
+            if p_raw is not None:
+                neg_log10 = round(-math.log10(max(float(p_raw), 1e-300)), 3)
+                bars.append((str(r.get("pathway_id")), neg_log10, ""))
+        p_rows = "".join(
+            f"<tr><td>{_code(r.get('pathway_id'))}</td><td>{_esc(r.get('pathway_name'))}</td>"
+            f"<td>{_esc(r.get('set_size_in_universe'))}</td><td>{_esc(r.get('ora_hits'))}</td>"
+            f"<td>{_esc(r.get('ora_q_value'))}</td><td>{_esc(r.get('rank_biserial_r'))}</td>"
+            f"<td>{_esc(r.get('rank_q_value'))}</td></tr>"
+            for r in res_list[:25]
+        )
+        sections.append(
+            f"<h3>Functional pathway enrichment ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, pepath, sha)}\n"
+            f"<p>Mode: {_code(d.get('mode'))} | Universe features: {_esc(d.get('universe_features_count'))} | "
+            f"Pathways tested: {_esc(d.get('pathways_tested'))} | "
+            f"ORA q&lt;={_esc(d.get('q_threshold'))}: {_esc(d.get('ora_pathways_q_le_threshold'))} | "
+            f"Rank q&lt;={_esc(d.get('q_threshold'))}: {_esc(d.get('rank_pathways_q_le_threshold'))}</p>\n"
+            f"{_svg_bar_chart('Top pathways (-log10 p)', bars)}\n"
+            "<table><thead><tr><th>Pathway</th><th>Name</th><th>In universe</th>"
+            "<th>ORA hits</th><th>ORA q</th><th>Rank-biserial r</th><th>Rank q</th></tr></thead>"
+            f"<tbody>{p_rows}</tbody></table>"
+        )
+
+    for aspath in by_kind.get("assembly", []):
+        artifact_count += 1
+        d = json.loads(aspath.read_text(encoding="utf-8"))
+        sha = sha256_file(aspath)
+        pcts = d.get("interval_pcts") or {}
+        cnts = d.get("interval_counts") or {}
+        bars = [(str(k), float(v), "%") for k, v in sorted(pcts.items())]
+        b_rows = "".join(
+            f"<tr><td>{_code(k)}</td><td>{_esc(cnts.get(k))}</td><td>{_esc(v)}%</td></tr>"
+            for k, v in sorted(pcts.items())
+        )
+        rc_sum = d.get("rc_bray_summary") or {}
+        bn_sum = d.get("beta_nti_summary") or {}
+        sections.append(
+            f"<h3>Ecological assembly null models ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, aspath, sha)}\n"
+            f"<p>Pairs: {_esc(d.get('pairs_count'))} | Null reps: {_esc(d.get('null_reps'))} | "
+            f"Seed: {_esc(d.get('seed'))} | RC_bray median={_esc(rc_sum.get('median'))} | "
+            f"betaNTI median={_esc(bn_sum.get('median') if bn_sum else 'n/a')} | "
+            f"Cutoffs: |betaNTI|&gt;{_esc(d.get('beta_nti_cutoff'))}, |RC_bray|&gt;{_esc(d.get('rc_cutoff'))}</p>\n"
+            f"{_svg_bar_chart('Pairwise null-model interval share (%)', bars)}\n"
+            "<table><thead><tr><th>Interval bucket</th><th>Pairs</th><th>Share (%)</th></tr></thead>"
+            f"<tbody>{b_rows}</tbody></table>"
         )
 
     return sections, artifact_count

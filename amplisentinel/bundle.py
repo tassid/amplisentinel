@@ -231,6 +231,83 @@ _BIBTEX_CATALOG: dict[str, str] = {
         "  pages = {209--220}\n"
         "}\n"
     ),
+    "davis2018decontam": (
+        "@article{davis2018decontam,\n"
+        "  author = {Davis, Nicole M. and Proctor, Diana M. and Holmes, Susan P. and Relman, David A. and Callahan, Benjamin J.},\n"
+        "  title = {Simple statistical identification and removal of contaminant sequences in marker-gene and metagenomics data},\n"
+        "  journal = {Microbiome},\n"
+        "  year = {2018},\n"
+        "  volume = {6},\n"
+        "  pages = {226},\n"
+        "  doi = {10.1186/s40168-018-0605-2}\n"
+        "}\n"
+    ),
+    "sloan2006neutral": (
+        "@article{sloan2006neutral,\n"
+        "  author = {Sloan, William T. and Lunn, Mary and Woodcock, Stephen and Head, Ian M. and Nee, Sean and Curtis, Thomas P.},\n"
+        "  title = {Quantifying the roles of immigration and chance in shaping prokaryote community structure},\n"
+        "  journal = {Environmental Microbiology},\n"
+        "  year = {2006},\n"
+        "  volume = {8},\n"
+        "  pages = {732--740},\n"
+        "  doi = {10.1111/j.1462-2920.2005.00956.x}\n"
+        "}\n"
+    ),
+    "buttner2019kbet": (
+        "@article{buttner2019kbet,\n"
+        "  author = {Buttner, Maren and Miao, Zhichao and Wolf, F. Alexander and Teichmann, Sarah A. and Theis, Fabian J.},\n"
+        "  title = {A test metric for assessing single-cell RNA-seq batch correction},\n"
+        "  journal = {Nature Methods},\n"
+        "  year = {2019},\n"
+        "  volume = {16},\n"
+        "  pages = {43--49},\n"
+        "  doi = {10.1038/s41592-018-0254-1}\n"
+        "}\n"
+    ),
+    "koren2013enterotypes": (
+        "@article{koren2013enterotypes,\n"
+        "  author = {Koren, Omry and Knights, Dan and Gonzalez, Antonio and Waldron, Levi and Segata, Nicola and Knight, Rob and Huttenhower, Curtis and Ley, Ruth E.},\n"
+        "  title = {A guide to enterotypes across the human body: meta-analysis of microbial community structures in human microbiome datasets},\n"
+        "  journal = {PLOS Computational Biology},\n"
+        "  year = {2013},\n"
+        "  volume = {9},\n"
+        "  pages = {e1002863},\n"
+        "  doi = {10.1371/journal.pcbi.1002863}\n"
+        "}\n"
+    ),
+    "delong1988roc": (
+        "@article{delong1988roc,\n"
+        "  author = {DeLong, Elizabeth R. and DeLong, David M. and Clarke-Pearson, Daniel L.},\n"
+        "  title = {Comparing the areas under two or more correlated receiver operating characteristic curves: a nonparametric approach},\n"
+        "  journal = {Biometrics},\n"
+        "  year = {1988},\n"
+        "  volume = {44},\n"
+        "  pages = {837--845},\n"
+        "  doi = {10.2307/2531595}\n"
+        "}\n"
+    ),
+    "subramanian2005gsea": (
+        "@article{subramanian2005gsea,\n"
+        "  author = {Subramanian, Aravind and others},\n"
+        "  title = {Gene set enrichment analysis: a knowledge-based approach for interpreting genome-wide expression profiles},\n"
+        "  journal = {Proceedings of the National Academy of Sciences},\n"
+        "  year = {2005},\n"
+        "  volume = {102},\n"
+        "  pages = {15545--15550},\n"
+        "  doi = {10.1073/pnas.0506580102}\n"
+        "}\n"
+    ),
+    "stegen2013assembly": (
+        "@article{stegen2013assembly,\n"
+        "  author = {Stegen, James C. and Lin, Xueju and Fredrickson, Jim K. and Chen, Xingyuan and Kennedy, David W. and Murray, Christopher J. and Rockhold, Mark L. and Konopka, Allan},\n"
+        "  title = {Quantifying community assembly processes and identifying features that impose them},\n"
+        "  journal = {The ISME Journal},\n"
+        "  year = {2013},\n"
+        "  volume = {7},\n"
+        "  pages = {2069--2079},\n"
+        "  doi = {10.1038/ismej.2013.93}\n"
+        "}\n"
+    ),
 }
 
 
@@ -308,6 +385,21 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
         keys.add("legendre1999dbrda")
     if "mantel_recorded" in event_types:
         keys.add("mantel1967")
+    if {"decontam_recorded", "decontam_py_recorded"} & event_types:
+        keys.add("davis2018decontam")
+    if "core_microbiome_recorded" in event_types:
+        keys.add("sloan2006neutral")
+    if "batch_audited" in event_types:
+        keys.add("buttner2019kbet")
+        keys.add("aitchison1986compositional")
+    if "community_types_recorded" in event_types:
+        keys.add("koren2013enterotypes")
+    if "biomarker_evaluated" in event_types:
+        keys.add("delong1988roc")
+    if "pathway_enriched" in event_types:
+        keys.add("subramanian2005gsea")
+    if "assembly_recorded" in event_types:
+        keys.add("stegen2013assembly")
 
     return sorted(keys)
 

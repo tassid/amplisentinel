@@ -235,6 +235,38 @@ def build_server(ws: Workspace):
     def longitudinal_report() -> dict[str, Any]:
         return q.longitudinal_report(ws)
 
+    @server.tool(annotations=ro, description="Pure-Python decontamination audit (Davis et al. frequency/prevalence/combined p-values, blank-profile overlap and per-sample read removal). Optional prefix.")
+    def decontam_py_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.decontam_py_report, prefix)
+
+    @server.tool(annotations=ro, description="Taxonomic rank collapse audit (collapsed taxon counts, tracked unclassified read mass, homonym collisions and SHA-256 outputs). Optional prefix.")
+    def collapse_taxa_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.collapse_taxa_report, prefix)
+
+    @server.tool(annotations=ro, description="Core microbiome prevalence-detection grid, group-stratified shared/exclusive core and Sloan neutral model fit (m, Nm, R2, 95% PI bands). Optional prefix.")
+    def core_microbiome_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.core_microbiome_report, prefix)
+
+    @server.tool(annotations=ro, description="Batch-effect diagnostics and CLR batch adjustment audit (Aitchison PERMANOVA R2, PC/taxon eta2, silhouette, kBET local mixing and before/after delta). Optional prefix.")
+    def batch_audit_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.batch_audit_report, prefix)
+
+    @server.tool(annotations=ro, description="Community typing / enterotype clustering audit across declared k (PAM/Ward, silhouette, Calinski-Harabasz, Davies-Bouldin, prediction strength, bootstrap ARI). Optional prefix.")
+    def community_types_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.community_types_report, prefix)
+
+    @server.tool(annotations=ro, description="Out-of-fold binary biomarker evaluation and calibration audit (ROC-AUC DeLong/bootstrap 95% CI, PR-AUC, Brier, ECE, per-cutoff confusion counts and per-study metrics). Optional prefix.")
+    def biomarker_eval_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.biomarker_eval_report, prefix)
+
+    @server.tool(annotations=ro, description="Functional pathway enrichment audit (ORA hypergeometric + rank-biserial Mann-Whitney U with BH FDR and leading-edge features over KEGG/GMT/TSV sets). Optional prefix.")
+    def pathway_enrich_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.pathway_enrich_report, prefix)
+
+    @server.tool(annotations=ro, description="Ecological assembly null models (deterministic Raup-Crick Bray-Curtis RC_bray and optional phylogenetic betaNTI z-scores, quantiles and cutoff tallies). Optional prefix.")
+    def assembly_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.assembly_report, prefix)
+
     @server.tool(annotations=ro, description="Deterministic leave-one-project-out ML cross-validation folds.")
     def folds() -> dict[str, Any]:
         return q.folds(ws)

@@ -95,6 +95,22 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
         "single_class_test_folds_max",
         "min_class_count_min",
     ),
+    "decontam_py": (
+        "flagged_pct_max",
+        "biological_reads_removed_pct_median_max",
+        "zero_total_controls_max",
+    ),
+    "batch_audit": (
+        "r2_batch_max",
+        "silhouette_batch_max",
+        "kbet_rejection_max",
+    ),
+    "biomarker_eval": (
+        "roc_auc_min",
+        "pr_auc_min",
+        "brier_score_max",
+        "ece_max",
+    ),
 }
 
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")

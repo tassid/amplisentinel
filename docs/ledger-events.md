@@ -77,6 +77,14 @@ documented here when their stage lands.
 | `ml_trained` | `amplisentinel train` | `run` (`ml`), `seed`, `source_qza_uuid`, `folds_sha256`, `versions`, `metrics`, `artifacts` (`shap_values`, `tsne_coords`), `mlflow`, `manifest` |
 | `ui_command` | `amplisentinel ui` (button) | `job`, `argv` (literal command), `log` (path), `run` (or null); actor `human` |
 | `ui_command_finished` | `amplisentinel ui` | `job`, `argv`, `exit_code`, `log` (path and sha256), `run` |
+| `decontam_py_recorded` | `amplisentinel decontam-py` | `prefix`, `method`, `mode`, `threshold`, `batch_col`, `batch_combine`, `samples_active_nonzero`, `n_controls_nonzero`, `features_total`, `features_flagged_contaminant`, `features_retained`, `table`, `metadata`, `artifacts`, `metrics` |
+| `taxa_collapsed` | `amplisentinel collapse-taxa` | `prefix`, `rank`, `unclassified_mode`, `label_mode`, `target_scheme`, `samples_count`, `features_before`, `taxa_after`, `unclassified_reads_pct`, `read_mass_conservation_abs_error`, `table`, `taxonomy`, `artifacts`, `metrics` |
+| `core_microbiome_recorded` | `amplisentinel core-microbiome` | `prefix`, `seed`, `samples_active_nonzero`, `features_total`, `primary_core_prevalence`, `primary_core_detection`, `primary_core_taxa_count`, `primary_core_read_mass_pct`, `sloan_fitted`, `sloan_m`, `sloan_r2`, `group_col`, `table`, `artifacts`, `metrics` |
+| `batch_audited` | `amplisentinel batch-audit` | `prefix`, `seed`, `batch_col`, `target_col`, `adjust_mode`, `samples_analyzed`, `batches_count`, `r2_batch_before`, `r2_batch_after`, `silhouette_batch_before`, `kbet_rejection_before`, `table`, `metadata`, `artifacts`, `metrics` |
+| `community_types_recorded` | `amplisentinel community-types` | `prefix`, `seed`, `method`, `metric`, `k_values`, `samples_count`, `bootstraps`, `source`, `artifacts`, `metrics` |
+| `biomarker_evaluated` | `amplisentinel biomarker-eval` | `prefix`, `seed`, `n_samples`, `n_positive`, `n_negative`, `roc_auc`, `pr_auc`, `brier_score`, `ece`, `study_col`, `predictions`, `artifacts`, `metrics` |
+| `pathway_enriched` | `amplisentinel pathway-enrich` | `prefix`, `mode`, `library`, `universe_features_count`, `pathways_tested`, `ora_selected_features_count`, `ora_pathways_q_le_threshold`, `rank_pathways_q_le_threshold`, `stats_table`, `artifacts`, `metrics` |
+| `assembly_recorded` | `amplisentinel assembly` | `prefix`, `seed`, `null_reps`, `has_phylogeny`, `samples_active_nonzero`, `pairs_count`, `beta_nti_cutoff`, `rc_cutoff`, `interval_counts`, `table`, `tree`, `artifacts`, `metrics` |
 
 ## Notes
 

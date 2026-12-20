@@ -59,6 +59,14 @@ BIOINFO_TOOL_NAMES = {
     "db_rda_report",
     "mantel_report",
     "longitudinal_report",
+    "decontam_py_report",
+    "collapse_taxa_report",
+    "core_microbiome_report",
+    "batch_audit_report",
+    "community_types_report",
+    "biomarker_eval_report",
+    "pathway_enrich_report",
+    "assembly_report",
 }
 
 
@@ -112,6 +120,14 @@ def _populate_bioinfo_ws(tmp_path, name: str, run: str) -> Workspace:
         "db_rda.json": {"workspace_tag": name, "R2": 0.42},
         "mantel.json": {"workspace_tag": name, "mantel_r": 0.71},
         "longitudinal.json": {"workspace_tag": name, "design": "paired"},
+        "decontam_py.json": {"workspace_tag": name, "method": "prevalence"},
+        "collapse_taxa_genus.json": {"workspace_tag": name, "rank": "genus"},
+        "core_microbiome.json": {"workspace_tag": name, "seed": 42},
+        "batch_audit.json": {"workspace_tag": name, "batch_col": "study"},
+        "community_types.json": {"workspace_tag": name, "method": "pam"},
+        "biomarker_eval.json": {"workspace_tag": name, "n_samples": 40},
+        "pathway_enrich.json": {"workspace_tag": name, "mode": "both"},
+        "assembly.json": {"workspace_tag": name, "null_reps": 19},
     }
     for fname, payload in artifacts.items():
         (ws.metrics_dir / fname).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
@@ -149,7 +165,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         tools = await srv_a.list_tools()
         names = {t.name for t in tools}
         assert BIOINFO_TOOL_NAMES.issubset(names)
-        assert len(tools) == 48
+        assert len(tools) == 56
 
         forbidden_param_names = ("path", "file", "dir", "folder")
         opinion_words = ("recommend", "suspicious", "should ", "optimal", "best choice")
@@ -214,6 +230,14 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
             ("db_rda_report", {}, "db_rda", "cervical"),
             ("mantel_report", {}, "mantel", "cervical"),
             ("longitudinal_report", {}, "longitudinal", "cervical"),
+            ("decontam_py_report", {}, "decontam_py", "cervical"),
+            ("collapse_taxa_report", {}, "collapse_taxa", "cervical"),
+            ("core_microbiome_report", {}, "core_microbiome", "cervical"),
+            ("batch_audit_report", {}, "batch_audit", "cervical"),
+            ("community_types_report", {}, "community_types", "cervical"),
+            ("biomarker_eval_report", {}, "biomarker_eval", "cervical"),
+            ("pathway_enrich_report", {}, "pathway_enrich", "cervical"),
+            ("assembly_report", {}, "assembly", "cervical"),
         ]
         for tool_name, args, data_key, expected_tag in checks:
             out = await call_json(srv_a, tool_name, args)
@@ -230,7 +254,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         # bioinfo_catalog lists all recorded bioinformatics artifacts and excludes run_metrics (P1.json)
         cat_a = await call_json(srv_a, "bioinfo_catalog", {})
         assert cat_a["workspace"] == "cervical"
-        assert cat_a["total_artifacts"] == 43  # 41 metrics + refdb + folds
+        assert cat_a["total_artifacts"] == 51  # 49 metrics + refdb + folds
         stems = {a["stem"] for a in cat_a["artifacts"]}
         assert "P1" not in stems
         assert {"permdisp", "alpha", "beta_aitchison", "clr_v4", "functional_amr", "refdb", "folds"}.issubset(stems)
@@ -312,6 +336,14 @@ def test_bioinfo_mcp_empty_workspace_returns_missing_sources(tmp_path):
             ("db_rda_report", {}, "db_rda"),
             ("mantel_report", {}, "mantel"),
             ("longitudinal_report", {}, "longitudinal"),
+            ("decontam_py_report", {}, "decontam_py"),
+            ("collapse_taxa_report", {}, "collapse_taxa"),
+            ("core_microbiome_report", {}, "core_microbiome"),
+            ("batch_audit_report", {}, "batch_audit"),
+            ("community_types_report", {}, "community_types"),
+            ("biomarker_eval_report", {}, "biomarker_eval"),
+            ("pathway_enrich_report", {}, "pathway_enrich"),
+            ("assembly_report", {}, "assembly"),
         ]:
             res = json.loads((await srv.call_tool(tool_name, args)).content[0].text)
             assert res[key] is None
@@ -359,6 +391,22 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
         q.functional_report(ws, prefix=bad_token)
     with pytest.raises(q.QueryError):
         q.bio_export_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.decontam_py_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.collapse_taxa_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.core_microbiome_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.batch_audit_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.community_types_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.biomarker_eval_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.pathway_enrich_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
+        q.assembly_report(ws, prefix=bad_token)
 
     async def go():
         for tool_name, param in [
@@ -367,6 +415,14 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
             ("diff_abund_report", "prefix"),
             ("functional_report", "prefix"),
             ("bio_export_report", "prefix"),
+            ("decontam_py_report", "prefix"),
+            ("collapse_taxa_report", "prefix"),
+            ("core_microbiome_report", "prefix"),
+            ("batch_audit_report", "prefix"),
+            ("community_types_report", "prefix"),
+            ("biomarker_eval_report", "prefix"),
+            ("pathway_enrich_report", "prefix"),
+            ("assembly_report", "prefix"),
         ]:
             with pytest.raises(McpToolError):
                 await srv.call_tool(tool_name, {param: bad_token})

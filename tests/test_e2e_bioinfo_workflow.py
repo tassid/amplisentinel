@@ -190,7 +190,14 @@ def test_full_multistudy_bioinformatics_pipeline_end_to_end(tmp_path, capsys):
         "--seed", "42",
     )
 
-    # 5. Interoperability export + doctor + bioinfo dry-run rules + HTML report + RO-Crate bundle
+    # 5. Phase 2 deepening: collapse-taxa, core-microbiome, batch-audit, community-types, assembly
+    run_cli("collapse-taxa", "--table", str(table_path), "--taxonomy", str(tax_path), "--rank", "genus", "--harmonize", "gtdb")
+    run_cli("core-microbiome", "--table", str(table_path), "--metadata", str(meta_path), "--group-col", "treatment", "--seed", "42")
+    run_cli("batch-audit", "--table", str(table_path), "--metadata", str(meta_path), "--batch-col", "study", "--target-col", "treatment", "--adjust", "clr_center", "--permutations", "29", "--seed", "42")
+    run_cli("community-types", "--table", str(table_path), "--metric", "jsd", "--method", "pam", "--k-range", "2..3", "--bootstraps", "10", "--ps-splits", "5", "--seed", "42")
+    run_cli("assembly", "--table", str(table_path), "--metadata", str(meta_path), "--group-col", "treatment", "--null-reps", "19", "--seed", "42")
+
+    # 6. Interoperability export + doctor + bioinfo dry-run rules + HTML report + RO-Crate bundle
     run_cli(
         "bio-export",
         "--table", str(table_path),
@@ -214,7 +221,7 @@ def test_full_multistudy_bioinformatics_pipeline_end_to_end(tmp_path, capsys):
     # 7. Inspect produced RO-Crate ZIP and HTML report
     bundle_meta = json.loads((ws.metrics_dir / "bundle.json").read_text(encoding="utf-8"))
     assert bundle_meta["excluded_raw_files_count"] == 1
-    assert {"anderson2001permanova", "anderson2006permdisp", "lin2024ancombc2", "legendre1999dbrda", "mantel1967", "mcdonald2012biom"}.issubset(
+    assert {"anderson2001permanova", "anderson2006permdisp", "lin2024ancombc2", "legendre1999dbrda", "mantel1967", "mcdonald2012biom", "sloan2006neutral", "buttner2019kbet", "koren2013enterotypes", "stegen2013assembly"}.issubset(
         set(bundle_meta["citations_keys"])
     )
     with zipfile.ZipFile(bundle_meta["bundle"]["path"], "r") as zf:

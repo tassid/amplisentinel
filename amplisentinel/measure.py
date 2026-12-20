@@ -556,6 +556,54 @@ def evaluate_bioinfo_rules(
         if cb.get("min_class_count") is not None:
             _add_metric(values, rules, "ml_audit.min_class_count", float(cb["min_class_count"]), "samples", ml_src)
 
+    dp_data, dp_src = _load("decontam_py.json")
+    if dp_data:
+        if dp_data.get("flagged_pct") is not None:
+            _add_metric(values, rules, "decontam_py.flagged_pct", float(dp_data["flagged_pct"]), "%", dp_src)
+        if dp_data.get("biological_reads_removed_pct_median") is not None:
+            _add_metric(
+                values,
+                rules,
+                "decontam_py.biological_reads_removed_pct_median",
+                float(dp_data["biological_reads_removed_pct_median"]),
+                "%",
+                dp_src,
+            )
+        if isinstance(dp_data.get("zero_total_controls"), list):
+            _add_metric(
+                values,
+                rules,
+                "decontam_py.zero_total_controls",
+                float(len(dp_data["zero_total_controls"])),
+                "controls",
+                dp_src,
+            )
+
+    ba_data, ba_src = _load("batch_audit.json")
+    if ba_data:
+        bef = ba_data.get("before") or {}
+        r2_b = (bef.get("permanova_batch") or {}).get("R2")
+        if r2_b is not None:
+            _add_metric(values, rules, "batch_audit.r2_batch", float(r2_b), "R2", ba_src)
+        if bef.get("silhouette_batch") is not None:
+            _add_metric(values, rules, "batch_audit.silhouette_batch", float(bef["silhouette_batch"]), "score", ba_src)
+        kbet_r = (bef.get("kbet_local_mixing") or {}).get("rejection_rate")
+        if kbet_r is not None:
+            _add_metric(values, rules, "batch_audit.kbet_rejection", float(kbet_r), "rate", ba_src)
+
+    bm_data, bm_src = _load("biomarker_eval.json")
+    if bm_data:
+        disc = bm_data.get("discrimination") or {}
+        cal = bm_data.get("calibration") or {}
+        if disc.get("roc_auc") is not None:
+            _add_metric(values, rules, "biomarker_eval.roc_auc", float(disc["roc_auc"]), "AUC", bm_src)
+        if disc.get("pr_auc") is not None:
+            _add_metric(values, rules, "biomarker_eval.pr_auc", float(disc["pr_auc"]), "AUC", bm_src)
+        if cal.get("brier_score") is not None:
+            _add_metric(values, rules, "biomarker_eval.brier_score", float(cal["brier_score"]), "Brier", bm_src)
+        if cal.get("ece") is not None:
+            _add_metric(values, rules, "biomarker_eval.ece", float(cal["ece"]), "ECE", bm_src)
+
     violations = [
         {
             "metric": k,

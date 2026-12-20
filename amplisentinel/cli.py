@@ -18,16 +18,23 @@ from pathlib import Path
 from . import (
     __version__,
     alpha_lmm,
+    assembly,
     asv_search,
+    batch_audit,
     between,
     bio_export,
+    biomarker_eval,
     bundle,
+    collapse_taxa,
+    community_types,
     compositional,
     confounders,
     cooccurrence,
+    core_microbiome,
     da_consensus,
     deblur,
     decontam,
+    decontam_py,
     diff_abund,
     diversity,
     doctor,
@@ -46,6 +53,7 @@ from . import (
     ml,
     ml_audit,
     ordination,
+    pathway_enrich,
     permdisp,
     phylo,
     power,
@@ -245,6 +253,14 @@ def cmd_show(args) -> int:
         "db-rda": lambda: q.db_rda_report(ws),
         "mantel": lambda: q.mantel_report(ws),
         "longitudinal": lambda: q.longitudinal_report(ws),
+        "decontam-py": lambda: q.decontam_py_report(ws, args.arg),
+        "collapse-taxa": lambda: q.collapse_taxa_report(ws, args.arg),
+        "core-microbiome": lambda: q.core_microbiome_report(ws, args.arg),
+        "batch-audit": lambda: q.batch_audit_report(ws, args.arg),
+        "community-types": lambda: q.community_types_report(ws, args.arg),
+        "biomarker-eval": lambda: q.biomarker_eval_report(ws, args.arg),
+        "pathway-enrich": lambda: q.pathway_enrich_report(ws, args.arg),
+        "assembly": lambda: q.assembly_report(ws, args.arg),
         "folds": lambda: q.folds(ws),
     }[args.what]
     try:
@@ -1380,6 +1396,274 @@ def cmd_longitudinal(args) -> int:
     return 0
 
 
+def cmd_decontam_py(args) -> int:
+    ws = _ws(args)
+    neg_vals = [v.strip() for v in args.neg_value.split(",") if v.strip()] if args.neg_value else None
+    try:
+        res = decontam_py.run_decontam_py(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            method=args.method,
+            sample_col=args.sample_col,
+            neg_col=args.neg_col,
+            neg_values=neg_vals,
+            conc_col=args.conc_col,
+            batch_col=args.batch_col,
+            batch_combine=args.batch_combine,
+            threshold=args.threshold,
+            threshold_freq=args.threshold_freq,
+            threshold_prev=args.threshold_prev,
+            not_contaminant=args.not_contaminant,
+            normalize=not args.no_normalize,
+            prev_test=args.prev_test,
+            drop_controls=args.drop_controls,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except decontam_py.DecontamPyRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"decontam-py (method={res['method']}  mode={res['mode']}  threshold={res['threshold']}): "
+        f"features={res['features_total']}  contaminantes={res['features_flagged_contaminant']}  "
+        f"retidos={res['features_retained']}  controles_ativos={res['blank_profile']['n_controls_nonzero']}"
+    )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_collapse_taxa(args) -> int:
+    ws = _ws(args)
+    try:
+        res = collapse_taxa.run_collapse_taxa(
+            ws,
+            table_path=Path(args.table),
+            taxonomy_path=Path(args.taxonomy),
+            rank=args.rank,
+            unclassified_mode=args.unclassified_mode,
+            label_mode=args.label_mode,
+            target_scheme=args.harmonize,
+            synonyms_path=Path(args.synonyms) if args.synonyms else None,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except collapse_taxa.CollapseTaxaRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"collapse-taxa (rank={res['rank']}  unclassified_mode={res['unclassified_mode']}): "
+        f"features_in={res['features_before']}  taxa_out={res['taxa_after']}  "
+        f"unclassified_reads_pct={res['unclassified_reads_pct']}%"
+    )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_core_microbiome(args) -> int:
+    ws = _ws(args)
+    try:
+        res = core_microbiome.run_core_microbiome(
+            ws,
+            table_path=Path(args.table),
+            prevalences=args.prevalences,
+            detections=args.detections,
+            core_prevalence=args.core_prevalence,
+            core_detection=args.core_detection,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            sample_col=args.sample_col,
+            bootstraps=args.bootstraps,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except core_microbiome.CoreMicrobiomeRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    pc = res["primary_core"]
+    sn = res["sloan_neutral"]
+    print(
+        f"core-microbiome (prev>={pc['prevalence_threshold']}  det{pc['detection_operator']}{pc['detection_threshold']}): "
+        f"core={pc['core_taxa_count']}/{res['features_total']} ({pc['core_read_mass_pct']}% leituras)  "
+        f"sloan_m={sn.get('migration_rate_m')}  sloan_R2={sn.get('r2_neutral')}"
+    )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_batch_audit(args) -> int:
+    ws = _ws(args)
+    try:
+        res = batch_audit.run_batch_audit(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            batch_col=args.batch_col,
+            target_col=args.target_col,
+            sample_col=args.sample_col,
+            min_prevalence=args.min_prevalence,
+            pseudocount=args.pseudocount,
+            zero_method=args.zero_method,
+            adjust=args.adjust,
+            k_neighbors=args.k_neighbors,
+            permutations=args.permutations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except batch_audit.BatchAuditRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    bef = res["before"]
+    pb = bef["permanova_batch"]
+    kb = bef["kbet_local_mixing"]
+    print(
+        f"batch-audit (batch={res['batch_col']}  adjust={res['adjust_mode']}  seed={res['seed']}): "
+        f"R2_batch={pb.get('R2')}  p={pb.get('p_value')}  sil_batch={bef.get('silhouette_batch')}  "
+        f"kBET_rej={kb.get('rejection_rate')}"
+    )
+    if res.get("before_vs_after"):
+        bva = res["before_vs_after"]
+        print(
+            f"  after ({bva['adjust_mode']}): R2_batch={bva['r2_batch_after']} "
+            f"(delta={bva['r2_batch_delta']})  kBET_rej={bva['kbet_rejection_after']}"
+        )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_community_types(args) -> int:
+    ws = _ws(args)
+    try:
+        res = community_types.run_community_types(
+            ws,
+            table_path=Path(args.table) if args.table else None,
+            dist_path=Path(args.dist) if args.dist else None,
+            metric=args.metric,
+            method=args.method,
+            k_range=args.k_range,
+            pseudocount=args.pseudocount,
+            bootstraps=args.bootstraps,
+            ps_splits=args.ps_splits,
+            seed=args.seed,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            sample_col=args.sample_col,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except community_types.CommunityTypesRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"community-types (method={res['method']}  metric={res['source']['metric']}  "
+        f"k={res['k_values']}  seed={res['seed']}):"
+    )
+    for row in res["k_evaluations"]:
+        print(
+            f"  {row['method']} k={row['k']}: sil={row['silhouette_mean']}  CH={row['calinski_harabasz']}  "
+            f"DB={row['davies_bouldin']}  PS={row['prediction_strength_mean']}  "
+            f"boot_ARI={row['bootstrap_ari_mean']}"
+        )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_biomarker_eval(args) -> int:
+    ws = _ws(args)
+    try:
+        res = biomarker_eval.run_biomarker_eval(
+            ws,
+            predictions_path=Path(args.predictions),
+            y_true_col=args.y_true_col,
+            y_prob_col=args.y_prob_col,
+            positive_label=args.positive_label,
+            study_col=args.study_col,
+            cutoffs=args.cutoffs,
+            n_bins=args.n_bins,
+            bootstraps=args.bootstraps,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except biomarker_eval.BiomarkerEvalRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    disc = res["discrimination"]
+    cal = res["calibration"]
+    print(
+        f"biomarker-eval (n={res['n_samples']}  pos={res['n_positive']}  neg={res['n_negative']}  seed={res['seed']}): "
+        f"ROC_AUC={disc['roc_auc']} (DeLong 95% CI {disc['delong_ci95']})  PR_AUC={disc['pr_auc']}  "
+        f"Brier={cal['brier_score']}  ECE={cal['ece']}"
+    )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_pathway_enrich(args) -> int:
+    ws = _ws(args)
+    lib = None if (args.library or "").lower() == "none" else args.library
+    try:
+        res = pathway_enrich.run_pathway_enrich(
+            ws,
+            stats_path=Path(args.stats),
+            mode=args.mode,
+            feature_col=args.feature_col,
+            score_col=args.score_col,
+            q_col=args.q_col,
+            q_threshold=args.q_threshold,
+            min_abs_score=args.min_abs_score,
+            library=lib,
+            gmt_path=Path(args.gmt) if args.gmt else None,
+            gene_sets_tsv=Path(args.gene_sets) if args.gene_sets else None,
+            min_set_size=args.min_set_size,
+            prefix=args.prefix,
+        )
+    except pathway_enrich.PathwayEnrichRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"pathway-enrich (mode={res['mode']}  universo={res['universe_features_count']}  "
+        f"vias_testadas={res['pathways_tested']}): "
+        f"ora_q<={res['q_threshold']}={res['ora_pathways_q_le_threshold']}  "
+        f"rank_q<={res['q_threshold']}={res['rank_pathways_q_le_threshold']}"
+    )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_assembly(args) -> int:
+    ws = _ws(args)
+    try:
+        res = assembly.run_assembly(
+            ws,
+            table_path=Path(args.table),
+            tree_path=Path(args.tree) if args.tree else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            sample_col=args.sample_col,
+            null_reps=args.null_reps,
+            beta_nti_cutoff=args.beta_nti_cutoff,
+            rc_cutoff=args.rc_cutoff,
+            prune_missing=args.prune_missing,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except assembly.AssemblyRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    rc_med = res["rc_bray_summary"]["median"]
+    bnti_med = res["beta_nti_summary"]["median"] if res.get("beta_nti_summary") else None
+    print(
+        f"assembly (pares={res['pairs_count']}  null_reps={res['null_reps']}  "
+        f"phylo={res['has_phylogeny']}  seed={res['seed']}): "
+        f"RC_bray_median={rc_med}  betaNTI_median={bnti_med}"
+    )
+    print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
 def cmd_functional(args) -> int:
     ws = _ws(args)
     try:
@@ -1821,7 +2105,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_phylo)
 
-    s = sub.add_parser("seq-qc", help="auditoria de sequências ASV/FASTA (comprimentos, outliers, GC%, N/IUPAC, homopolímeros, duplicatas RC)")
+    s = sub.add_parser("seq-qc", help="auditoria de sequências ASV/FASTA (comprimentos, outliers, GC%%, N/IUPAC, homopolímeros, duplicatas RC)")
     s.add_argument("--fasta", required=True, help="FASTA (.fasta/.fa/.gz) ou QIIME 2 FeatureData[Sequence] .qza")
     s.add_argument("--run", default=None, help="identificador opcional da corrida")
     s.add_argument("--min-length", type=int, default=None)
@@ -2030,6 +2314,131 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_longitudinal)
 
+    s = sub.add_parser("decontam-py", help="auditoria de contaminantes em Python puro (Davis et al. frequência, prevalência, combinado e perfil de brancos)")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--metadata", required=True, help="TSV de metadados das amostras")
+    s.add_argument("--method", choices=list(decontam_py.DECONTAM_PY_METHODS), default="auto")
+    s.add_argument("--sample-col", default=None)
+    s.add_argument("--neg-col", default=None, help="coluna que identifica controles negativos")
+    s.add_argument("--neg-value", default=None, help="valor(es) de controle negativo separados por vírgula (ex.: blank,control)")
+    s.add_argument("--conc-col", default=None, help="coluna numérica (> 0) de concentração de DNA")
+    s.add_argument("--batch-col", default=None, help="coluna de lote/corrida de extração")
+    s.add_argument("--batch-combine", choices=list(decontam_py.BATCH_COMBINE_MODES), default="minimum")
+    s.add_argument("--threshold", type=float, default=None, help="limiar estrito p < threshold (padrão 0.1 ou 0.5 com --not-contaminant)")
+    s.add_argument("--threshold-freq", type=float, default=None)
+    s.add_argument("--threshold-prev", type=float, default=None)
+    s.add_argument("--not-contaminant", action="store_true", help="modo isNotContaminant para baixa biomassa")
+    s.add_argument("--no-normalize", action="store_true", help="não normalizar contagens em frequências relativas")
+    s.add_argument("--prev-test", choices=list(decontam_py.PREV_TEST_MODES), default="decontam_auto")
+    s.add_argument("--drop-controls", action="store_true", help="omitir colunas de controles negativos da tabela limpa")
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="decontam_py")
+    s.set_defaults(func=cmd_decontam_py)
+
+    s = sub.add_parser("collapse-taxa", help="agrega tabela de abundância por nível taxonômico rastreando massa não classificada")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--taxonomy", required=True, help="tabela de taxonomia QIIME 2/DADA2 TSV ou .qza")
+    s.add_argument("--rank", default="genus", help="nível alvo: domain/kingdom, phylum, class, order, family, genus, species")
+    s.add_argument("--unclassified-mode", choices=list(collapse_taxa.UNCLASSIFIED_MODES), default="ancestor")
+    s.add_argument("--label-mode", choices=list(collapse_taxa.LABEL_MODES), default="lineage")
+    s.add_argument("--harmonize", choices=list(taxonomy.SCHEMES), default="none")
+    s.add_argument("--synonyms", default=None, help="TSV opcional de sinônimos (rank, source_name, target_name)")
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_collapse_taxa)
+
+    s = sub.add_parser("core-microbiome", help="grade prevalência-detecção do microbioma core, core por grupo e modelo neutro de Sloan")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--prevalences", default="0.5,0.7,0.8,0.9,1.0", help="grade de prevalências (>=) separadas por vírgula")
+    s.add_argument("--detections", default="0.0,0.0001,0.001,0.01", help="grade de detecções de abundância relativa separadas por vírgula")
+    s.add_argument("--core-prevalence", type=float, default=0.8)
+    s.add_argument("--core-detection", type=float, default=0.001)
+    s.add_argument("--metadata", default=None, help="metadados opcionais para estratificação por grupo")
+    s.add_argument("--group-col", default=None, help="coluna de grupo para core compartilhado e exclusivo")
+    s.add_argument("--sample-col", default=None)
+    s.add_argument("--bootstraps", type=int, default=0, help="réplicas bootstrap determinísticas para IC 95%% de m e R2")
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="core_microbiome")
+    s.set_defaults(func=cmd_core_microbiome)
+
+    s = sub.add_parser("batch-audit", help="diagnóstico de efeito de lote/estudo em CLR (R2, eta2 por PC/táxon, silhueta, kBET) e auditoria de ajuste antes/depois")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--metadata", required=True, help="TSV de metadados das amostras")
+    s.add_argument("--batch-col", required=True, help="coluna de lote ou estudo")
+    s.add_argument("--target-col", default=None, help="coluna biológica alvo para comparar variância e confundimento")
+    s.add_argument("--sample-col", default=None)
+    s.add_argument("--min-prevalence", type=float, default=0.1)
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--zero-method", choices=list(compositional.ZERO_METHODS), default="pseudocount")
+    s.add_argument("--adjust", choices=list(batch_audit.ADJUST_MODES), default="none")
+    s.add_argument("--k-neighbors", type=int, default=None, help="vizinhos k para teste local estilo kBET")
+    s.add_argument("--permutations", type=int, default=199)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="batch_audit")
+    s.set_defaults(func=cmd_batch_audit)
+
+    s = sub.add_parser("community-types", help="agrupamento de tipos comunitários / enterótipos (PAM, Ward, UPGMA) com silhueta, CH, DB, Prediction Strength e estabilidade bootstrap")
+    s.add_argument("--table", default=None, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--dist", default=None, help="matriz de distância TSV pré-computada (alternativa a --table)")
+    s.add_argument("--metric", choices=list(community_types.METRICS), default="jsd")
+    s.add_argument("--method", choices=list(community_types.METHODS), default="pam")
+    s.add_argument("--k-range", default="2..5", help="faixa ou lista declarada de k (ex.: 2..5 ou 2,3,4)")
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--bootstraps", type=int, default=30)
+    s.add_argument("--ps-splits", type=int, default=10, help="divisões aleatórias para Prediction Strength")
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--metadata", default=None, help="metadados opcionais para associação com grupos")
+    s.add_argument("--group-col", default=None, help="coluna de grupo nos metadados")
+    s.add_argument("--sample-col", default=None)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="community_types")
+    s.set_defaults(func=cmd_community_types)
+
+    s = sub.add_parser("biomarker-eval", help="avalia predições binárias out-of-fold (ROC-AUC DeLong/bootstrap, PR-AUC, Brier, ECE, matriz de confusão e LOPO por estudo)")
+    s.add_argument("--predictions", required=True, help="TSV de predições out-of-fold")
+    s.add_argument("--y-true-col", default="y_true")
+    s.add_argument("--y-prob-col", default="y_prob")
+    s.add_argument("--positive-label", default=None, help="rótulo textual da classe positiva (se y_true não for 0/1)")
+    s.add_argument("--study-col", default=None, help="coluna de estudo/fold para desagregação LOPO")
+    s.add_argument("--cutoffs", default="0.25,0.5,0.75", help="pontos de corte de probabilidade separados por vírgula")
+    s.add_argument("--n-bins", type=int, default=10)
+    s.add_argument("--bootstraps", type=int, default=200)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--prefix", default="biomarker_eval")
+    s.set_defaults(func=cmd_biomarker_eval)
+
+    s = sub.add_parser("pathway-enrich", help="enriquecimento funcional ORA (hipergeométrico) e por ranqueamento (Mann-Whitney / rank-biserial) sobre vias KEGG/GMT/TSV")
+    s.add_argument("--stats", required=True, help="TSV com estatísticas por feature (ex.: saída de diff-abund ou tabela de KOs)")
+    s.add_argument("--mode", choices=list(pathway_enrich.ENRICH_MODES), default="both")
+    s.add_argument("--feature-col", default=None)
+    s.add_argument("--score-col", default=None)
+    s.add_argument("--q-col", default=None)
+    s.add_argument("--q-threshold", type=float, default=0.05)
+    s.add_argument("--min-abs-score", type=float, default=0.0)
+    s.add_argument("--library", default="all_builtin", help="biblioteca KEGG embutida (kegg_nitrogen, kegg_sulfur, kegg_carbon, kegg_scfa, kegg_plastic_degradation, all_builtin ou none)")
+    s.add_argument("--gmt", default=None, help="arquivo .gmt opcional de conjuntos de genes")
+    s.add_argument("--gene-sets", default=None, help="TSV opcional com colunas pathway_id, pathway_name, feature_id")
+    s.add_argument("--min-set-size", type=int, default=2)
+    s.add_argument("--prefix", default="pathway_enrich")
+    s.set_defaults(func=cmd_pathway_enrich)
+
+    s = sub.add_parser("assembly", help="modelos nulos de montagem ecológica (Raup-Crick Bray-Curtis RC_bray e betaNTI filogenético com semente fixa)")
+    s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
+    s.add_argument("--tree", default=None, help="árvore Newick (.nwk) ou .qza Phylogeny opcional para betaNTI")
+    s.add_argument("--metadata", default=None, help="metadados opcionais para estratificar pares intra/inter-grupo")
+    s.add_argument("--group-col", default=None)
+    s.add_argument("--sample-col", default=None)
+    s.add_argument("--null-reps", type=int, default=99, help="número de réplicas do modelo nulo (>= 9)")
+    s.add_argument("--beta-nti-cutoff", type=float, default=2.0)
+    s.add_argument("--rc-cutoff", type=float, default=0.95)
+    s.add_argument("--prune-missing", action="store_true", help="podar features ausentes da árvore ao calcular betaNTI")
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default="assembly")
+    s.set_defaults(func=cmd_assembly)
+
     s = sub.add_parser("folds", help="gera folds leave-one-project-out determinísticos")
     s.add_argument("--metadata", required=True)
     s.add_argument("--study-col", default="study")
@@ -2093,6 +2502,14 @@ def main(argv: list[str] | None = None) -> int:
             "db-rda",
             "mantel",
             "longitudinal",
+            "decontam-py",
+            "collapse-taxa",
+            "core-microbiome",
+            "batch-audit",
+            "community-types",
+            "biomarker-eval",
+            "pathway-enrich",
+            "assembly",
             "folds",
         ],
     )
