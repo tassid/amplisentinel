@@ -22,7 +22,7 @@ import pandas as pd
 from scipy import spatial
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import utc_iso, write_json_atomic, write_text_atomic
+from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .workspace import Workspace
 
@@ -93,6 +93,7 @@ def run_source_track(
     prefix: str = "source_track",
 ) -> dict[str, Any]:
     """Estimate microbial source proportions per sink with deterministic EM and bootstrap CIs."""
+    prefix = safe_prefix(prefix, SourceTrackRefused)
     if source_smoothing <= 0.0:
         raise SourceTrackRefused("source_smoothing precisa ser > 0")
     if max_iter < 10:

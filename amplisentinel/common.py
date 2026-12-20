@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,31 @@ from .ledger import git_commit
 from .workspace import Workspace
 
 CHUNK = 1024 * 1024
+
+_SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def safe_prefix(prefix: str | None, exc_cls: type[Exception] = ValueError) -> str | None:
+    """Validate an output prefix so artifacts never escape the metrics folder.
+
+    Accepts 1 to 128 chars of letters, digits, '.', '_' or '-', starting with a
+    letter or digit, and refuses '..', path separators and NUL bytes.
+    """
+    if prefix is None:
+        return None
+    if (
+        not isinstance(prefix, str)
+        or ".." in prefix
+        or "/" in prefix
+        or "\\" in prefix
+        or "\x00" in prefix
+        or not _SAFE_PREFIX_RE.match(prefix)
+    ):
+        raise exc_cls(
+            f"prefix inválido: {prefix!r}; use apenas letras, números, '.', '_' ou '-' "
+            "(sem '..', '/' ou '\\')"
+        )
+    return prefix
 
 
 def utc_stamp() -> str:

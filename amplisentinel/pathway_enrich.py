@@ -27,7 +27,7 @@ import pandas as pd
 from scipy import stats
 
 from .batch_audit import _bh_fdr
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .workspace import Workspace
 
 ENRICH_MODES = ("ora", "rank", "both")
@@ -153,6 +153,7 @@ def run_pathway_enrich(
     prefix: str = "pathway_enrich",
 ) -> dict[str, Any]:
     """Run ORA and/or rank-based functional pathway enrichment audit."""
+    prefix = safe_prefix(prefix, PathwayEnrichRefused)
     if mode not in ENRICH_MODES:
         raise PathwayEnrichRefused(f"mode inválido: {mode}; aceitos: {', '.join(ENRICH_MODES)}")
     if not stats_path.is_file():

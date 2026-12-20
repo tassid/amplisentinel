@@ -34,7 +34,7 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .permdisp import _bh_adjust
 from .workspace import Workspace
@@ -856,6 +856,7 @@ def run_diff_abund(
     prefix: str | None = None,
 ) -> dict[str, Any]:
     """Run compositional differential abundance, write TSV + JSON, and log to ledger."""
+    prefix = safe_prefix(prefix, DiffAbundRefused)
     if method not in DA_METHODS:
         raise DiffAbundRefused(f"método inválido: {method}; aceitos: {', '.join(DA_METHODS)}")
     if not metadata_path.exists():

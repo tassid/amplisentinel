@@ -27,7 +27,7 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .workspace import Workspace
 
 FUNC_MODES = ("picrust2", "humann", "amr")
@@ -205,6 +205,7 @@ def run_functional(
     prefix: str | None = None,
 ) -> dict[str, Any]:
     """Summarize PICRUSt2/HUMAnN3 functional profiles or AMR/resistome tables."""
+    prefix = safe_prefix(prefix, FunctionalRefused)
     if mode not in FUNC_MODES:
         raise FunctionalRefused(f"modo inválido: {mode}; aceitos: {', '.join(FUNC_MODES)}")
 

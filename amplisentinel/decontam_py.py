@@ -23,7 +23,7 @@ import pandas as pd
 from scipy import stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .workspace import Workspace
 
 DECONTAM_PY_METHODS = ("auto", "frequency", "prevalence", "combined", "minimum", "either", "both")
@@ -233,6 +233,7 @@ def run_decontam_py(
     prefix: str = "decontam_py",
 ) -> dict[str, Any]:
     """Run pure-Python decontamination and blank-profile audit."""
+    prefix = safe_prefix(prefix, DecontamPyRefused)
     if method not in DECONTAM_PY_METHODS:
         raise DecontamPyRefused(
             f"method inválido: {method}; aceitos: {', '.join(DECONTAM_PY_METHODS)}"

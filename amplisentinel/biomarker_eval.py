@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 from scipy import optimize, special, stats
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .workspace import Workspace
 
 _Z_95 = 1.959963984540054
@@ -293,6 +293,7 @@ def run_biomarker_eval(
     prefix: str = "biomarker_eval",
 ) -> dict[str, Any]:
     """Run out-of-fold binary biomarker evaluation and calibration audit."""
+    prefix = safe_prefix(prefix, BiomarkerEvalRefused)
     if not predictions_path.is_file():
         raise BiomarkerEvalRefused(f"arquivo de predições não encontrado: {predictions_path}")
     if n_bins < 2 or n_bins > 50:

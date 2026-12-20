@@ -27,7 +27,7 @@ import pandas as pd
 from scipy import optimize, special
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .workspace import Workspace
 
@@ -223,6 +223,7 @@ def run_core_microbiome(
     prefix: str = "core_microbiome",
 ) -> dict[str, Any]:
     """Run core microbiome prevalence-detection grid and Sloan neutral model audit."""
+    prefix = safe_prefix(prefix, CoreMicrobiomeRefused)
     prev_grid = _parse_float_grid(prevalences, "prevalences", lo=0.0, hi=1.0)
     det_grid = _parse_float_grid(detections, "detections", lo=0.0, hi=1.0)
     if not (0.0 <= core_prevalence <= 1.0):

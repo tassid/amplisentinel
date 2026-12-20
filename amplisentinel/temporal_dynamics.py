@@ -29,7 +29,7 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import utc_iso, write_json_atomic, write_text_atomic
+from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .workspace import Workspace
 
@@ -149,6 +149,7 @@ def run_temporal_dynamics(
     prefix: str = "temporal_dynamics",
 ) -> dict[str, Any]:
     """Run time-series turnover decay, perturbation resilience, and Taylor's power law."""
+    prefix = safe_prefix(prefix, TemporalDynamicsRefused)
     if metric not in TEMPORAL_METRICS:
         raise TemporalDynamicsRefused(f"metric inválido: {metric}; aceitos: {', '.join(TEMPORAL_METRICS)}")
     if pseudocount <= 0.0:

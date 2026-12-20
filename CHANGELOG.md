@@ -6,6 +6,14 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+- Output `--prefix` / `prefix=` is now validated in one place (`common.safe_prefix`) for every CLI command and for the 18 bioinformatics modules that write artifacts. Values with `..`, `/`, `\`, NUL bytes or a leading `.`/`-` are refused, so artifacts can no longer be written outside `.amplisentinel/metrics`.
+
+### Fixed
+- Feature tables with infinite values are refused (`tabela contém valores infinitos`) instead of crashing `sensitivity`, `source-track` and `outlier-audit` or being accepted silently by `niche-audit` and `temporal-dynamics`.
+- Feature tables with repeated sample or feature labels are refused; pandas previously renamed repeated headers (`S1` to `S1.1`) without notice.
+- Distance matrices that are not symmetric or have a non-zero diagonal are refused by the shared loader (`env-gradient`, `db-rda`, `mantel`) instead of being averaged silently; float noise up to 1e-6 relative is still accepted.
+
 ### Changed
 - README: step by step installation for macOS (Homebrew, Colima, conda, rclone) with a check after each step, first run, fields the researcher fills in, update and common problems; shorter Linux and Windows notes.
 - Project renamed to AmpliSentinel everywhere: Python package `amplisentinel`, command `amplisentinel`, variable `AMPLISENTINEL_WORKSPACE`, workspace file `amplisentinel.yaml`, data folder `.amplisentinel/`, `~/.amplisentinel/workspaces.yaml`, ledger actor `amplisentinel`, repository `tassid/amplisentinel`.

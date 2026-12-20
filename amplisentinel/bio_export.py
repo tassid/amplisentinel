@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from . import __version__
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .compositional import CompositionalRefused, load_feature_table
 from .ml import MLRefused, extract_qza_uuid
 from .phylo import PhyloRefused, _load_tree_text
@@ -264,6 +264,7 @@ def run_bio_export(
     prefix: str = "bio_export",
 ) -> dict[str, Any]:
     """Export aligned feature table + metadata/taxonomy/tree to BIOM v1, phyloseq, and AnnData."""
+    prefix = safe_prefix(prefix, BioExportRefused)
     chosen = list(dict.fromkeys(formats or list(EXPORT_FORMATS)))
     if not chosen:
         raise BioExportRefused(f"nenhum formato informado; aceitos: {', '.join(EXPORT_FORMATS)}")

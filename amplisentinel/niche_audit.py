@@ -32,7 +32,7 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import utc_iso, write_json_atomic, write_text_atomic
+from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .workspace import Workspace
 
@@ -277,6 +277,7 @@ def run_niche_audit(
     prefix: str = "niche_audit",
 ) -> dict[str, Any]:
     """Compute Baselga beta partitioning, Levins niche breadth, Pianka/Schoener overlap, and optional FRI."""
+    prefix = safe_prefix(prefix, NicheAuditRefused)
     if max_overlap_taxa < 2:
         raise NicheAuditRefused("max_overlap_taxa precisa ser >= 2")
     if top_pairs < 1:

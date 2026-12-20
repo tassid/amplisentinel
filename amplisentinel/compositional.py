@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .workspace import Workspace
 
 ZERO_METHODS = ("pseudocount", "multi_replace")
@@ -42,8 +42,16 @@ def load_feature_table(
     df = pd.read_csv(table_path, sep="\t", index_col=0)
     if df.empty or df.shape[1] == 0:
         raise CompositionalRefused("tabela de abundância vazia")
+    # pandas silently renames repeated header labels ("S1" -> "S1.1"), so read the raw header.
+    raw_header = [str(v) for v in pd.read_csv(table_path, sep="\t", header=None, nrows=1).iloc[0, 1:].tolist()]
+    dup_header = sorted({h for h in raw_header if raw_header.count(h) > 1})
+    if dup_header:
+        raise CompositionalRefused(f"tabela contém rótulos de coluna repetidos: {', '.join(dup_header[:10])}")
     df.index = df.index.astype(str)
     df.columns = df.columns.astype(str)
+    dup_index = sorted(set(df.index[df.index.duplicated()].tolist()))
+    if dup_index:
+        raise CompositionalRefused(f"tabela contém rótulos de linha repetidos: {', '.join(dup_index[:10])}")
     if samples_as_rows:
         df = df.T
     try:
@@ -52,6 +60,8 @@ def load_feature_table(
         raise CompositionalRefused(f"tabela contém valores não numéricos: {exc}") from None
     if numeric.isna().any().any():
         raise CompositionalRefused("tabela contém valores NaN; limpe ou substitua antes do CLR")
+    if not np.isfinite(numeric.to_numpy()).all():
+        raise CompositionalRefused("tabela contém valores infinitos")
     if (numeric.to_numpy() < 0).any():
         raise CompositionalRefused("tabela contém valores negativos")
     return numeric
@@ -169,6 +179,7 @@ def run_clr(
     prefix: str = "clr",
 ) -> dict[str, Any]:
     """Run prevalence filtering + CLR transform, save reusable TSVs, and log to ledger."""
+    prefix = safe_prefix(prefix, CompositionalRefused)
     df = load_feature_table(table_path, samples_as_rows=samples_as_rows)
     filtered, clr_df, stats = compute_clr(
         df,

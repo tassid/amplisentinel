@@ -30,7 +30,7 @@ import pandas as pd
 from scipy import spatial
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .phylo import PhyloRefused, _load_tree_text, _validate_and_prepare_tree
 from .workspace import Workspace
@@ -186,6 +186,7 @@ def run_assembly(
     prefix: str = "assembly",
 ) -> dict[str, Any]:
     """Run deterministic RC_bray and optional phylogenetic betaNTI null-model audit."""
+    prefix = safe_prefix(prefix, AssemblyRefused)
     if null_reps < 9:
         raise AssemblyRefused("null_reps precisa ser >= 9")
     if beta_nti_cutoff <= 0.0:

@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .ml import MLRefused, extract_qza_uuid
 from .taxonomy import (
     RANKS,
@@ -117,6 +117,7 @@ def run_collapse_taxa(
     prefix: str | None = None,
 ) -> dict[str, Any]:
     """Collapse a feature count table to a declared taxonomic rank."""
+    prefix = safe_prefix(prefix, CollapseTaxaRefused)
     resolved_rank = _resolve_rank(rank)
     if unclassified_mode not in UNCLASSIFIED_MODES:
         raise CollapseTaxaRefused(

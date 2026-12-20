@@ -32,7 +32,7 @@ from scipy import cluster, spatial, stats
 
 from .batch_audit import _cramers_v, _silhouette_from_dist
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .workspace import Workspace
 
@@ -417,6 +417,7 @@ def run_community_types(
     prefix: str = "community_types",
 ) -> dict[str, Any]:
     """Run community typing / enterotype clustering and stability audit."""
+    prefix = safe_prefix(prefix, CommunityTypesRefused)
     if (table_path is None) == (dist_path is None):
         raise CommunityTypesRefused("informe exatamente um entre --table ou --dist")
     if metric not in METRICS:

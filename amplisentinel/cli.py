@@ -79,6 +79,7 @@ from . import (
 from . import inventory as inv
 from . import queries as q
 from . import run as run_worker
+from .common import safe_prefix
 from .ext import ToolError
 from .runs import ConfigError
 from .state import TransitionError
@@ -2905,6 +2906,13 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_ui)
 
     args = p.parse_args(argv)
+    prefix_value = getattr(args, "prefix", None)
+    if isinstance(prefix_value, str):
+        try:
+            safe_prefix(prefix_value)
+        except ValueError as exc:
+            print(f"recusado: {exc}", file=sys.stderr)
+            return 2
     try:
         return args.func(args)
     except (WorkspaceError, ConfigError, ToolError) as exc:

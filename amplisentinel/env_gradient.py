@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 from scipy import spatial, stats
 
-from .common import utc_iso, write_json_atomic, write_text_atomic
+from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .ordination import OrdinationRefused, _load_distance_tsv
 from .workspace import Workspace
@@ -151,6 +151,7 @@ def run_env_gradient(
     prefix: str = "env_gradient",
 ) -> dict[str, Any]:
     """Run BIOENV subset correlations and Mantel correlogram across distance classes."""
+    prefix = safe_prefix(prefix, EnvGradientRefused)
     if method not in CORR_METHODS:
         raise EnvGradientRefused(f"method inválido: {method}; aceitos: {', '.join(CORR_METHODS)}")
     if spatial_metric not in SPATIAL_METRICS:
