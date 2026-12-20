@@ -22,7 +22,15 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .common import log_mlflow_run, sha256_file, utc_iso, write_json_atomic
+from .common import (
+    input_file_error_message,
+    log_mlflow_run,
+    read_tsv,
+    refuse_duplicate_ids,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+)
 from .runs import ConfigError
 from .workspace import Workspace
 
@@ -45,7 +53,7 @@ def extract_qza_uuid(qza_path: Path) -> str:
             if not meta_names:
                 raise MLRefused(f"arquivo .qza inválido (falta metadata.yaml): {qza_path}")
             meta = yaml.safe_load(zf.read(meta_names[0]).decode("utf-8")) or {}
-    except (zipfile.BadZipFile, yaml.YAMLError) as exc:
+    except (zipfile.BadZipFile, yaml.YAMLError, UnicodeDecodeError) as exc:
         raise MLRefused(f"arquivo .qza inválido ({exc}): {qza_path}") from None
     uuid = meta.get("uuid")
     if not isinstance(uuid, str) or not uuid.strip():
@@ -59,6 +67,8 @@ def load_ml_config(path: Path) -> dict[str, Any]:
         raise MLRefused(f"falta arquivo de hiperparâmetros escrito pela pesquisadora: {path}")
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise MLRefused(input_file_error_message(path, exc)) from None
     except yaml.YAMLError as exc:
         raise ConfigError(f"ml.yaml não é YAML válido: {exc}") from None
     if not isinstance(data, dict) or not data:
@@ -116,7 +126,7 @@ def export_features(
     if not table_path.exists():
         raise MLRefused(f"tabela de entrada não encontrada: {table_path}")
 
-    df = pd.read_csv(table_path, sep="\t")
+    df = read_tsv(table_path, MLRefused)
     if df.empty or len(df.columns) < 2:
         raise MLRefused(f"tabela vazia ou inválida: {table_path}")
 
@@ -171,10 +181,11 @@ def build_folds(
     """Generate deterministic leave-one-project-out folds and class counts."""
     if not metadata_path.exists():
         raise MLRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-    meta = pd.read_csv(metadata_path, sep="\t")
+    meta = read_tsv(metadata_path, MLRefused)
     if meta.empty:
         raise MLRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta.columns), meta.columns[0])
+    refuse_duplicate_ids(meta[id_col], MLRefused)
     for col in (study_col, target_col):
         if col not in meta.columns:
             raise MLRefused(f"coluna '{col}' ausente em {metadata_path}")
@@ -252,7 +263,7 @@ def build_folds(
 
 
 def _load_feature_matrix(tsv_path: Path, sample_ids: list[str]) -> pd.DataFrame:
-    df = pd.read_csv(tsv_path, sep="\t", index_col=0)
+    df = read_tsv(tsv_path, MLRefused, index_col=0)
     df.index = df.index.astype(str)
     df.columns = df.columns.astype(str)
     col_hits = [s for s in sample_ids if s in df.columns]
@@ -295,8 +306,11 @@ def train_models(
     folds_data = json.loads(folds_path.read_text(encoding="utf-8"))
     folds_sha = sha256_file(folds_path)
 
-    meta = pd.read_csv(metadata_path, sep="\t")
+    meta = read_tsv(metadata_path, MLRefused)
+    if meta.empty:
+        raise MLRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta.columns), meta.columns[0])
+    refuse_duplicate_ids(meta[id_col], MLRefused)
     meta[id_col] = meta[id_col].astype(str)
     meta = meta.set_index(id_col)
 

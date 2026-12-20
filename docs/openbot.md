@@ -24,7 +24,9 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (all read only, all return the source file and its sha256):
+Tools (62 total, all read only, all return the source file and its sha256):
+
+### Core pipeline, ledger, and workspace (13 tools)
 
 | Tool | Returns |
 |---|---|
@@ -41,6 +43,70 @@ Tools (all read only, all return the source file and its sha256):
 | `process_events(run)` | Nextflow weblog process events of one run |
 | `between_metrics` | between-project PERMANOVA metrics |
 | `folds` | deterministic LOPO ML folds |
+
+### Bioinformatics catalog, QC, decontamination, metadata, and taxonomy (15 tools)
+
+| Tool | Returns |
+|---|---|
+| `bioinfo_catalog` | catalog of all recorded bioinformatics JSON artifacts with sha256 |
+| `primers_report(run)` | IUPAC primer, adapter, orientation, and 3-prime read-through counts |
+| `qc_profile_report(run)` | Phred+33 cycle quartiles, expected errors, and R1/R2 overlap arithmetic |
+| `seq_qc_report(run?)` | ASV length quartiles/outliers, GC%, IUPAC bases, homopolymers, duplicates |
+| `asv_search_report` | cross-run ASV index counts and exact, RC, substring, or k-mer hits |
+| `region_compat_report` | 16S/ITS/18S region coordinates, pairwise overlap bases, and Jaccard spans |
+| `refdb_registry` | registered reference databases with MD5/SHA-256 hashes and verification status |
+| `decontam_py_report(prefix?)` | pure-Python decontamination p-values, blank overlap, and read removal |
+| `outlier_audit_report(prefix?)` | Aitchison distance, CLR PCA leverage, Mahalanobis D2/p, and Tukey/MAD bounds |
+| `metadata_validation` | QIIME 2 types, MIxS/MIMARKS, unit, and cross-check validation counts |
+| `confounders_report` | Cramer V, Bergsma V, Theil U, NMI, Fisher, and Kruskal-Wallis statistics |
+| `mixs_export_report` | local BioSample/SRA submission draft checklist (never transmitted) |
+| `metadata_reconcile_report` | workspace metadata vs ENA inventory discrepancies and mixed markers |
+| `taxonomy_check_report(run?)` | taxonomy completeness, homonyms, organelle counts, and harmonized names |
+| `collapse_taxa_report(prefix?)` | rank-collapsed taxon counts, unclassified read mass, and homonym collisions |
+
+### Diversity, ordination, ecology, gradients, and time series (20 tools)
+
+| Tool | Returns |
+|---|---|
+| `clr_report(prefix?)` | compositional CLR transform summary, prevalence filter counts, and hashes |
+| `alpha_diversity` | Observed, Shannon, Simpson, Pielou, and Chao1 repeated rarefaction summary |
+| `alpha_lmm_report` | mixed-effects alpha LRT (random intercept per study, chi2, p, BH q, ICC) |
+| `rarefaction_curve_report` | repeated-subsampling rarefaction curves, Good coverage, and retention |
+| `beta_diversity(metric?)` | Bray-Curtis, Jaccard, Sorensen, or Aitchison distance summary and PCoA |
+| `phylo_report` | Faith PD, weighted/unweighted UniFrac summaries, tree overlap, and PCoA |
+| `permdisp_metrics` | PERMDISP pseudo-F, p-value, group centroids, pairwise BH q-values, seed |
+| `db_rda_report` | partial db-RDA inertia, R2, R2_adj, canonical axes, and permutation p-values |
+| `mantel_report` | Mantel / Partial Mantel correlation and PCoA Procrustes protest metrics |
+| `env_gradient_report(prefix?)` | BIOENV best-subset correlations and Mantel correlogram with Holm/BH |
+| `core_microbiome_report(prefix?)` | prevalence-detection grid, group core, and Sloan neutral model fit |
+| `assembly_report(prefix?)` | Raup-Crick Bray-Curtis RC_bray and phylogenetic betaNTI null model tallies |
+| `niche_audit_report(prefix?)` | Levins breadth, Pianka/Schoener overlap, Baselga partitioning, redundancy |
+| `community_types_report(prefix?)` | PAM/Ward/UPGMA clustering across k, silhouette, prediction strength, ARI |
+| `batch_audit_report(prefix?)` | Aitchison PERMANOVA R2, PC/taxon eta2, silhouette, kBET, before/after delta |
+| `sensitivity_report(prefix?)` | prevalence x pseudocount x depth stability matrix (PERMANOVA R2, DA Jaccard) |
+| `source_track_report(prefix?)` | deterministic EM source mixture proportions, Unknown share, bootstrap CIs |
+| `longitudinal_report` | paired Wilcoxon, Friedman, Kendall W, per-subject deltas, beta volatility |
+| `temporal_dynamics_report(prefix?)` | time-lag decay, lag-1 turnover, perturbation resilience, Taylor power law |
+| `power_report` | bootstrap alpha and PERMANOVA power curves with Wilson 95% CI |
+
+### Differential abundance, networks, function, MAGs, ML, and operations (14 tools)
+
+| Tool | Returns |
+|---|---|
+| `diff_abund_report(prefix?)` | ANCOM-BC / CLR differential abundance (2-group and multi-group tests) |
+| `da_consensus_report` | multi-method DA agreement, sign consistency, and pairwise Jaccard overlap |
+| `indval_report` | stratified IndVal.g statistics, specificity, fidelity, block-permuted p/q |
+| `meta_effect_report` | DerSimonian-Laird RE / IVW FE meta-analysis (pooled effect, I2, Q, tau2, LOSO) |
+| `cooccurrence_report` | CLR co-occurrence network counts, centrality, and bootstrap stability |
+| `cooccurrence_compare_report` | two-group network comparison (edge/hub Jaccard, permutation & Fisher-z tests) |
+| `functional_report(prefix?)` | PICRUSt2, weighted NSTI, gene panels, HUMAnN3, and AMR resistome summaries |
+| `pathway_enrich_report(prefix?)` | ORA hypergeometric and rank-biserial Mann-Whitney U over KEGG/GMT/TSV sets |
+| `mags_report` | MIMAG tier counts from CheckM2, GTDB-Tk, QUAST, and rRNA/tRNA tables |
+| `ml_audit_report` | LOPO leakage counts, class balance, provenance hashes, SHAP rank stability |
+| `biomarker_eval_report(prefix?)` | out-of-fold ROC-AUC DeLong/bootstrap CI, PR-AUC, Brier, ECE, per-study audit |
+| `bio_export_report(prefix?)` | BIOM v1, phyloseq, and AnnData export alignment counts, UUIDs, and hashes |
+| `bundle_report` | RO-Crate 1.1 ZIP bundle summary (ledger verification, citations, counts) |
+| `doctor_report` | recorded preflight environment, tool, port, config, and ledger audit |
 
 State changes (`move`) and decisions (`decide`) are not exposed. They stay in the CLI,
 typed by the researcher.

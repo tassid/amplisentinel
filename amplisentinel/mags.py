@@ -17,6 +17,7 @@ Numbers, tiers, and SHA-256 hashes only; never gives opinions.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 
@@ -80,7 +81,7 @@ def run_mags(
     if not checkm2_path.exists():
         raise MagsRefused(f"relatório CheckM2 não encontrado: {checkm2_path}")
 
-    cm = pd.read_csv(checkm2_path, sep="\t")
+    cm = read_tsv(checkm2_path, MagsRefused)
     if cm.empty:
         raise MagsRefused("relatório CheckM2 vazio")
 
@@ -103,7 +104,7 @@ def run_mags(
     if gtdbtk_path is not None:
         if not gtdbtk_path.exists():
             raise MagsRefused(f"tabela GTDB-Tk não encontrada: {gtdbtk_path}")
-        gdf = pd.read_csv(gtdbtk_path, sep="\t")
+        gdf = read_tsv(gtdbtk_path, MagsRefused)
         g_id = _col_lookup(gdf, ("user_genome", "genome", "name", "mag_id"))
         g_cl = _col_lookup(gdf, ("classification", "taxonomy"))
         if not (g_id and g_cl):
@@ -116,7 +117,7 @@ def run_mags(
     if quast_path is not None:
         if not quast_path.exists():
             raise MagsRefused(f"tabela QUAST não encontrada: {quast_path}")
-        qdf = pd.read_csv(quast_path, sep="\t")
+        qdf = read_tsv(quast_path, MagsRefused)
         q_id = _col_lookup(qdf, ("assembly", "name", "genome", "mag_id"))
         q_n50 = _col_lookup(qdf, ("n50",))
         q_len = _col_lookup(qdf, ("total length", "total_length"))
@@ -125,11 +126,14 @@ def run_mags(
             raise MagsRefused("QUAST precisa da coluna Assembly/Name")
         for _, r in qdf.iterrows():
             key = str(r[q_id]).strip()
-            quast_map[key] = {
-                "n50": float(r[q_n50]) if q_n50 and pd.notna(r[q_n50]) else None,
-                "genome_size": float(r[q_len]) if q_len and pd.notna(r[q_len]) else None,
-                "contigs": int(r[q_cnt]) if q_cnt and pd.notna(r[q_cnt]) else None,
-            }
+            try:
+                quast_map[key] = {
+                    "n50": float(r[q_n50]) if q_n50 and pd.notna(r[q_n50]) else None,
+                    "genome_size": float(r[q_len]) if q_len and pd.notna(r[q_len]) else None,
+                    "contigs": int(r[q_cnt]) if q_cnt and pd.notna(r[q_cnt]) else None,
+                }
+            except (ValueError, TypeError):
+                raise MagsRefused(f"QUAST contém valores não numéricos para {key}") from None
         sources["quast"] = {"path": str(quast_path), "sha256": sha256_file(quast_path)}
 
     rna_map: dict[str, dict[str, int]] = {}
@@ -137,7 +141,7 @@ def run_mags(
     if rna_path is not None:
         if not rna_path.exists():
             raise MagsRefused(f"tabela de rRNA/tRNA não encontrada: {rna_path}")
-        rdf = pd.read_csv(rna_path, sep="\t")
+        rdf = read_tsv(rna_path, MagsRefused)
         r_id = _col_lookup(rdf, ("name", "genome", "mag_id", "bin id"))
         c23 = _col_lookup(rdf, ("rrna_23s", "23s"))
         c16 = _col_lookup(rdf, ("rrna_16s", "16s"))
@@ -146,12 +150,16 @@ def run_mags(
         if not (r_id and c23 and c16 and c5 and ct):
             raise MagsRefused("tabela RNA precisa das colunas genome/name, 23S, 16S, 5S e tRNA")
         for _, r in rdf.iterrows():
-            rna_map[str(r[r_id]).strip()] = {
-                "rrna_23s": int(r[c23]),
-                "rrna_16s": int(r[c16]),
-                "rrna_5s": int(r[c5]),
-                "trna": int(r[ct]),
-            }
+            key = str(r[r_id]).strip()
+            try:
+                rna_map[key] = {
+                    "rrna_23s": int(r[c23]),
+                    "rrna_16s": int(r[c16]),
+                    "rrna_5s": int(r[c5]),
+                    "trna": int(r[ct]),
+                }
+            except (ValueError, TypeError):
+                raise MagsRefused(f"tabela RNA contém contagens não inteiras para {key}") from None
         sources["rna"] = {"path": str(rna_path), "sha256": sha256_file(rna_path)}
 
     rows: list[dict[str, Any]] = []
@@ -160,8 +168,13 @@ def run_mags(
 
     for _, r in cm.iterrows():
         gid = str(r[name_col]).strip()
-        comp = float(r[comp_col])
-        cont = float(r[cont_col])
+        try:
+            comp = float(r[comp_col])
+            cont = float(r[cont_col])
+        except (ValueError, TypeError):
+            raise MagsRefused(f"CheckM2 contém Completeness/Contamination não numérico para {gid}") from None
+        if not (math.isfinite(comp) and math.isfinite(cont)):
+            raise MagsRefused(f"CheckM2 contém Completeness/Contamination NaN ou infinito para {gid}")
         q_info = quast_map.get(gid, {})
         gsize = (
             float(r[size_col])

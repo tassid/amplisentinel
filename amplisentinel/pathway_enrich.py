@@ -28,6 +28,9 @@ from scipy import stats
 
 from .batch_audit import _bh_fdr
 from .common import (
+    input_file_error_message,
+    read_tsv,
+    require_finite,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -105,7 +108,11 @@ def _load_gene_sets(
         if not gmt_path.is_file():
             raise PathwayEnrichRefused(f"arquivo GMT não encontrado: {gmt_path}")
         sources["gmt"] = {"path": str(gmt_path), "sha256": sha256_file(gmt_path)}
-        for line in gmt_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            gmt_text = gmt_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise PathwayEnrichRefused(input_file_error_message(gmt_path, exc)) from None
+        for line in gmt_text.splitlines():
             parts = [p.strip() for p in line.split("\t") if p.strip()]
             if len(parts) < 3:
                 continue
@@ -118,24 +125,27 @@ def _load_gene_sets(
         if not gene_sets_tsv.is_file():
             raise PathwayEnrichRefused(f"arquivo gene-sets TSV não encontrado: {gene_sets_tsv}")
         sources["gene_sets_tsv"] = {"path": str(gene_sets_tsv), "sha256": sha256_file(gene_sets_tsv)}
-        with gene_sets_tsv.open("r", encoding="utf-8", newline="") as fh:
-            reader = csv.DictReader(fh, delimiter="\t")
-            cols = {c.strip().lower() for c in (reader.fieldnames or [])}
-            if not {"pathway_id", "feature_id"}.issubset(cols):
-                raise PathwayEnrichRefused(
-                    "gene-sets TSV precisa das colunas 'pathway_id' e 'feature_id' (opcional 'pathway_name')"
-                )
-            grouped: dict[str, tuple[str, set[str]]] = {}
-            for row in reader:
-                norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-                pid = norm["pathway_id"]
-                fid = _normalize_fid(norm["feature_id"])
-                pname = norm.get("pathway_name") or pid
-                if pid and fid:
-                    if pid not in grouped:
-                        grouped[pid] = (pname, set())
-                    grouped[pid][1].add(fid)
-            sets.update(grouped)
+        try:
+            with gene_sets_tsv.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh, delimiter="\t")
+                cols = {c.strip().lower() for c in (reader.fieldnames or [])}
+                if not {"pathway_id", "feature_id"}.issubset(cols):
+                    raise PathwayEnrichRefused(
+                        "gene-sets TSV precisa das colunas 'pathway_id' e 'feature_id' (opcional 'pathway_name')"
+                    )
+                grouped: dict[str, tuple[str, set[str]]] = {}
+                for row in reader:
+                    norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+                    pid = norm["pathway_id"]
+                    fid = _normalize_fid(norm["feature_id"])
+                    pname = norm.get("pathway_name") or pid
+                    if pid and fid:
+                        if pid not in grouped:
+                            grouped[pid] = (pname, set())
+                        grouped[pid][1].add(fid)
+                sets.update(grouped)
+        except UnicodeDecodeError as exc:
+            raise PathwayEnrichRefused(input_file_error_message(gene_sets_tsv, exc)) from None
 
     if not sets:
         raise PathwayEnrichRefused("nenhum conjunto de genes carregado (informe --library, --gmt ou --gene-sets)")
@@ -160,6 +170,7 @@ def run_pathway_enrich(
 ) -> dict[str, Any]:
     """Run ORA and/or rank-based functional pathway enrichment audit."""
     prefix = safe_prefix(prefix, PathwayEnrichRefused)
+    require_finite(PathwayEnrichRefused, q_threshold=q_threshold, min_abs_score=min_abs_score)
     if mode not in ENRICH_MODES:
         raise PathwayEnrichRefused(f"mode inválido: {mode}; aceitos: {', '.join(ENRICH_MODES)}")
     if not stats_path.is_file():
@@ -171,7 +182,7 @@ def run_pathway_enrich(
 
     gene_sets, set_sources = _load_gene_sets(library=library, gmt_path=gmt_path, gene_sets_tsv=gene_sets_tsv)
 
-    df = pd.read_csv(stats_path, sep="\t")
+    df = read_tsv(stats_path, PathwayEnrichRefused)
     if df.empty:
         raise PathwayEnrichRefused("arquivo de estatísticas vazio")
 

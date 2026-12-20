@@ -58,7 +58,7 @@ move to the next. AmpliSentinel makes that loop reproducible and auditable:
 | merge (QIIME 2 merge, SILVA by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 48 tools, serve-all, launchd) | working |
+| MCP server (read only, 62 tools, serve-all, launchd) | working |
 | Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
@@ -307,7 +307,7 @@ studies, 1,042 runs in total. Raw FASTQ files are never committed.
 
 ## Open source stack
 
-See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime of the Phase 3 modules on a synthetic 500 x 2000 table: [docs/benchmarks.md](docs/benchmarks.md).
+See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3 and core modules): [docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 
