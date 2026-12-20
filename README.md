@@ -58,7 +58,8 @@ move to the next. AmpliSentinel makes that loop reproducible and auditable:
 | merge (QIIME 2 merge, SILVA by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 13 tools, serve-all, launchd) | working |
+| MCP server (read only, 48 tools, serve-all, launchd) | working |
+| Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
 | Workspaces (one per research project) | working |
@@ -229,10 +230,28 @@ amplisentinel measure P1      # DADA2/cutadapt/depth/MultiQC metrics vs config/r
 amplisentinel publish P1      # upload artifacts to Drive, DVC, MLflow and verify MD5s
 amplisentinel clean P1        # remove local FASTQ and work/ only after PUBLISHED check
 amplisentinel report          # deterministic static HTML report in .amplisentinel/report.html
+amplisentinel doctor          # preflight audit (Python libs, external tools, ports, configs, ledger)
+amplisentinel measure P1 --dry-run --rules draft.yaml   # simulate rules without mutating state/ledger
+amplisentinel bio-export --table counts.tsv --formats biom,phyloseq,anndata
+amplisentinel bundle          # reproducible RO-Crate 1.1 ZIP (verified ledger, BibTeX, MANIFEST.sha256, no FASTQs)
 amplisentinel status
 amplisentinel verify
 amplisentinel show run P14    # JSON, the same data the MCP server returns
 ```
+
+### Bioinformatics commands
+
+All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes under `.amplisentinel/metrics/`, append hash-chained ledger events, require explicit seeds for stochastic steps, and report data without opinions:
+
+| Domain | Commands |
+|---|---|
+| Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `decontam-py`, `outlier-audit` |
+| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `collapse-taxa`, `batch-audit`, `sensitivity` |
+| Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`), `niche-audit` (Baselga / Levins / Pianka / FRI) |
+| Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
+| Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `da-consensus`, `indval`, `meta-effect` |
+| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
+| Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
 
 New project:
 
@@ -288,7 +307,7 @@ studies, 1,042 runs in total. Raw FASTQ files are never committed.
 
 ## Open source stack
 
-See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md).
+See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime of the Phase 3 modules on a synthetic 500 x 2000 table: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 

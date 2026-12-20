@@ -10,9 +10,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from .workspace import Workspace
+
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class QueryError(Exception):
@@ -22,6 +25,8 @@ class QueryError(Exception):
 def _source(path: Path) -> dict:
     if not path.exists():
         return {"path": str(path), "exists": False}
+    if path.is_dir():
+        return {"path": str(path), "exists": True}
     return {
         "path": str(path),
         "exists": True,
@@ -29,7 +34,27 @@ def _source(path: Path) -> dict:
     }
 
 
+def _check_safe_token(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise QueryError(f"{label} inválido neste workspace")
+    if ".." in value or "/" in value or "\\" in value or "\x00" in value:
+        raise QueryError(f"{label} inválido neste workspace: {value}")
+    if not _SAFE_TOKEN_RE.match(value):
+        raise QueryError(f"{label} inválido neste workspace: {value}")
+    return value
+
+
+def _safe_metrics_path(ws: Workspace, filename: str) -> Path:
+    base = ws.metrics_dir.resolve()
+    target = (ws.metrics_dir / filename).resolve()
+    if target.parent != base:
+        raise QueryError(f"identificador fora do diretório de métricas: {filename}")
+    return ws.metrics_dir / filename
+
+
 def _check_run(ws: Workspace, run: str) -> None:
+    if not isinstance(run, str) or not run:
+        raise QueryError(f"corrida desconhecida neste workspace: {run}")
     known = set(ws.state.all()) | set(ws.configured_runs())
     if run not in known:
         raise QueryError(f"corrida desconhecida neste workspace: {run}")
@@ -169,6 +194,500 @@ def between_metrics(ws: Workspace) -> dict:
     path = ws.metrics_dir / "between.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     return {"workspace": ws.name, "between": data, "source": _source(path)}
+
+
+def permdisp_metrics(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "permdisp.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "permdisp": data, "source": _source(path)}
+
+
+def primers_report(ws: Workspace, run: str) -> dict:
+    _check_run(ws, run)
+    path = _safe_metrics_path(ws, f"primers_{run}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "primers": data, "source": _source(path)}
+
+
+def qc_profile_report(ws: Workspace, run: str) -> dict:
+    _check_run(ws, run)
+    path = _safe_metrics_path(ws, f"qc_profile_{run}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "qc_profile": data, "source": _source(path)}
+
+
+def metadata_validation(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "metadata_validation.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "metadata_validation": data, "source": _source(path)}
+
+
+def confounders_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "confounders.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "confounders": data, "source": _source(path)}
+
+
+def taxonomy_check_report(ws: Workspace, run: str | None = None) -> dict:
+    if run is not None:
+        _check_run(ws, run)
+    suffix = f"_{run}" if run else ""
+    path = _safe_metrics_path(ws, f"taxonomy_check{suffix}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "taxonomy_check": data, "source": _source(path)}
+
+
+def region_compat_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "region_compat.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "region_compat": data, "source": _source(path)}
+
+
+def refdb_registry(ws: Workspace) -> dict:
+    path = ws.home / "refdb.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    ver_path = ws.metrics_dir / "refdb_verification.json"
+    ver_data = json.loads(ver_path.read_text(encoding="utf-8")) if ver_path.exists() else None
+    return {
+        "workspace": ws.name,
+        "refdb": data,
+        "source": _source(path),
+        "verification": ver_data,
+        "verification_source": _source(ver_path),
+    }
+
+
+def clr_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "clr" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "clr": data, "source": _source(path)}
+
+
+def alpha_diversity(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "alpha.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "alpha": data, "source": _source(path)}
+
+
+def alpha_lmm_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "alpha_lmm.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "alpha_lmm": data, "source": _source(path)}
+
+
+def rarefaction_curve_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "rarefaction_curve.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "rarefaction_curve": data, "source": _source(path)}
+
+
+def beta_diversity(ws: Workspace, metric: str | None = None) -> dict:
+    m = "braycurtis" if metric is None else _check_safe_token(metric, "metric")
+    path = _safe_metrics_path(ws, f"beta_{m}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "metric": m, "beta": data, "source": _source(path)}
+
+
+def diff_abund_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "diff_abund_ancombc" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "diff_abund": data, "source": _source(path)}
+
+
+def da_consensus_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "da_consensus.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "da_consensus": data, "source": _source(path)}
+
+
+def indval_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "indval.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "indval": data, "source": _source(path)}
+
+
+def cooccurrence_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "cooccurrence.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "cooccurrence": data, "source": _source(path)}
+
+
+def cooccurrence_compare_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "cooccurrence_compare.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "cooccurrence_compare": data, "source": _source(path)}
+
+
+def functional_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "functional_picrust2" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "functional": data, "source": _source(path)}
+
+
+def mags_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "mags.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "mags": data, "source": _source(path)}
+
+
+def asv_search_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "asv_search.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "asv_search": data, "source": _source(path)}
+
+
+def ml_audit_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "ml_audit.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "ml_audit": data, "source": _source(path)}
+
+
+def meta_effect_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "meta_effect.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "meta_effect": data, "source": _source(path)}
+
+
+def power_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "power.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "power": data, "source": _source(path)}
+
+
+def phylo_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "phylo.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "phylo": data, "source": _source(path)}
+
+
+def seq_qc_report(ws: Workspace, run: str | None = None) -> dict:
+    if run is not None:
+        _check_run(ws, run)
+    suffix = f"_{run}" if run else ""
+    path = _safe_metrics_path(ws, f"seq_qc{suffix}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "run": run, "seq_qc": data, "source": _source(path)}
+
+
+def mixs_export_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "mixs_export.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "mixs_export": data, "source": _source(path)}
+
+
+def metadata_reconcile_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "metadata_reconcile.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "metadata_reconcile": data, "source": _source(path)}
+
+
+def bio_export_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "bio_export" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "bio_export": data, "source": _source(path)}
+
+
+def bundle_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "bundle.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "bundle": data, "source": _source(path)}
+
+
+def doctor_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "doctor.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "doctor": data, "source": _source(path)}
+
+
+def db_rda_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "db_rda.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "db_rda": data, "source": _source(path)}
+
+
+def mantel_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "mantel.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "mantel": data, "source": _source(path)}
+
+
+def longitudinal_report(ws: Workspace) -> dict:
+    path = ws.metrics_dir / "longitudinal.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "longitudinal": data, "source": _source(path)}
+
+
+def decontam_py_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "decontam_py" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "decontam_py": data, "source": _source(path)}
+
+
+def collapse_taxa_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "collapse_taxa_genus" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "collapse_taxa": data, "source": _source(path)}
+
+
+def core_microbiome_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "core_microbiome" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "core_microbiome": data, "source": _source(path)}
+
+
+def batch_audit_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "batch_audit" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "batch_audit": data, "source": _source(path)}
+
+
+def community_types_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "community_types" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "community_types": data, "source": _source(path)}
+
+
+def biomarker_eval_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "biomarker_eval" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "biomarker_eval": data, "source": _source(path)}
+
+
+def pathway_enrich_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "pathway_enrich" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "pathway_enrich": data, "source": _source(path)}
+
+
+def assembly_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "assembly" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "assembly": data, "source": _source(path)}
+
+
+def sensitivity_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "sensitivity" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "sensitivity": data, "source": _source(path)}
+
+
+def niche_audit_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "niche_audit" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "niche_audit": data, "source": _source(path)}
+
+
+def env_gradient_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "env_gradient" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "env_gradient": data, "source": _source(path)}
+
+
+def outlier_audit_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "outlier_audit" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "outlier_audit": data, "source": _source(path)}
+
+
+def source_track_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "source_track" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "source_track": data, "source": _source(path)}
+
+
+def temporal_dynamics_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "temporal_dynamics" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "temporal_dynamics": data, "source": _source(path)}
+
+
+_EXACT_METRIC_KINDS: dict[str, str] = {
+    "between": "between",
+    "permdisp": "permdisp",
+    "metadata_validation": "metadata_validation",
+    "confounders": "confounders",
+    "taxonomy_check": "taxonomy_check",
+    "region_compat": "region_compat",
+    "refdb_verification": "refdb_verification",
+    "alpha": "alpha",
+    "alpha_lmm": "alpha_lmm",
+    "rarefaction_curve": "rarefaction_curve",
+    "da_consensus": "da_consensus",
+    "indval": "indval",
+    "cooccurrence": "cooccurrence",
+    "cooccurrence_compare": "cooccurrence_compare",
+    "mags": "mags",
+    "asv_search": "asv_search",
+    "ml_audit": "ml_audit",
+    "meta_effect": "meta_effect",
+    "power": "power",
+    "phylo": "phylo",
+    "seq_qc": "seq_qc",
+    "mixs_export": "mixs_export",
+    "metadata_reconcile": "metadata_reconcile",
+    "bio_export": "bio_export",
+    "bundle": "bundle",
+    "doctor": "doctor",
+    "db_rda": "db_rda",
+    "mantel": "mantel",
+    "longitudinal": "longitudinal",
+    "decontam_py": "decontam_py",
+    "core_microbiome": "core_microbiome",
+    "batch_audit": "batch_audit",
+    "community_types": "community_types",
+    "biomarker_eval": "biomarker_eval",
+    "pathway_enrich": "pathway_enrich",
+    "assembly": "assembly",
+    "sensitivity": "sensitivity",
+    "niche_audit": "niche_audit",
+    "env_gradient": "env_gradient",
+    "outlier_audit": "outlier_audit",
+    "source_track": "source_track",
+    "temporal_dynamics": "temporal_dynamics",
+    "clr": "clr",
+}
+
+
+def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | None]:
+    """Classify a `.amplisentinel/metrics/<stem>.json` filename into its artifact kind."""
+    if stem in _EXACT_METRIC_KINDS:
+        kind = _EXACT_METRIC_KINDS[stem]
+        return {
+            "kind": kind,
+            "run": None,
+            "prefix": stem if kind == "clr" else None,
+            "metric": None,
+        }
+    if stem in known_runs:
+        return {"kind": "run_metrics", "run": stem, "prefix": None, "metric": None}
+    if stem.startswith("primers_"):
+        return {"kind": "primers", "run": stem[len("primers_"):], "prefix": None, "metric": None}
+    if stem.startswith("qc_profile_"):
+        return {"kind": "qc_profile", "run": stem[len("qc_profile_"):], "prefix": None, "metric": None}
+    if stem.startswith("taxonomy_check_"):
+        return {"kind": "taxonomy_check", "run": stem[len("taxonomy_check_"):], "prefix": None, "metric": None}
+    if stem.startswith("seq_qc_"):
+        return {"kind": "seq_qc", "run": stem[len("seq_qc_"):], "prefix": None, "metric": None}
+    if stem.startswith("beta_"):
+        return {"kind": "beta", "run": None, "prefix": None, "metric": stem[len("beta_"):]}
+    if stem.startswith("diff_abund"):
+        return {"kind": "diff_abund", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("functional"):
+        return {"kind": "functional", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("bio_export"):
+        return {"kind": "bio_export", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("decontam_py"):
+        return {"kind": "decontam_py", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("collapse_taxa"):
+        return {"kind": "collapse_taxa", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("core_microbiome"):
+        return {"kind": "core_microbiome", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("batch_audit"):
+        return {"kind": "batch_audit", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("community_types"):
+        return {"kind": "community_types", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("biomarker_eval"):
+        return {"kind": "biomarker_eval", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("pathway_enrich"):
+        return {"kind": "pathway_enrich", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("assembly"):
+        return {"kind": "assembly", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("sensitivity"):
+        return {"kind": "sensitivity", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("niche_audit"):
+        return {"kind": "niche_audit", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("env_gradient"):
+        return {"kind": "env_gradient", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("outlier_audit"):
+        return {"kind": "outlier_audit", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("source_track"):
+        return {"kind": "source_track", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("temporal_dynamics"):
+        return {"kind": "temporal_dynamics", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("clr"):
+        return {"kind": "clr", "run": None, "prefix": stem, "metric": None}
+    return {"kind": "other", "run": None, "prefix": stem, "metric": None}
+
+
+def bioinfo_catalog(ws: Workspace) -> dict:
+    """List all recorded bioinformatics JSON artifacts in this workspace with sha256."""
+    known_runs = set(ws.state.all()) | set(ws.configured_runs())
+    artifacts: list[dict] = []
+    counts_by_kind: dict[str, int] = {}
+
+    if ws.metrics_dir.exists():
+        for p in sorted(ws.metrics_dir.glob("*.json"), key=lambda x: x.name):
+            if not p.is_file():
+                continue
+            info = classify_metric_stem(p.stem, known_runs)
+            if info["kind"] == "run_metrics":
+                continue
+            kind = str(info["kind"])
+            counts_by_kind[kind] = counts_by_kind.get(kind, 0) + 1
+            artifacts.append(
+                {
+                    "kind": kind,
+                    "stem": p.stem,
+                    "run": info["run"],
+                    "prefix": info["prefix"],
+                    "metric": info["metric"],
+                    "source": _source(p),
+                }
+            )
+
+    refdb_path = ws.home / "refdb.json"
+    if refdb_path.is_file():
+        counts_by_kind["refdb"] = counts_by_kind.get("refdb", 0) + 1
+        artifacts.append(
+            {
+                "kind": "refdb",
+                "stem": "refdb",
+                "run": None,
+                "prefix": None,
+                "metric": None,
+                "source": _source(refdb_path),
+            }
+        )
+
+    folds_path = ws.home / "ml" / "folds.json"
+    if folds_path.is_file():
+        counts_by_kind["folds"] = counts_by_kind.get("folds", 0) + 1
+        artifacts.append(
+            {
+                "kind": "folds",
+                "stem": "folds",
+                "run": None,
+                "prefix": None,
+                "metric": None,
+                "source": _source(folds_path),
+            }
+        )
+
+    return {
+        "workspace": ws.name,
+        "total_artifacts": len(artifacts),
+        "counts_by_kind": dict(sorted(counts_by_kind.items())),
+        "artifacts": artifacts,
+        "source": _source(ws.metrics_dir),
+    }
 
 
 def folds(ws: Workspace) -> dict:

@@ -1,0 +1,227 @@
+"""Help text for CLI options that were declared without ``help=``.
+
+``fill_missing_help`` walks every subcommand of the ``amplisentinel`` parser
+and fills an empty ``help`` from the tables below, then appends the accepted
+values and the default value. Texts only describe what an option is. They
+never suggest a value (CLAUDE.md: data, not opinions).
+
+Lookup order: ``(command, option)`` in ``COMMAND_OPTION_HELP``, then
+``option`` in ``OPTION_HELP``. An option found in neither keeps an empty help,
+and ``tests/test_cli_help_docs.py`` fails, so new options must be described.
+"""
+
+from __future__ import annotations
+
+import argparse
+
+OPTION_HELP: dict[str, str] = {
+    # Inputs shared by many commands
+    "--table": "tabela de contagens (TSV/CSV, BIOM ou .qza FeatureTable)",
+    "--metadata": "arquivo de metadados das amostras (TSV, primeira coluna = id da amostra)",
+    "--matrix": "matriz de distâncias quadrada em TSV (rótulos na primeira linha e na primeira coluna)",
+    "--taxonomy": "tabela de taxonomia (TSV com id da feature e linhagem)",
+    "--samples-as-rows": "lê a tabela com amostras nas linhas e features nas colunas",
+    "--allow-proportions": "aceita valores não inteiros (proporções) na tabela",
+    "--prefix": "prefixo dos arquivos gravados em .amplisentinel/metrics (letras, dígitos, '.', '_' e '-')",
+    "--seed": "semente do gerador aleatório; fica gravada nas saídas e no ledger",
+    "--permutations": "número de permutações do teste",
+    "--iterations": "número de repetições da rarefação",
+    "--bootstraps": "número de réplicas bootstrap",
+    "--bootstrap-reps": "número de réplicas bootstrap",
+    "--replicates": "número de réplicas simuladas por ponto da curva",
+    "--rarefaction-iterations": "número de repetições de rarefação por profundidade",
+    # Metadata columns
+    "--group-col": "coluna dos metadados com o grupo de cada amostra",
+    "--study-col": "coluna dos metadados com o estudo de cada amostra",
+    "--sample-col": "coluna dos metadados com o id da amostra (padrão: primeira coluna)",
+    "--strata-col": "coluna dos metadados usada como estrato das permutações",
+    "--target-col": "coluna dos metadados com a variável alvo",
+    "--diagnosis-col": "coluna dos metadados com o diagnóstico",
+    "--key-col": "coluna dos metadados usada para cruzar com a tabela do ENA",
+    "--marker-col": "coluna dos metadados com o marcador (ex.: 16S, ITS)",
+    "--y-true-col": "coluna com o rótulo observado (0/1)",
+    "--y-prob-col": "coluna com a probabilidade prevista",
+    "--feature-col": "coluna com o id da feature",
+    "--score-col": "coluna com o escore por feature",
+    "--q-col": "coluna com o valor q por feature",
+    "--group-a": "primeiro nível de grupo comparado",
+    "--group-b": "segundo nível de grupo comparado",
+    "--reference": "nível de referência do grupo",
+    "--target-level": "nível do grupo comparado com a referência",
+    "--source-value": "valor da coluna de papel que marca amostras fonte",
+    "--sink-value": "valor da coluna de papel que marca amostras destino",
+    # Numeric parameters
+    "--pseudocount": "valor somado às contagens antes do log",
+    "--zero-method": "tratamento de zeros antes da transformação CLR",
+    "--min-prevalence": "fração mínima de amostras em que a feature aparece para entrar na análise",
+    "--min-total-reads": "soma mínima de leituras por amostra para entrar na análise",
+    "--alpha": "nível alfa usado para contar valores p/q abaixo dele",
+    "--da-alpha": "nível alfa usado para contar features de abundância diferencial",
+    "--da-method": "método de abundância diferencial usado em cada célula da matriz",
+    "--max-fdr": "valor q máximo de uma aresta para entrar na rede",
+    "--min-abs-corr": "correlação absoluta mínima de uma aresta para entrar na rede",
+    "--hub-quantile": "quantil de centralidade a partir do qual um nó é contado como hub",
+    "--top-k": "número de itens listados no topo do ranking",
+    "--da-top-k": "número de features do topo usadas no índice de Jaccard",
+    "--top-pairs": "número de pares listados no topo do ranking de sobreposição",
+    "--max-overlap-taxa": "número máximo de táxons usados nas matrizes de sobreposição de nicho",
+    "--multisite-draws": "número de sorteios para a partição de Baselga entre vários locais",
+    "--min-depth": "menor profundidade da curva de rarefação",
+    "--max-depth": "maior profundidade da curva de rarefação",
+    "--core-prevalence": "lista de prevalências da grade do core microbiome",
+    "--core-detection": "lista de limites de detecção (abundância relativa) da grade do core microbiome",
+    "--threshold-freq": "limite do escore do teste de frequência",
+    "--threshold-prev": "limite do escore do teste de prevalência",
+    "--beta-nti-cutoff": "limite absoluto de betaNTI usado na contagem por intervalo",
+    "--rc-cutoff": "limite absoluto de RC_bray usado na contagem por intervalo",
+    "--n-bins": "número de faixas de probabilidade na calibração",
+    "--min-studies": "número mínimo de estudos por feature",
+    "--min-set-size": "tamanho mínimo de um conjunto (via) para entrar no teste",
+    "--q-threshold": "valor q máximo de uma feature para entrar na lista ORA",
+    "--min-abs-score": "escore absoluto mínimo de uma feature para entrar na lista ORA",
+    "--max-subset-size": "tamanho máximo dos subconjuntos de variáveis no bioenv",
+    "--procrustes-axes": "número de eixos usados na análise de Procrustes",
+    "--source-smoothing": "valor somado aos perfis das fontes antes de normalizar",
+    "--max-iter": "número máximo de iterações do EM",
+    "--tol": "limite da mudança L1 das proporções que encerra o EM",
+    "--iqr-k": "multiplicador do IQR nos limites de Tukey",
+    "--mad-z": "limite do escore z robusto (MAD)",
+    "--mahalanobis-alpha": "nível alfa do quantil qui-quadrado da distância de Mahalanobis",
+    "--kmer-size": "tamanho do k-mer da busca por similaridade",
+    "--min-jaccard": "Jaccard mínimo de k-mers para listar um resultado",
+    "--min-length": "comprimento mínimo da ASV contado na tabela",
+    "--max-length": "comprimento máximo da ASV contado na tabela",
+    "--homopolymer-min": "tamanho mínimo de um homopolímero contado",
+    "--max-reads": "número máximo de leituras lidas por arquivo FASTQ",
+    "--max-error-rate": "taxa máxima de erro aceita no casamento do primer",
+    "--start-window": "número de bases do início da leitura onde o primer é procurado",
+    "--trunc-f": "posição de truncamento da leitura R1 usada no cálculo",
+    "--trunc-r": "posição de truncamento da leitura R2 usada no cálculo",
+    "--trim-left-f": "bases removidas do início da R1 no cálculo",
+    "--trim-left-r": "bases removidas do início da R2 no cálculo",
+    "--max-ee-f": "erros esperados máximos da R1 usados na contagem",
+    "--max-ee-r": "erros esperados máximos da R2 usados na contagem",
+    # Choices
+    "--method": "método de cálculo",
+    "--mode": "modo de execução",
+    "--metric": "métrica de distância",
+    "--beta-metric": "métrica de distância beta",
+    "--spatial-metric": "métrica da distância espacial",
+    "--center": "centro de cada grupo usado no cálculo da dispersão",
+    "--p-adjust": "correção para múltiplos testes",
+    "--adjust": "ajuste composicional aplicado antes da comparação antes/depois",
+    "--binning": "forma de dividir as distâncias em classes do correlograma",
+    "--batch-combine": "forma de combinar os escores de lotes diferentes",
+    "--prev-test": "teste estatístico do método de prevalência",
+    "--unclassified-mode": "tratamento das features sem classificação no nível pedido",
+    "--label-mode": "formato do rótulo de cada táxon agregado",
+    "--harmonize": "esquema taxonômico usado para harmonizar os nomes",
+    "--target-scheme": "esquema taxonômico de destino da harmonização",
+    "--alpha-test": "teste usado na curva de poder da diversidade alfa",
+    "--alpha-table": "tabela de diversidade alfa (TSV) usada no modo alpha",
+    "--alpha-metric": "coluna da métrica alfa usada no modo alpha",
+    "--mixs-package": "pacote MIxS usado na validação",
+    "--package": "pacote MIxS do arquivo exportado",
+    # Other tools' files
+    "--checkm2": "saída quality_report.tsv do CheckM2",
+    "--gtdbtk": "saída summary.tsv do GTDB-Tk",
+    "--quast": "saída report.tsv do QUAST",
+    "--qza": "arquivo .qza do QIIME 2",
+    "--ena-table": "tabela de corridas do ENA (TSV)",
+    "--config": "arquivo de configuração YAML",
+    "--fastq-dir": "pasta com os arquivos FASTQ",
+    "--out-dir": "pasta onde os arquivos são gravados",
+    "--out": "arquivo de saída",
+    # Submission metadata
+    "--organism": "organismo declarado na submissão",
+    "--platform": "plataforma de sequenciamento declarada",
+    "--instrument": "modelo do sequenciador declarado",
+    "--layout": "layout da biblioteca declarado (single ou paired)",
+    "--library-strategy": "library_strategy declarada",
+    "--library-source": "library_source declarada",
+    "--library-selection": "library_selection declarada",
+    # Reference database registry
+    "--name": "nome",
+    "--path": "caminho do arquivo",
+    "--db-type": "tipo da base de referência",
+    "--version": "versão da base de referência",
+    "--marker": "marcador da base de referência",
+    "--expected-md5": "MD5 publicado da base de referência",
+    "--tool-compat": "ferramenta compatível declarada",
+    "--notes": "notas livres gravadas no registro",
+    # Service and misc
+    "--port": "porta TCP local",
+    "--host": "endereço local de escuta",
+    "--amplisentinel-bin": "caminho do executável amplisentinel usado no plist",
+    "--title": "título",
+    "--description": "descrição",
+    # Positionals
+    "run": "id da corrida em runs.yaml",
+    "to": "estado de destino",
+    "text": "texto da decisão, gravado como foi digitado",
+    "path": "pasta do novo workspace",
+    "what": "tipo de dado mostrado",
+    "arg": "argumento do tipo pedido (ex.: id da corrida)",
+}
+
+COMMAND_OPTION_HELP: dict[tuple[str, str], str] = {
+    ("new", "--name"): "nome curto do workspace",
+    ("new", "--title"): "título do projeto",
+    ("bundle", "--title"): "título do pacote RO-Crate",
+    ("bundle", "--description"): "descrição do pacote RO-Crate",
+    ("refdb register", "--name"): "nome da base no registro",
+    ("refdb verify", "--name"): "nome da base no registro",
+    ("refdb register", "--path"): "caminho do arquivo da base",
+    ("report", "--out"): "arquivo HTML de saída",
+    ("launchd", "--out"): "arquivo .plist de saída",
+    ("export", "--table"): "arquivo de saída (TSV ou Parquet)",
+    ("functional", "--table"): "tabela da ferramenta funcional (PICRUSt2, HUMAnN3 ou AMR)",
+    ("power", "--table"): "tabela de contagens usada no modo beta",
+    ("power", "--matrix"): "matriz de distâncias usada no modo beta",
+    ("mcp", "--port"): "porta TCP local do servidor MCP",
+    ("ui", "--port"): "porta TCP local do painel",
+    ("--version", "--version"): "mostra a versão",
+}
+
+
+def _describe(action: argparse.Action, base: str) -> str:
+    parts = [base]
+    if action.choices and not isinstance(action, argparse._SubParsersAction):
+        parts.append("aceitos: " + ", ".join(str(c) for c in action.choices))
+    default = action.default
+    if (
+        action.option_strings
+        and default not in (None, False, argparse.SUPPRESS)
+        and not isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction))
+    ):
+        parts.append("padrão: %(default)s")
+    text = "; ".join(parts)
+    return text
+
+
+def _fill(parser: argparse.ArgumentParser, command: str) -> list[str]:
+    missing: list[str] = []
+    for action in parser._actions:
+        if isinstance(action, argparse._HelpAction):
+            continue
+        if isinstance(action, argparse._SubParsersAction):
+            for name, child in action.choices.items():
+                missing.extend(_fill(child, f"{command} {name}".strip()))
+            continue
+        if action.help:
+            continue
+        key = action.option_strings[0] if action.option_strings else action.dest
+        if isinstance(action, argparse._VersionAction):
+            action.help = "mostra a versão"
+            continue
+        base = COMMAND_OPTION_HELP.get((command, key)) or OPTION_HELP.get(key)
+        if base is None:
+            missing.append(f"{command} {key}".strip())
+            continue
+        action.help = _describe(action, base.replace("%", "%%"))
+    return missing
+
+
+def fill_missing_help(parser: argparse.ArgumentParser) -> list[str]:
+    """Fill empty option help in place. Returns ``"command option"`` items still empty."""
+    return _fill(parser, "")

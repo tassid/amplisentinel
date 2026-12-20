@@ -10,6 +10,7 @@ Empty `rules.yaml` produces `no_rule` only and never blocks.
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -172,22 +173,12 @@ def _parse_multiqc(mqc_dir: Path) -> tuple[dict[str, tuple[float, str, dict]], d
     return out, {}
 
 
-def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
-    """Read ampliseq outputs for `run`, compare against rules.yaml, and record metrics."""
-    runs = ws.runs()
-    if run not in runs:
-        raise MeasureRefused(f"corrida desconhecida neste workspace: {run}")
-
-    current = ws.state.get(run)
-    if current == "BLOCKED":
-        raise MeasureRefused(
-            f"{run} está em BLOCKED; sair de BLOCKED exige `amplisentinel move {run} PROCESSING -j`"
-        )
-    if current != "PROCESSING":
-        raise MeasureRefused(f"{run} está em {current}; measure só roda em PROCESSING")
-
-    rules = load_rules(ws.rules_file)
-    outdir = ws.root / "runs" / run / "results"
+def _extract_run_values(
+    run: str,
+    outdir: Path,
+    rules: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, int]]:
+    """Extract numeric metrics from `runs/<RUN>/results` and compare against `rules`."""
     if not outdir.exists():
         raise MeasureRefused(f"corrida {run}: pasta de resultados não encontrada: {outdir}")
 
@@ -330,6 +321,27 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
     for k, (val, unit, src) in mqc_metrics.items():
         _add_metric(values, rules, k, val, unit, src)
 
+    return values, samples, len_dist
+
+
+def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
+    """Read ampliseq outputs for `run`, compare against rules.yaml, and record metrics."""
+    runs = ws.runs()
+    if run not in runs:
+        raise MeasureRefused(f"corrida desconhecida neste workspace: {run}")
+
+    current = ws.state.get(run)
+    if current == "BLOCKED":
+        raise MeasureRefused(
+            f"{run} está em BLOCKED; sair de BLOCKED exige `amplisentinel move {run} PROCESSING -j`"
+        )
+    if current != "PROCESSING":
+        raise MeasureRefused(f"{run} está em {current}; measure só roda em PROCESSING")
+
+    rules = load_rules(ws.rules_file)
+    outdir = ws.root / "runs" / run / "results"
+    values, samples, len_dist = _extract_run_values(run, outdir, rules)
+
     violations = [
         {"metric": k, "value": v["value"], "rule": v["rule"], "result": v["result"], "source": v["source"]}
         for k, v in values.items()
@@ -382,4 +394,262 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
         "violations": violations,
         "metrics": {"path": str(metrics_path), "sha256": m_sha},
         "mlflow": mlflow_info,
+    }
+
+
+def dry_run_measure(
+    ws: Workspace,
+    run: str,
+    *,
+    rules_path: Path | None = None,
+) -> dict[str, Any]:
+    """Re-evaluate a run against `rules.yaml` or a draft rules file without mutating state or ledger."""
+    runs = ws.runs()
+    if run not in runs:
+        raise MeasureRefused(f"corrida desconhecida neste workspace: {run}")
+
+    eff_rules_path = rules_path if rules_path is not None else ws.rules_file
+    if rules_path is not None and not eff_rules_path.is_file():
+        raise MeasureRefused(f"arquivo de regras não encontrado: {eff_rules_path}")
+
+    rules = load_rules(eff_rules_path)
+    current_state = ws.state.get(run)
+    recorded_path = ws.metrics_dir / f"{run}.json"
+
+    changes: list[dict[str, Any]] = []
+    if recorded_path.is_file():
+        rec = json.loads(recorded_path.read_text(encoding="utf-8"))
+        raw_values = rec.get("values") or {}
+        values: dict[str, dict[str, Any]] = {}
+        for k, entry in raw_values.items():
+            val = float(entry["value"])
+            rule_ref, result = _eval_rule(k, val, rules)
+            values[k] = {
+                "value": val,
+                "unit": entry.get("unit", ""),
+                "rule": rule_ref,
+                "result": result,
+                "source": entry.get("source"),
+            }
+            prev_res = entry.get("result")
+            if prev_res != result:
+                changes.append(
+                    {
+                        "metric": k,
+                        "value": val,
+                        "previous_result": prev_res,
+                        "simulated_result": result,
+                        "rule": rule_ref,
+                    }
+                )
+        source_mode = "recorded_metrics"
+        metrics_source = file_info(recorded_path)
+    else:
+        outdir = ws.root / "runs" / run / "results"
+        values, _, _ = _extract_run_values(run, outdir, rules)
+        source_mode = "raw_results"
+        metrics_source = {"path": str(outdir), "exists": outdir.exists()}
+
+    violations = [
+        {
+            "metric": k,
+            "value": v["value"],
+            "rule": v["rule"],
+            "result": v["result"],
+            "source": v["source"],
+        }
+        for k, v in values.items()
+        if v["result"] in {"below", "above"}
+    ]
+    simulated_state = "BLOCKED" if violations else "MEASURED"
+
+    return {
+        "dry_run": True,
+        "workspace": ws.name,
+        "run": run,
+        "source_mode": source_mode,
+        "metrics_source": metrics_source,
+        "rules_source": file_info(eff_rules_path),
+        "current_state": current_state,
+        "simulated_state": simulated_state,
+        "metrics_count": len(values),
+        "violations_count": len(violations),
+        "violations": violations,
+        "changes_vs_recorded": changes,
+        "values": values,
+    }
+
+
+def evaluate_bioinfo_rules(
+    ws: Workspace,
+    *,
+    rules_path: Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate opt-in bioinformatics rules (`permdisp`, `alpha`, `mags`, `functional`, `ml_audit`) read-only."""
+    eff_rules_path = rules_path if rules_path is not None else ws.rules_file
+    if rules_path is not None and not eff_rules_path.is_file():
+        raise MeasureRefused(f"arquivo de regras não encontrado: {eff_rules_path}")
+
+    rules = load_rules(eff_rules_path)
+    values: dict[str, dict[str, Any]] = {}
+
+    def _load(name: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        p = ws.metrics_dir / name
+        if not p.is_file():
+            return None, {"path": str(p), "exists": False}
+        return json.loads(p.read_text(encoding="utf-8")), {"path": str(p), "sha256": sha256_file(p)}
+
+    p_data, p_src = _load("permdisp.json")
+    if p_data:
+        if p_data.get("p_value") is not None:
+            _add_metric(values, rules, "permdisp.p_value", float(p_data["p_value"]), "p", p_src)
+        if p_data.get("F_statistic") is not None:
+            _add_metric(values, rules, "permdisp.f_statistic", float(p_data["F_statistic"]), "F", p_src)
+
+    a_data, a_src = _load("alpha.json")
+    if a_data:
+        ms = a_data.get("metrics_summary") or {}
+        for m_name in ("observed", "shannon", "simpson"):
+            med = (ms.get(m_name) or {}).get("median")
+            if med is not None:
+                _add_metric(values, rules, f"alpha.{m_name}_median", float(med), "index", a_src)
+        if a_data.get("samples_dropped") is not None:
+            _add_metric(values, rules, "alpha.samples_dropped", float(a_data["samples_dropped"]), "samples", a_src)
+
+    m_data, m_src = _load("mags.json")
+    if m_data:
+        tiers = m_data.get("counts_by_tier") or {}
+        if "high_quality" in tiers:
+            _add_metric(values, rules, "mags.high_quality", float(tiers["high_quality"]), "MAGs", m_src)
+        if "low_quality" in tiers:
+            _add_metric(values, rules, "mags.low_quality", float(tiers["low_quality"]), "MAGs", m_src)
+        if m_data.get("completeness_median") is not None:
+            _add_metric(values, rules, "mags.completeness_median", float(m_data["completeness_median"]), "%", m_src)
+        if m_data.get("contamination_median") is not None:
+            _add_metric(values, rules, "mags.contamination_median", float(m_data["contamination_median"]), "%", m_src)
+
+    f_data, f_src = _load("functional_picrust2.json")
+    if f_data:
+        nsti = f_data.get("weighted_nsti") or {}
+        if nsti.get("median") is not None:
+            _add_metric(values, rules, "functional.weighted_nsti_median", float(nsti["median"]), "NSTI", f_src)
+        if nsti.get("samples_above_max_nsti") is not None:
+            _add_metric(
+                values,
+                rules,
+                "functional.samples_above_max_nsti",
+                float(nsti["samples_above_max_nsti"]),
+                "samples",
+                f_src,
+            )
+
+    ml_data, ml_src = _load("ml_audit.json")
+    if ml_data:
+        for k_src, k_rule in (
+            ("sample_leakage_folds", "ml_audit.sample_leakage_folds"),
+            ("study_leakage_folds", "ml_audit.study_leakage_folds"),
+            ("single_class_test_folds", "ml_audit.single_class_test_folds"),
+        ):
+            if ml_data.get(k_src) is not None:
+                _add_metric(values, rules, k_rule, float(ml_data[k_src]), "folds", ml_src)
+        cb = ml_data.get("class_balance") or {}
+        if cb.get("min_class_count") is not None:
+            _add_metric(values, rules, "ml_audit.min_class_count", float(cb["min_class_count"]), "samples", ml_src)
+
+    dp_data, dp_src = _load("decontam_py.json")
+    if dp_data:
+        if dp_data.get("flagged_pct") is not None:
+            _add_metric(values, rules, "decontam_py.flagged_pct", float(dp_data["flagged_pct"]), "%", dp_src)
+        if dp_data.get("biological_reads_removed_pct_median") is not None:
+            _add_metric(
+                values,
+                rules,
+                "decontam_py.biological_reads_removed_pct_median",
+                float(dp_data["biological_reads_removed_pct_median"]),
+                "%",
+                dp_src,
+            )
+        if isinstance(dp_data.get("zero_total_controls"), list):
+            _add_metric(
+                values,
+                rules,
+                "decontam_py.zero_total_controls",
+                float(len(dp_data["zero_total_controls"])),
+                "controls",
+                dp_src,
+            )
+
+    ba_data, ba_src = _load("batch_audit.json")
+    if ba_data:
+        bef = ba_data.get("before") or {}
+        r2_b = (bef.get("permanova_batch") or {}).get("R2")
+        if r2_b is not None:
+            _add_metric(values, rules, "batch_audit.r2_batch", float(r2_b), "R2", ba_src)
+        if bef.get("silhouette_batch") is not None:
+            _add_metric(values, rules, "batch_audit.silhouette_batch", float(bef["silhouette_batch"]), "score", ba_src)
+        kbet_r = (bef.get("kbet_local_mixing") or {}).get("rejection_rate")
+        if kbet_r is not None:
+            _add_metric(values, rules, "batch_audit.kbet_rejection", float(kbet_r), "rate", ba_src)
+
+    bm_data, bm_src = _load("biomarker_eval.json")
+    if bm_data:
+        disc = bm_data.get("discrimination") or {}
+        cal = bm_data.get("calibration") or {}
+        if disc.get("roc_auc") is not None:
+            _add_metric(values, rules, "biomarker_eval.roc_auc", float(disc["roc_auc"]), "AUC", bm_src)
+        if disc.get("pr_auc") is not None:
+            _add_metric(values, rules, "biomarker_eval.pr_auc", float(disc["pr_auc"]), "AUC", bm_src)
+        if cal.get("brier_score") is not None:
+            _add_metric(values, rules, "biomarker_eval.brier_score", float(cal["brier_score"]), "Brier", bm_src)
+        if cal.get("ece") is not None:
+            _add_metric(values, rules, "biomarker_eval.ece", float(cal["ece"]), "ECE", bm_src)
+
+    sens_data, sens_src = _load("sensitivity.json")
+    if sens_data:
+        cs = sens_data.get("compositional_stability") or {}
+        r2_rng = (cs.get("permanova_r2") or {}).get("range")
+        if r2_rng is not None:
+            _add_metric(values, rules, "sensitivity.permanova_r2_range", float(r2_rng), "R2", sens_src)
+        j_med = (cs.get("da_top_k_jaccard") or {}).get("median")
+        if j_med is not None:
+            _add_metric(values, rules, "sensitivity.da_top_k_jaccard_median", float(j_med), "Jaccard", sens_src)
+
+    out_data, out_src = _load("outlier_audit.json")
+    if out_data:
+        osum = out_data.get("summary") or {}
+        if osum.get("samples_exceeding_mahalanobis") is not None:
+            _add_metric(
+                values, rules, "outlier_audit.samples_exceeding_mahalanobis",
+                int(osum["samples_exceeding_mahalanobis"]), "samples", out_src,
+            )
+        if osum.get("samples_exceeding_2x_leverage") is not None:
+            _add_metric(
+                values, rules, "outlier_audit.samples_exceeding_2x_leverage",
+                int(osum["samples_exceeding_2x_leverage"]), "samples", out_src,
+            )
+        if osum.get("zero_total_samples_count") is not None:
+            _add_metric(
+                values, rules, "outlier_audit.zero_total_samples",
+                int(osum["zero_total_samples_count"]), "samples", out_src,
+            )
+
+    violations = [
+        {
+            "metric": k,
+            "value": v["value"],
+            "rule": v["rule"],
+            "result": v["result"],
+            "source": v["source"],
+        }
+        for k, v in values.items()
+        if v["result"] in {"below", "above"}
+    ]
+    return {
+        "dry_run": True,
+        "workspace": ws.name,
+        "rules_source": file_info(eff_rules_path),
+        "metrics_evaluated": len(values),
+        "violations_count": len(violations),
+        "violations": violations,
+        "values": values,
     }

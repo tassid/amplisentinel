@@ -38,7 +38,7 @@ import yaml
 
 from . import inventory as inv
 from .common import log_mlflow_run
-from .ext import Runner, ToolError, call, subprocess_runner
+from .ext import Runner, ToolError, call, make_subprocess_runner, subprocess_runner
 from .runs import ConfigError, RunConfig
 from .workspace import Workspace
 
@@ -520,6 +520,11 @@ def run_ampliseq(
         ws.state.move(run, "PROCESSING")
 
     env_map = os.environ if environ is None else environ
+    effective_runner = (
+        make_subprocess_runner(env_map)
+        if runner is subprocess_runner and environ is not None
+        else runner
+    )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     nf_log = ampliseq_dir / f"nextflow-{stamp}.log"
     trace_path = info_dir / f"trace-{stamp}.txt"
@@ -536,7 +541,7 @@ def run_ampliseq(
             params_path,
             samplesheet_info,
             params_info,
-            runner,
+            effective_runner,
             env_map,
         )
         argv = [
@@ -563,7 +568,7 @@ def run_ampliseq(
             "-with-weblog",
             f"http://127.0.0.1:{cfg.weblog_port}/events",
         ]
-        call(ws, argv, version_argv=["nextflow", "-version"], runner=runner, context={"run": run})
+        call(ws, argv, version_argv=["nextflow", "-version"], runner=effective_runner, context={"run": run})
     except ToolError as exc:
         manifest = {
             "run": run,

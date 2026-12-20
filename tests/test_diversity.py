@@ -1,0 +1,129 @@
+"""Tests for alpha and beta microbial diversity with repeated rarefaction."""
+
+import json
+import math
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from amplisentinel import between, diversity, permdisp
+from amplisentinel.cli import main
+from amplisentinel.workspace import Workspace
+
+
+def _write_diversity_table(tmp_path: Path) -> Path:
+    p = tmp_path / "counts.tsv"
+    # S1: uniform 4 taxa (depth 400); S2: dominated by T1 (depth 400);
+    # S3: different composition (depth 400); S4: depth 400; S_LOW: depth 50 (dropped at depth 200)
+    p.write_text(
+        "ASV\tS1\tS2\tS3\tS4\tS_LOW\n"
+        "T1\t100\t370\t10\t20\t25\n"
+        "T2\t100\t10\t350\t20\t25\n"
+        "T3\t100\t10\t20\t340\t0\n"
+        "T4\t100\t10\t20\t20\t0\n",
+        encoding="utf-8",
+    )
+    return p
+
+
+def test_alpha_unrarefied_exact_math_and_repeated_rarefaction_determinism(tmp_path):
+    table = _write_diversity_table(tmp_path)
+    ws_un = Workspace.create(tmp_path / "ws_un", name="bio")
+    res_un = diversity.run_alpha(ws_un, table_path=table, depth=0)
+    assert res_un["rarefied"] is False
+    assert res_un["samples_kept"] == 5
+    df_un = pd.read_csv(res_un["samples_table"]["path"], sep="\t", index_col=0)
+    # Uniform 4 taxa -> Shannon = ln(4), Simpson = 1 - 4*(0.25^2) = 0.75, Pielou = 1.0
+    assert abs(df_un.loc["S1", "shannon_mean"] - math.log(4)) < 1e-5
+    assert abs(df_un.loc["S1", "simpson_mean"] - 0.75) < 1e-5
+    assert abs(df_un.loc["S1", "pielou_evenness_mean"] - 1.0) < 1e-5
+    assert df_un.loc["S1", "observed_features_mean"] == 4.0
+    assert df_un.loc["S1", "shannon_mean"] > df_un.loc["S2", "shannon_mean"]
+
+    # Repeated rarefaction determinism & dropping S_LOW (< 200)
+    ws1 = Workspace.create(tmp_path / "ws_r1", name="bio")
+    ws2 = Workspace.create(tmp_path / "ws_r2", name="bio")
+    r1 = diversity.run_alpha(ws1, table_path=table, depth=200, iterations=15, seed=99)
+    r2 = diversity.run_alpha(ws2, table_path=table, depth=200, iterations=15, seed=99)
+    assert r1["samples_kept"] == 4
+    assert r1["samples_dropped"] == 1
+    assert r1["dropped_samples"] == ["S_LOW"]
+    assert r1["metrics_summary"] == r2["metrics_summary"]
+
+    raw = (ws1.metrics_dir / "alpha.json").read_text(encoding="utf-8").lower()
+    assert not re.search(r"\b(good|bad|bom|ruim|significant|significativo|recommend\w*)\b", raw)
+    assert ws1.ledger.entries()[-1]["event"] == "alpha_diversity_recorded"
+    assert ws1.ledger.verify().ok
+
+
+def test_beta_all_metrics_avgdist_pcoa_and_pipeline_handoff(tmp_path):
+    table = _write_diversity_table(tmp_path)
+    ws = Workspace.create(tmp_path / "ws_beta", name="bio")
+
+    for metric in ("braycurtis", "jaccard", "sorensen", "aitchison"):
+        depth = 200 if metric != "aitchison" else 0
+        res = diversity.run_beta(
+            ws,
+            table_path=table,
+            metric=metric,
+            depth=depth,
+            iterations=10,
+            seed=42,
+        )
+        mat_path = Path(res["distance_matrix"]["path"])
+        pcoa_path = Path(res["pcoa_table"]["path"])
+        assert mat_path.exists() and pcoa_path.exists()
+        dm = pd.read_csv(mat_path, sep="\t", index_col=0)
+        assert np.allclose(dm.to_numpy(), dm.to_numpy().T, atol=1e-7)
+        assert np.allclose(np.diag(dm.to_numpy()), 0.0, atol=1e-7)
+        if metric != "aitchison":
+            assert res["dropped_samples"] == ["S_LOW"]
+            assert res["samples_kept"] == 4
+        assert sum(res["pcoa_proportion_explained"]) <= 1.0001
+
+    # Hand off Bray-Curtis avgdist matrix directly into between & permdisp
+    meta = tmp_path / "meta.tsv"
+    meta.write_text(
+        "sample\tstudy\tdiagnosis\n"
+        "S1\tP1\tcontrol\n"
+        "S2\tP1\tcase\n"
+        "S3\tP2\tcontrol\n"
+        "S4\tP2\tcase\n",
+        encoding="utf-8",
+    )
+    bc_matrix = ws.metrics_dir / "beta_braycurtis_matrix.tsv"
+    b_res = between.run_between(ws, metadata_path=meta, matrix_path=bc_matrix, permutations=19, seed=7)
+    p_res = permdisp.run_permdisp(ws, metadata_path=meta, matrix_path=bc_matrix, permutations=19, seed=7)
+    assert b_res["results"]["study"]["sample_size"] == 4
+    assert p_res["sample_size"] == 4
+
+    raw = (ws.metrics_dir / "beta_braycurtis.json").read_text(encoding="utf-8").lower()
+    assert not re.search(r"\b(good|bad|bom|ruim|significant|significativo|recommend\w*)\b", raw)
+    assert ws.ledger.verify().ok
+
+
+def test_cli_alpha_beta_and_show(tmp_path, capsys):
+    table = _write_diversity_table(tmp_path)
+    ws = Workspace.create(tmp_path / "ws_cli", name="bio")
+    assert main(["-w", str(ws.root), "alpha", "--table", str(table), "--depth", "200", "--iterations", "5"]) == 0
+    assert main(["-w", str(ws.root), "beta", "--table", str(table), "--metric", "aitchison"]) == 0
+    capsys.readouterr()
+    assert main(["-w", str(ws.root), "show", "alpha"]) == 0
+    a_json = json.loads(capsys.readouterr().out)
+    assert a_json["alpha"]["samples_kept"] == 4
+    assert main(["-w", str(ws.root), "show", "beta", "aitchison"]) == 0
+    b_json = json.loads(capsys.readouterr().out)
+    assert b_json["beta"]["metric"] == "aitchison"
+    assert main(["-w", str(ws.root), "verify"]) == 0
+
+
+def test_diversity_refusals(tmp_path):
+    table = _write_diversity_table(tmp_path)
+    ws = Workspace.create(tmp_path / "ws_err", name="bio")
+    with pytest.raises(diversity.DiversityRefused):
+        diversity.run_alpha(ws, table_path=table, depth=10000)
+    with pytest.raises(diversity.DiversityRefused):
+        diversity.run_beta(ws, table_path=table, metric="unknown_dist")

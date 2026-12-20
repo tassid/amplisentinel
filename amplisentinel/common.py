@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,50 @@ from .ledger import git_commit
 from .workspace import Workspace
 
 CHUNK = 1024 * 1024
+
+_SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def require_finite(exc_cls: type[Exception] = ValueError, **values: object) -> None:
+    """Refuse NaN or +/-inf in numeric parameters (also inside lists/tuples).
+
+    NaN fails every comparison, so range checks such as ``x <= 0`` let it
+    through; call this before them.
+    """
+    for name, value in values.items():
+        items = value if isinstance(value, (list, tuple)) else [value]
+        for v in items:
+            if v is None or isinstance(v, bool):
+                continue
+            try:
+                ok = math.isfinite(float(v))  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise exc_cls(f"{name} precisa ser numérico: {v!r}") from None
+            if not ok:
+                raise exc_cls(f"{name} precisa ser um número finito: {v!r}")
+
+
+def safe_prefix(prefix: str | None, exc_cls: type[Exception] = ValueError) -> str | None:
+    """Validate an output prefix so artifacts never escape the metrics folder.
+
+    Accepts 1 to 128 chars of letters, digits, '.', '_' or '-', starting with a
+    letter or digit, and refuses '..', path separators and NUL bytes.
+    """
+    if prefix is None:
+        return None
+    if (
+        not isinstance(prefix, str)
+        or ".." in prefix
+        or "/" in prefix
+        or "\\" in prefix
+        or "\x00" in prefix
+        or not _SAFE_PREFIX_RE.match(prefix)
+    ):
+        raise exc_cls(
+            f"prefix inválido: {prefix!r}; use apenas letras, números, '.', '_' ou '-' "
+            "(sem '..', '/' ou '\\')"
+        )
+    return prefix
 
 
 def utc_stamp() -> str:

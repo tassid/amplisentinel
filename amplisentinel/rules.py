@@ -69,6 +69,57 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
         "fastqc_avg_sequence_length_min",
         "fastqc_avg_sequence_length_max",
     ),
+    "permdisp": (
+        "p_value_min",
+        "f_statistic_max",
+    ),
+    "alpha": (
+        "observed_median_min",
+        "shannon_median_min",
+        "simpson_median_min",
+        "samples_dropped_max",
+    ),
+    "mags": (
+        "high_quality_min",
+        "completeness_median_min",
+        "contamination_median_max",
+        "low_quality_max",
+    ),
+    "functional": (
+        "weighted_nsti_median_max",
+        "samples_above_max_nsti_max",
+    ),
+    "ml_audit": (
+        "sample_leakage_folds_max",
+        "study_leakage_folds_max",
+        "single_class_test_folds_max",
+        "min_class_count_min",
+    ),
+    "decontam_py": (
+        "flagged_pct_max",
+        "biological_reads_removed_pct_median_max",
+        "zero_total_controls_max",
+    ),
+    "batch_audit": (
+        "r2_batch_max",
+        "silhouette_batch_max",
+        "kbet_rejection_max",
+    ),
+    "biomarker_eval": (
+        "roc_auc_min",
+        "pr_auc_min",
+        "brier_score_max",
+        "ece_max",
+    ),
+    "sensitivity": (
+        "permanova_r2_range_max",
+        "da_top_k_jaccard_median_min",
+    ),
+    "outlier_audit": (
+        "samples_exceeding_mahalanobis_max",
+        "samples_exceeding_2x_leverage_max",
+        "zero_total_samples_max",
+    ),
 }
 
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")

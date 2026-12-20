@@ -1,9 +1,15 @@
-"""Stage 8: between-project PERMANOVA metrics using scikit-bio.
+"""Stage 8 + Bioinformatics upgrade: global and stratified sequential PERMANOVA.
 
-`amplisentinel between` runs PERMANOVA on beta diversity by study/project and by
-diagnosis, recording R2, pseudo-F, p-value, permutations, and seed in
-`.amplisentinel/metrics/between.json` and in the `between_metrics` ledger event.
-Numbers only, no interpretive text.
+`amplisentinel between` runs:
+1. Global single-factor PERMANOVA via scikit-bio for `study` and `diagnosis`
+   (preserved for backwards compatibility).
+2. Sequential Type I PERMANOVA (`by="terms"`, matching vegan::adonis2) with
+   optional strata-restricted permutations (`--strata-col`, default `study`)
+   and optional square-root distance transformation (`--sqrt-dist`) for
+   non-Euclidean dissimilarity sensitivity checks.
+
+Missing values in model terms or strata are dropped explicitly (never imputed)
+and every dropped sample is recorded. Numbers only, no interpretive text.
 """
 
 from __future__ import annotations
@@ -16,6 +22,8 @@ import pandas as pd
 
 from .common import sha256_file, utc_iso, write_json_atomic
 from .workspace import Workspace
+
+_MISSING_TOKENS = {"", "na", "n/a", "nan", "none", "null"}
 
 
 class BetweenRefused(Exception):
@@ -30,6 +38,226 @@ def _permanova_r2(pseudo_f: float, sample_size: int, groups: int) -> float:
     num = df1 * pseudo_f
     den = num + df2
     return float(num / den) if den > 0 else 0.0
+
+
+def _is_missing_series(series: pd.Series) -> np.ndarray:
+    mask = series.isna().to_numpy(dtype=bool)
+    if not pd.api.types.is_numeric_dtype(series.dtype):
+        as_str = series.fillna("").astype(str).str.strip().str.lower()
+        mask = mask | as_str.isin(_MISSING_TOKENS).to_numpy(dtype=bool)
+    return mask
+
+
+def _orthonormal_projection(X: np.ndarray, tol: float = 1e-10) -> tuple[np.ndarray, int]:
+    """Return hat matrix H = Q Q^T and numerical rank of design matrix X."""
+    u, s, _ = np.linalg.svd(X, full_matrices=False)
+    if s.size == 0 or s[0] <= 0:
+        return np.zeros((X.shape[0], X.shape[0]), dtype=float), 0
+    rank = int(np.sum(s > tol * s[0]))
+    q = u[:, :rank]
+    return q @ q.T, rank
+
+
+def _encode_term(series: pd.Series) -> np.ndarray:
+    """Encode a metadata column as numeric or full dummy indicators."""
+    if pd.api.types.is_numeric_dtype(series.dtype) and not pd.api.types.is_bool_dtype(series.dtype):
+        return series.to_numpy(dtype=float).reshape(-1, 1)
+    # Try numeric coercion only if every value parses cleanly as float.
+    numeric = pd.to_numeric(series, errors="coerce")
+    if numeric.notna().all() and not pd.api.types.is_bool_dtype(series.dtype):
+        return numeric.to_numpy(dtype=float).reshape(-1, 1)
+    dummies = pd.get_dummies(series.astype(str), drop_first=False, dtype=float)
+    return dummies.to_numpy(dtype=float)
+
+
+def _build_sequential_hats(meta: pd.DataFrame, terms: list[str]) -> tuple[list[np.ndarray], list[int], int]:
+    """Build cumulative hat matrices H_k and incremental degrees of freedom df_k."""
+    n = len(meta)
+    blocks: list[np.ndarray] = [np.ones((n, 1), dtype=float)]
+    _, prev_rank = _orthonormal_projection(blocks[0])
+    hats: list[np.ndarray] = []
+    dfs: list[int] = []
+    for term in terms:
+        blocks.append(_encode_term(meta[term]))
+        X = np.hstack(blocks)
+        H, rank = _orthonormal_projection(X)
+        hats.append(H)
+        dfs.append(rank - prev_rank)
+        prev_rank = rank
+    return hats, dfs, prev_rank
+
+
+def sequential_permanova(
+    dist_matrix: np.ndarray,
+    sample_ids: list[str],
+    meta: pd.DataFrame,
+    terms: list[str],
+    *,
+    strata_col: str | None = None,
+    permutations: int = 999,
+    seed: int = 42,
+    sqrt_dist: bool = False,
+) -> dict[str, Any]:
+    """Sequential Type I PERMANOVA with optional strata-restricted permutations.
+
+    Follows Anderson (2001) / vegan::adonis2(by="terms", strata=...).
+    Samples with missing values in any model term or strata are dropped
+    explicitly (no imputation) and reported in `dropped_samples`.
+    """
+    if permutations < 1:
+        raise BetweenRefused("permutations precisa ser >= 1")
+    if not terms:
+        raise BetweenRefused("informe pelo menos um termo para PERMANOVA sequencial")
+
+    D_full = np.asarray(dist_matrix, dtype=float)
+    if D_full.ndim != 2 or D_full.shape[0] != D_full.shape[1] or D_full.shape[0] != len(sample_ids):
+        raise BetweenRefused("matriz de distância incompatível com a lista de amostras")
+
+    required_cols = list(dict.fromkeys([*terms, *([strata_col] if strata_col else [])]))
+    for col in required_cols:
+        if col not in meta.columns:
+            raise BetweenRefused(f"coluna '{col}' ausente nos metadados")
+
+    aligned = meta.loc[sample_ids]
+    bad_mask = np.zeros(len(sample_ids), dtype=bool)
+    for col in required_cols:
+        bad_mask |= _is_missing_series(aligned[col])
+
+    dropped = [sid for sid, is_bad in zip(sample_ids, bad_mask) if is_bad]
+    keep_idx = np.where(~bad_mask)[0]
+    if len(keep_idx) < 3:
+        raise BetweenRefused(
+            f"menos de 3 amostras válidas após remover valores ausentes ({len(dropped)} descartadas)"
+        )
+
+    D = D_full[np.ix_(keep_idx, keep_idx)]
+    D = 0.5 * (D + D.T)
+    np.fill_diagonal(D, 0.0)
+    if sqrt_dist:
+        if np.any(D < -1e-12):
+            raise BetweenRefused("distâncias negativas impedem --sqrt-dist")
+        A = -0.5 * np.clip(D, 0.0, None)
+    else:
+        A = -0.5 * (D ** 2)
+
+    n = len(keep_idx)
+    J = np.eye(n, dtype=float) - (1.0 / n)
+    G = J @ A @ J
+    sst = float(np.trace(G))
+
+    sub_meta = aligned.iloc[keep_idx]
+    hats, dfs, total_rank = _build_sequential_hats(sub_meta, terms)
+    df_res = n - total_rank
+    if df_res <= 0:
+        raise BetweenRefused(
+            f"graus de liberdade residuais <= 0 (n={n}, posto do modelo={total_rank})"
+        )
+
+    def _compute_ss(Gm: np.ndarray) -> tuple[np.ndarray, float]:
+        traces = [float(np.sum(H * Gm)) for H in hats]
+        ss = np.empty(len(terms), dtype=float)
+        prev = 0.0
+        for i, tr in enumerate(traces):
+            ss[i] = tr - prev
+            prev = tr
+        ss_res = sst - prev
+        return ss, ss_res
+
+    ss_obs, ss_res_obs = _compute_ss(G)
+    ms_res_obs = ss_res_obs / df_res
+
+    testable = [df > 0 and ms_res_obs > 1e-15 for df in dfs]
+    f_obs = [
+        float((ss_obs[i] / dfs[i]) / ms_res_obs) if testable[i] else None
+        for i in range(len(terms))
+    ]
+    r2_obs = [
+        float(ss_obs[i] / sst) if abs(sst) > 1e-15 else 0.0
+        for i in range(len(terms))
+    ]
+
+    if strata_col is not None:
+        strata_vals = sub_meta[strata_col].astype(str).to_numpy()
+        unique_strata = list(dict.fromkeys(strata_vals.tolist()))
+        blocks = [np.where(strata_vals == s)[0] for s in unique_strata]
+        strata_counts = {s: len(b) for s, b in zip(unique_strata, blocks)}
+    else:
+        blocks = [np.arange(n)]
+        strata_counts = {}
+
+    rng = np.random.default_rng(seed)
+    ge_counts = np.zeros(len(terms), dtype=int)
+    if any(testable):
+        for _ in range(permutations):
+            perm = np.arange(n)
+            for b in blocks:
+                if len(b) > 1:
+                    perm[b] = rng.permutation(b)
+            Gp = G[np.ix_(perm, perm)]
+            ss_p, ss_res_p = _compute_ss(Gp)
+            ms_res_p = ss_res_p / df_res
+            if ms_res_p <= 1e-15:
+                continue
+            for i in range(len(terms)):
+                if testable[i]:
+                    f_p = (ss_p[i] / dfs[i]) / ms_res_p
+                    if f_p >= f_obs[i] - 1e-12:
+                        ge_counts[i] += 1
+
+    term_rows: list[dict[str, Any]] = []
+    for i, term in enumerate(terms):
+        if testable[i]:
+            p_val = float((ge_counts[i] + 1) / (permutations + 1))
+            term_rows.append(
+                {
+                    "term": term,
+                    "df": int(dfs[i]),
+                    "ss": round(float(ss_obs[i]), 6),
+                    "R2": round(r2_obs[i], 6),
+                    "pseudo_F": round(float(f_obs[i]), 6),
+                    "p_value": round(p_val, 6),
+                    "permutations": permutations,
+                    "testable": True,
+                }
+            )
+        else:
+            reason = (
+                "graus de liberdade = 0 (termo colinear com termos anteriores)"
+                if dfs[i] == 0
+                else "variância residual igual a zero"
+            )
+            term_rows.append(
+                {
+                    "term": term,
+                    "df": int(dfs[i]),
+                    "ss": round(float(ss_obs[i]), 6),
+                    "R2": round(r2_obs[i], 6),
+                    "pseudo_F": None,
+                    "p_value": None,
+                    "permutations": permutations,
+                    "testable": False,
+                    "reason": reason,
+                }
+            )
+
+    res_r2 = float(ss_res_obs / sst) if abs(sst) > 1e-15 else 0.0
+    return {
+        "ss_type": "sequential_type_I",
+        "terms_order": list(terms),
+        "strata_col": strata_col,
+        "strata_counts": strata_counts,
+        "sqrt_dist": bool(sqrt_dist),
+        "sample_size": n,
+        "dropped_count": len(dropped),
+        "dropped_samples": dropped,
+        "total_ss": round(sst, 6),
+        "residual": {
+            "df": int(df_res),
+            "ss": round(float(ss_res_obs), 6),
+            "R2": round(res_r2, 6),
+        },
+        "terms": term_rows,
+    }
 
 
 def _load_distance_matrix(
@@ -86,11 +314,14 @@ def run_between(
     table_path: Path | None = None,
     study_col: str = "study",
     diagnosis_col: str = "diagnosis",
+    strata_col: str | None = None,
+    stratified: bool = True,
+    sqrt_dist: bool = False,
     permutations: int = 999,
     seed: int = 42,
     metric: str = "braycurtis",
 ) -> dict[str, Any]:
-    """Compute PERMANOVA by study and diagnosis with a fixed RNG seed."""
+    """Compute global and stratified sequential PERMANOVA with a fixed seed."""
     from skbio.stats.distance import permanova
 
     if not metadata_path.exists():
@@ -109,7 +340,9 @@ def run_between(
     meta_df[id_col] = meta_df[id_col].astype(str)
     meta_df = meta_df.set_index(id_col)
 
-    for col in (study_col, diagnosis_col):
+    effective_strata = strata_col if strata_col is not None else (study_col if stratified else None)
+    check_cols = list(dict.fromkeys([study_col, diagnosis_col, *([effective_strata] if effective_strata else [])]))
+    for col in check_cols:
         if col not in meta_df.columns:
             raise BetweenRefused(f"coluna '{col}' ausente em {metadata_path}")
 
@@ -143,6 +376,20 @@ def run_between(
             "p_value": round(p_val, 6),
         }
 
+    stratified_result: dict[str, Any] | None = None
+    if stratified:
+        terms = [study_col, diagnosis_col] if study_col != diagnosis_col else [study_col]
+        stratified_result = sequential_permanova(
+            dm.data,
+            list(dm.ids),
+            aligned,
+            terms,
+            strata_col=effective_strata,
+            permutations=permutations,
+            seed=seed,
+            sqrt_dist=sqrt_dist,
+        )
+
     out_path = ws.metrics_dir / "between.json"
     payload = {
         "workspace": ws.name,
@@ -150,12 +397,14 @@ def run_between(
         "seed": seed,
         "permutations": permutations,
         "metric": metric if matrix_path is None else "precomputed",
+        "sqrt_dist": bool(sqrt_dist),
         "sample_size": len(dm.ids),
         "sources": {
             "input": {"path": str(input_src_path), "sha256": sha256_file(input_src_path)},
             "metadata": {"path": str(metadata_path), "sha256": sha256_file(metadata_path)},
         },
         "results": results,
+        "stratified": stratified_result,
     }
     out_sha = write_json_atomic(out_path, payload)
 
@@ -166,8 +415,10 @@ def run_between(
             "seed": seed,
             "permutations": permutations,
             "metric": payload["metric"],
+            "sqrt_dist": bool(sqrt_dist),
             "sources": payload["sources"],
             "results": results,
+            "stratified": stratified_result,
             "output": {"path": str(out_path), "sha256": out_sha},
         },
     )
@@ -176,4 +427,5 @@ def run_between(
         "seed": seed,
         "permutations": permutations,
         "results": results,
+        "stratified": stratified_result,
     }
