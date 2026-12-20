@@ -22,9 +22,12 @@ import pandas as pd
 from scipy import spatial
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import require_finite, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .workspace import Workspace
+
+
+_BOOT_BLOCK_ROWS = 1024
 
 
 class SourceTrackRefused(Exception):
@@ -75,6 +78,63 @@ def _em_mixture(
     return alpha, log_lik, iters, converged
 
 
+def _em_mixture_batch(
+    counts: np.ndarray,
+    source_profiles: np.ndarray,
+    *,
+    max_iter: int,
+    tol: float,
+    with_diagnostics: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Run :func:`_em_mixture` for every row of ``counts`` (B x M) at once.
+
+    Each row keeps its own convergence check: a row stops updating at the first
+    iteration where its L1 change falls below ``tol``, exactly like the
+    single-sink loop. Returns the (B x K+1) proportion matrix, or with
+    ``with_diagnostics`` also the per-row log-likelihood, iteration count and
+    convergence flag (same definitions as :func:`_em_mixture`).
+    """
+    b_total, _ = counts.shape
+    k_total = source_profiles.shape[0]
+    alphas = np.full((b_total, k_total), 1.0 / k_total, dtype=float)
+    totals = counts.sum(axis=1)
+    active = totals > 0.0
+    iters = np.zeros(b_total, dtype=int)
+    converged = np.zeros(b_total, dtype=bool)
+    if not np.any(active):
+        if with_diagnostics:
+            return alphas, np.zeros(b_total), iters, converged
+        return alphas
+    cols = np.any(counts[active] > 0.0, axis=0)
+    X = counts[:, cols]
+    P = source_profiles[:, cols]  # (K+1 x M_nz)
+    for _ in range(max_iter):
+        idx = np.flatnonzero(active)
+        if idx.size == 0:
+            break
+        a = alphas[idx]
+        denom = a @ P  # (B_act x M_nz)
+        denom = np.where(denom > 1e-300, denom, 1e-300)
+        new_a = a * ((X[idx] / denom) @ P.T) / totals[idx, None]
+        new_a = np.maximum(new_a, 0.0)
+        s = new_a.sum(axis=1)
+        ok = s > 0.0
+        new_a[ok] /= s[ok, None]
+        new_a[~ok] = 1.0 / k_total
+        diff = np.abs(new_a - a).sum(axis=1)
+        alphas[idx] = new_a
+        iters[idx] += 1
+        done = idx[diff < tol]
+        converged[done] = True
+        active[done] = False
+    if not with_diagnostics:
+        return alphas
+    mix = np.maximum(alphas @ P, 1e-300)
+    log_lik = np.where(X > 0.0, X * np.log(mix), 0.0).sum(axis=1)
+    log_lik[totals <= 0.0] = 0.0
+    return alphas, log_lik, iters, converged
+
+
 def run_source_track(
     ws: Workspace,
     *,
@@ -94,6 +154,7 @@ def run_source_track(
 ) -> dict[str, Any]:
     """Estimate microbial source proportions per sink with deterministic EM and bootstrap CIs."""
     prefix = safe_prefix(prefix, SourceTrackRefused)
+    require_finite(SourceTrackRefused, source_smoothing=source_smoothing, tol=tol)
     if source_smoothing <= 0.0:
         raise SourceTrackRefused("source_smoothing precisa ser > 0")
     if max_iter < 10:
@@ -189,15 +250,57 @@ def run_source_track(
     sink_results: list[dict[str, Any]] = []
     skipped_zero_sinks: list[str] = []
 
-    for sink_id in sink_samples:
-        x = all_mat[sink_id].to_numpy(dtype=float)
+    # Main fits for all sinks in one batched EM (no RNG involved).
+    sink_mat = np.vstack([all_mat[sid].to_numpy(dtype=float) for sid in sink_samples]) if sink_samples else np.zeros((0, profile_mat.shape[1]))
+    if sink_mat.shape[0]:
+        main_alpha, main_ll, main_iters, main_conv = _em_mixture_batch(
+            sink_mat, profile_mat, max_iter=max_iter, tol=tol, with_diagnostics=True
+        )
+
+    # Bootstrap replicates: drawn sink by sink in the same RNG order as the
+    # former per-sink loop, then fitted in batched blocks of at most
+    # _BOOT_BLOCK_ROWS rows (bounded memory, far fewer small numpy calls).
+    boot_by_pos: dict[int, np.ndarray] = {}
+    if bootstraps > 0:
+        pending_rows: list[np.ndarray] = []
+        pending_owners: list[int] = []
+
+        def _flush() -> None:
+            if not pending_owners:
+                return
+            fitted = _em_mixture_batch(
+                np.vstack(pending_rows).astype(float), profile_mat, max_iter=max_iter, tol=tol
+            )
+            for j, owner in enumerate(pending_owners):
+                boot_by_pos[owner] = fitted[j * bootstraps:(j + 1) * bootstraps]
+            pending_rows.clear()
+            pending_owners.clear()
+
+        for s_pos in range(len(sink_samples)):
+            x_b = sink_mat[s_pos]
+            tot_b = float(x_b.sum())
+            if tot_b <= 0.0:
+                continue
+            n_draw = max(10, min(int(round(tot_b)), 1_000_000))
+            obs_b = x_b / tot_b
+            pending_rows.extend(rng.multinomial(n_draw, obs_b) for _ in range(bootstraps))
+            pending_owners.append(s_pos)
+            if len(pending_rows) >= _BOOT_BLOCK_ROWS:
+                _flush()
+        _flush()
+
+    for s_pos, sink_id in enumerate(sink_samples):
+        x = sink_mat[s_pos]
         tot = float(x.sum())
         if tot <= 0.0:
             skipped_zero_sinks.append(sink_id)
             continue
 
         sink_env = str(meta_df.loc[sink_id, env_col]).strip() if pd.notna(meta_df.loc[sink_id, env_col]) else None
-        alpha, log_lik, iters, conv = _em_mixture(x, profile_mat, max_iter=max_iter, tol=tol)
+        alpha = main_alpha[s_pos]
+        log_lik = float(main_ll[s_pos])
+        iters = int(main_iters[s_pos])
+        conv = bool(main_conv[s_pos])
         obs_rel = x / tot
         recon = alpha @ profile_mat
         jsd = float(spatial.distance.jensenshannon(obs_rel, recon) ** 2)
@@ -206,12 +309,7 @@ def run_source_track(
         # Optional multinomial bootstrap CIs
         boot_ci: dict[str, dict[str, float]] = {}
         if bootstraps > 0:
-            n_draw = max(10, min(int(round(tot)), 1_000_000))
-            boot_alphas = np.zeros((bootstraps, len(source_names_all)), dtype=float)
-            for b in range(bootstraps):
-                bx = rng.multinomial(n_draw, obs_rel).astype(float)
-                ba, _, _, _ = _em_mixture(bx, profile_mat, max_iter=max_iter, tol=tol)
-                boot_alphas[b, :] = ba
+            boot_alphas = boot_by_pos[s_pos]
             for k_i, sname in enumerate(source_names_all):
                 lo, hi = np.percentile(boot_alphas[:, k_i], [2.5, 97.5])
                 boot_ci[sname] = {

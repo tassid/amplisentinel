@@ -189,7 +189,7 @@ def run_assembly(
     prefix = safe_prefix(prefix, AssemblyRefused)
     if null_reps < 9:
         raise AssemblyRefused("null_reps precisa ser >= 9")
-    if beta_nti_cutoff <= 0.0:
+    if not (0.0 < beta_nti_cutoff < float("inf")):
         raise AssemblyRefused("beta_nti_cutoff precisa ser > 0")
     if not (0.0 < rc_cutoff < 1.0):
         raise AssemblyRefused("rc_cutoff precisa estar estritamente em (0, 1)")

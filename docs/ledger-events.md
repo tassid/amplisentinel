@@ -90,7 +90,7 @@ documented here when their stage lands.
 | `env_gradient_recorded` | `amplisentinel env-gradient` | `prefix`, `seed`, `method`, `samples_analyzed`, `env_cols_count`, `bioenv_top_r`, `bioenv_top_vars`, `correlogram_classes`, `json_path`, `json_sha256` |
 | `outlier_audit_recorded` | `amplisentinel outlier-audit` | `prefix`, `samples_total`, `samples_active_nonzero`, `pcs_used`, `samples_exceeding_any_cutoff`, `samples_exceeding_mahalanobis`, `samples_exceeding_2x_leverage`, `json_path`, `json_sha256` |
 | `source_track_recorded` | `amplisentinel source-track` | `prefix`, `seed`, `sources_count`, `sinks_analyzed`, `all_converged`, `mean_unknown_proportion`, `json_path`, `json_sha256` |
-| `temporal_dynamics_recorded` | `amplisentinel temporal-dynamics` | `prefix`, `seed`, `metric`, `samples_analyzed`, `subjects_count`, `lag1_turnover_median`, `decay_slope`, `taylor_slope_b`, `perturbation_time`, `json_path`, `json_sha256` |
+| `temporal_dynamics_recorded` | `amplisentinel temporal-dynamics` | `prefix`, `seed`, `metric`, `samples_analyzed`, `subjects_count`, `lag1_turnover_median`, `decay_slope`, `taylor_slope_b`, `perturbation_time`, `resilience_subjects_evaluated` (null without `--perturbation-time`), `json_path`, `json_sha256` |
 
 ## Notes
 

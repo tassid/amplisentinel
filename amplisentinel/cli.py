@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -79,6 +80,7 @@ from . import (
 from . import inventory as inv
 from . import queries as q
 from . import run as run_worker
+from .cli_help import fill_missing_help
 from .common import safe_prefix
 from .ext import ToolError
 from .runs import ConfigError
@@ -2090,7 +2092,18 @@ def cmd_ui(args) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def _first_non_finite_option(args: argparse.Namespace) -> str | None:
+    """Return the first option holding NaN or +/-inf (argparse ``type=float`` accepts them)."""
+    for name, value in sorted(vars(args).items()):
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for v in values:
+            if isinstance(v, float) and not math.isfinite(v):
+                return name
+    return None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the full ``amplisentinel`` parser (all subcommands, help filled)."""
     p = argparse.ArgumentParser(prog="amplisentinel", description=__doc__)
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument(
@@ -2905,7 +2918,17 @@ def main(argv: list[str] | None = None) -> int:
                    help="não inicia o receptor weblog do Nextflow (use se `amplisentinel listen` já estiver rodando)")
     s.set_defaults(func=cmd_ui)
 
+    fill_missing_help(p)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = build_parser()
     args = p.parse_args(argv)
+    bad_number = _first_non_finite_option(args)
+    if bad_number is not None:
+        print(f"recusado: --{bad_number.replace('_', '-')} precisa ser um número finito", file=sys.stderr)
+        return 2
     prefix_value = getattr(args, "prefix", None)
     if isinstance(prefix_value, str):
         try:

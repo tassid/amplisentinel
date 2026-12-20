@@ -301,7 +301,7 @@ def run_beta(
         raise DiversityRefused("depth precisa ser >= 0")
     if iterations < 1:
         raise DiversityRefused("iterations precisa ser >= 1")
-    if metric == "aitchison" and pseudocount <= 0.0:
+    if metric == "aitchison" and not (0.0 < pseudocount < float("inf")):
         raise DiversityRefused("pseudocount precisa ser > 0")
 
     try:

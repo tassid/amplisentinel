@@ -90,7 +90,7 @@ def compute_clr(
         raise CompositionalRefused("min_prevalence precisa estar entre 0.0 e 1.0")
     if zero_method not in ZERO_METHODS:
         raise CompositionalRefused(f"zero_method inválido: {zero_method}; aceitos: {', '.join(ZERO_METHODS)}")
-    if zero_method == "pseudocount" and pseudocount <= 0.0:
+    if zero_method == "pseudocount" and not (0.0 < pseudocount < float("inf")):
         raise CompositionalRefused("pseudocount precisa ser > 0")
     if min_total_reads < 0.0:
         raise CompositionalRefused("min_total_reads precisa ser >= 0")

@@ -863,7 +863,7 @@ def run_diff_abund(
         raise DiffAbundRefused(f"arquivo de metadados não encontrado: {metadata_path}")
     if not (0.0 < alpha < 1.0):
         raise DiffAbundRefused("alpha precisa estar entre 0 e 1")
-    if pseudocount <= 0.0:
+    if not (0.0 < pseudocount < float("inf")):
         raise DiffAbundRefused("pseudocount precisa ser > 0")
     if bootstraps < 10:
         raise DiffAbundRefused("bootstraps precisa ser >= 10")

@@ -24,6 +24,7 @@ import base64
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import secrets
@@ -278,6 +279,9 @@ def _safe_float(raw: str, label: str, *, lo: float, hi: float, default: float | 
         val = float(s)
     except ValueError:
         raise UiRefused(f"{label} deve ser numérico: {raw!r}") from None
+    # NaN fails every comparison, so `val < lo or val > hi` alone lets it through.
+    if not math.isfinite(val):
+        raise UiRefused(f"{label} precisa ser um número finito: {raw!r}")
     if val < lo or val > hi:
         raise UiRefused(f"{label} fora do intervalo [{lo}, {hi}]: {val}")
     return val

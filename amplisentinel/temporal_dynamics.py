@@ -29,7 +29,7 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import require_finite, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .workspace import Workspace
 
@@ -150,12 +150,15 @@ def run_temporal_dynamics(
 ) -> dict[str, Any]:
     """Run time-series turnover decay, perturbation resilience, and Taylor's power law."""
     prefix = safe_prefix(prefix, TemporalDynamicsRefused)
+    require_finite(TemporalDynamicsRefused, pseudocount=pseudocount)
     if metric not in TEMPORAL_METRICS:
         raise TemporalDynamicsRefused(f"metric inválido: {metric}; aceitos: {', '.join(TEMPORAL_METRICS)}")
     if pseudocount <= 0.0:
         raise TemporalDynamicsRefused("pseudocount precisa ser > 0")
     if permutations < 19:
         raise TemporalDynamicsRefused("permutations precisa ser >= 19")
+    if perturbation_time is not None and not np.isfinite(float(perturbation_time)):
+        raise TemporalDynamicsRefused("perturbation_time precisa ser um número finito")
 
     try:
         counts_df, table_meta = _load_counts_or_qza(table_path, samples_as_rows=samples_as_rows)
@@ -281,22 +284,28 @@ def run_temporal_dynamics(
         lr_decay = stats.linregress(lags_arr, dists_arr)
         rho_obs, _ = stats.spearmanr(lags_arr, dists_arr)
         # Seeded permutation test on time labels within each subject
+        # Per-subject pair indices and distances are fixed; only the time labels
+        # move. Same RNG stream and same pair order as the former nested loops.
+        perm_blocks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        for subj in uniq_subjects:
+            idx = np.where(subjects == subj)[0]
+            if idx.size < 2:
+                continue
+            ia, ib = np.triu_indices(idx.size, k=1)
+            perm_blocks.append((idx, ia, ib, dist_mat[idx[ia], idx[ib]]))
         exceed = 0
         for _ in range(permutations):
-            perm_lags: list[float] = []
-            perm_dists: list[float] = []
-            for subj in uniq_subjects:
-                idx = np.where(subjects == subj)[0]
-                if idx.size < 2:
-                    continue
+            lag_parts: list[np.ndarray] = []
+            dist_parts: list[np.ndarray] = []
+            for idx, ia, ib, d_pairs in perm_blocks:
                 p_times = rng.permutation(times[idx])
-                for a_p in range(idx.size):
-                    for b_p in range(a_p + 1, idx.size):
-                        dt_p = abs(float(p_times[b_p] - p_times[a_p]))
-                        if dt_p > 0.0:
-                            perm_lags.append(dt_p)
-                            perm_dists.append(float(dist_mat[idx[a_p], idx[b_p]]))
-            if len(perm_lags) >= 3:
+                dt_p = np.abs(p_times[ib] - p_times[ia])
+                keep = dt_p > 0.0
+                lag_parts.append(dt_p[keep])
+                dist_parts.append(d_pairs[keep])
+            perm_lags = np.concatenate(lag_parts) if lag_parts else np.empty(0)
+            perm_dists = np.concatenate(dist_parts) if dist_parts else np.empty(0)
+            if perm_lags.size >= 3:
                 rp, _ = stats.spearmanr(perm_lags, perm_dists)
                 if np.isfinite(rp) and abs(rp) >= abs(float(rho_obs)) - 1e-12:
                     exceed += 1
@@ -324,11 +333,17 @@ def run_temporal_dynamics(
     resilience_section: dict[str, Any] | None = None
     if perturbation_time is not None:
         pt = float(perturbation_time)
+        subjects_without_pre: list[str] = []
+        subjects_without_post: list[str] = []
         for subj in uniq_subjects:
             idx = np.where(subjects == subj)[0]
             order = sorted(idx.tolist(), key=lambda j: (float(times[j]), samples[j]))
             pre = [j for j in order if float(times[j]) <= pt]
             post = [j for j in order if float(times[j]) > pt]
+            if not pre:
+                subjects_without_pre.append(str(subj))
+            if not post:
+                subjects_without_post.append(str(subj))
             if not pre or not post:
                 continue
             # Baseline is the last pre-perturbation sample (closest to perturbation)
@@ -393,7 +408,12 @@ def run_temporal_dynamics(
 
         resilience_section = {
             "perturbation_time": pt,
+            "samples_at_or_before": int(np.sum(times <= pt)),
+            "samples_after": int(np.sum(times > pt)),
             "subjects_evaluated": len(resilience_rows),
+            "subjects_without_pre_samples": len(subjects_without_pre),
+            "subjects_without_post_samples": len(subjects_without_post),
+            "subjects_not_evaluated": sorted(set(subjects_without_pre) | set(subjects_without_post)),
             "peak_displacement_summary": _quantiles([r["peak_displacement"] for r in resilience_rows]),
             "recovery_index_summary": _quantiles([r["recovery_index"] for r in resilience_rows]),
             "displacement_auc_summary": _quantiles([r["displacement_auc"] for r in resilience_rows]),
@@ -464,6 +484,9 @@ def run_temporal_dynamics(
             "decay_slope": decay_summary["slope_per_time_unit"],
             "taylor_slope_b": taylor_summary["slope_b"],
             "perturbation_time": payload["perturbation_time"],
+            "resilience_subjects_evaluated": (
+                resilience_section["subjects_evaluated"] if resilience_section is not None else None
+            ),
             "json_path": str(json_path),
             "json_sha256": json_sha,
         },

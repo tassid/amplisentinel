@@ -28,7 +28,7 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import require_finite, sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .diversity import _alpha_metrics_once, _rarefy_matrix, _validate_integer_counts
 from .ordination import _permute_indices
@@ -222,6 +222,7 @@ def run_sensitivity(
         raise SensitivityRefused(f"da_method inválido: {da_method}; aceitos: {', '.join(DA_METHODS)}")
     if not prevalences:
         raise SensitivityRefused("informe ao menos um valor em prevalences")
+    require_finite(SensitivityRefused, prevalences=list(prevalences), pseudocounts=list(pseudocounts or []), da_alpha=da_alpha)
     if not pseudocounts:
         raise SensitivityRefused("informe ao menos um valor em pseudocounts")
     for p in prevalences:

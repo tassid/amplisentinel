@@ -34,7 +34,7 @@ from scipy import stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
 from .collapse_taxa import CollapseTaxaRefused, _load_taxonomy_with_qza
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
+from .common import require_finite, sha256_file, utc_iso, write_json_atomic, write_text_atomic, safe_prefix
 from .decontam_py import DecontamPyRefused, _load_metadata_sha as _load_metadata
 from .diversity import _alpha_metrics_once
 from .workspace import Workspace
@@ -128,6 +128,10 @@ def run_outlier_audit(
 ) -> dict[str, Any]:
     """Run univariate and multivariate CLR leverage / Mahalanobis sample outlier audit."""
     prefix = safe_prefix(prefix, OutlierAuditRefused)
+    require_finite(
+        OutlierAuditRefused, min_prevalence=min_prevalence, pseudocount=pseudocount,
+        iqr_k=iqr_k, mad_z=mad_z, mahalanobis_alpha=mahalanobis_alpha,
+    )
     if not (0.0 <= min_prevalence <= 1.0):
         raise OutlierAuditRefused("min_prevalence precisa estar entre 0.0 e 1.0")
     if pseudocount <= 0.0:

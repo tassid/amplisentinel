@@ -10,11 +10,17 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 - Output `--prefix` / `prefix=` is now validated in one place (`common.safe_prefix`) for every CLI command and for the 18 bioinformatics modules that write artifacts. Values with `..`, `/`, `\`, NUL bytes or a leading `.`/`-` are refused, so artifacts can no longer be written outside `.amplisentinel/metrics`.
 
 ### Fixed
+- NaN and infinite numbers are refused for every float option of the CLI (`recusado: --<option> precisa ser um número finito`) and in the dashboard number fields. Python `float()` accepts `nan` and `inf`, and NaN passes every range comparison, so checks such as `pseudocount <= 0` let it through.
+- Module APIs refuse NaN/inf numeric parameters before their range checks: `common.require_finite` in `sensitivity`, `outlier-audit`, `source-track` and `temporal-dynamics`; `clr`, `beta` (Aitchison), `diff-abund` and `assembly` now refuse a NaN or infinite `pseudocount`/`beta_nti_cutoff`.
+- `temporal-dynamics` refuses a non-finite `--perturbation-time` (`nan`, `inf`) and, when a perturbation time is declared, reports `samples_at_or_before`, `samples_after`, `subjects_without_pre_samples`, `subjects_without_post_samples` and `subjects_not_evaluated` instead of returning an empty resilience table without counts. The ledger event adds `resilience_subjects_evaluated`; the HTML report shows the counts.
+- Every CLI option now has help text (310 options in 65 commands had none). `amplisentinel/cli_help.py` fills them in one place and prints accepted values and defaults; a test fails when a new option has no description.
 - Feature tables with infinite values are refused (`tabela contém valores infinitos`) instead of crashing `sensitivity`, `source-track` and `outlier-audit` or being accepted silently by `niche-audit` and `temporal-dynamics`.
 - Feature tables with repeated sample or feature labels are refused; pandas previously renamed repeated headers (`S1` to `S1.1`) without notice.
 - Distance matrices that are not symmetric or have a non-zero diagonal are refused by the shared loader (`env-gradient`, `db-rda`, `mantel`) instead of being averaged silently; float noise up to 1e-6 relative is still accepted.
 
 ### Changed
+- Performance, same outputs for the same inputs and seed (checked byte for byte against the previous code and pinned in tests): the Mantel permutation loop used by `env-gradient` ranks once and reduces each permutation to one dot product; `source-track` fits the main EM and all bootstrap replicates in batched blocks; the `temporal-dynamics` decay permutation test is vectorized. With 500 samples x 2000 features (`benchmarks/bench_phase3.py`, 99 permutations): `env-gradient` 47.9 s to 3.7 s, `source-track` 60.7 s to 12.0 s, `temporal-dynamics` without subjects 12.0 s to 2.7 s. See `docs/benchmarks.md`.
+- `cli.build_parser()` returns the full parser; `cli.main` uses it.
 - README: step by step installation for macOS (Homebrew, Colima, conda, rclone) with a check after each step, first run, fields the researcher fills in, update and common problems; shorter Linux and Windows notes.
 - Project renamed to AmpliSentinel everywhere: Python package `amplisentinel`, command `amplisentinel`, variable `AMPLISENTINEL_WORKSPACE`, workspace file `amplisentinel.yaml`, data folder `.amplisentinel/`, `~/.amplisentinel/workspaces.yaml`, ledger actor `amplisentinel`, repository `tassid/amplisentinel`.
 

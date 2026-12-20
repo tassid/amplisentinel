@@ -117,18 +117,35 @@ def _mantel_perm_test(
     r_obs = _corr_pair(v1, v2, method)
     if r_obs is None:
         return None, None
+    # Fast path (same RNG stream and same statistic as calling _corr_pair per
+    # permutation): a symmetric row/column permutation only rearranges the
+    # upper-triangle values of ``d_other``, so their ranks (Spearman) or raw
+    # values (Pearson) are rearranged too. Rank once, centre once, and each
+    # permutation reduces to one dot product.
+    if method == "spearman":
+        a = stats.rankdata(v1)
+        b = stats.rankdata(v2)
+    else:
+        a = v1.astype(float)
+        b = v2.astype(float)
+    a_c = a - a.mean()
+    b_c = b - b.mean()
+    denom = float(np.sqrt(np.dot(a_c, a_c) * np.dot(b_c, b_c)))
+    if not np.isfinite(denom) or denom <= 0.0:
+        return r_obs, None
+    other_c = np.zeros((n, n), dtype=float)
+    other_c[iu] = b_c
+    other_c = other_c + other_c.T
+    r_ref = float(np.dot(a_c, b_c) / denom)
     exceed = 0
     for _ in range(permutations):
         perm = rng.permutation(n)
-        vp = d_other[np.ix_(perm, perm)][iu]
-        rp = _corr_pair(v1, vp, method)
-        if rp is None:
-            continue
+        rp = float(np.dot(a_c, other_c[np.ix_(perm, perm)][iu]) / denom)
         if two_sided:
-            if abs(rp) >= abs(r_obs) - 1e-12:
+            if abs(rp) >= abs(r_ref) - 1e-12:
                 exceed += 1
         else:
-            if rp >= r_obs - 1e-12:
+            if rp >= r_ref - 1e-12:
                 exceed += 1
     p_val = float((exceed + 1) / (permutations + 1))
     return r_obs, p_val

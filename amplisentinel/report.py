@@ -2273,6 +2273,9 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         if resil:
             resil_note = (
                 f" | Perturbation t={_esc(resil.get('perturbation_time'))}: "
+                f"samples after t={_esc(resil.get('samples_after'))}, "
+                f"subjects evaluated={_esc(resil.get('subjects_evaluated'))}, "
+                f"subjects without post-t samples={_esc(resil.get('subjects_without_post_samples'))}, "
                 f"peak disp med={_esc((resil.get('peak_displacement_summary') or {}).get('median'))}, "
                 f"recovery idx med={_esc((resil.get('recovery_index_summary') or {}).get('median'))}"
             )
