@@ -12,6 +12,7 @@ import pytest
 from amplisentinel import diff_abund
 from amplisentinel.cli import main
 from amplisentinel.workspace import Workspace
+from tests._opinion import assert_no_opinion
 
 OPINION_WORDS = ("recommend", "should", "good", "bad", "suspicious", "sugiro", "recomendo", "suspeito")
 
@@ -205,8 +206,7 @@ def test_clr_multigroup_global_pairwise_dunnett_and_umbrella(tmp_path, method):
 
     # Data only, zero opinions
     raw_json = Path(res["output"]["path"]).read_text(encoding="utf-8").lower()
-    for word in OPINION_WORDS:
-        assert word not in raw_json
+    assert_no_opinion(raw_json, OPINION_WORDS)
 
     assert ws.ledger.verify().ok is True
 
@@ -250,8 +250,7 @@ def test_multigroup_cli_and_refusals(tmp_path, capsys):
     assert "multigrupo[pairwise]:" in out
     assert "multigrupo[dunnett]:" in out
     assert "multigrupo[trend]:" in out
-    for word in OPINION_WORDS:
-        assert word not in out.lower()
+    assert_no_opinion(out, OPINION_WORDS)
 
     # Show read-only query returns multigroup summary
     rc_show = main(["--workspace", str(ws.root), "show", "diff-abund", "diff_abund_cli_mg"])

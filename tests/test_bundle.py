@@ -13,6 +13,7 @@ import pytest
 from amplisentinel import bundle
 from amplisentinel.cli import main
 from amplisentinel.workspace import Workspace
+from tests._opinion import assert_no_opinion
 
 OPINION_WORDS = ("recommend", "should", "good", "bad", "suspicious", "sugiro", "recomendo", "suspeito")
 
@@ -121,8 +122,7 @@ def test_bundle_cli_and_tampered_ledger_refusal(tmp_path, capsys):
     assert "bundle (ro-crate-1.1):" in out
     assert "raw_excluidos=3" in out
     assert custom_zip.is_file()
-    for word in OPINION_WORDS:
-        assert word not in out.lower()
+    assert_no_opinion(out, OPINION_WORDS)
 
     assert main(["--workspace", str(ws.root), "show", "bundle"]) == 0
     shown = json.loads(capsys.readouterr().out)

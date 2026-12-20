@@ -22,6 +22,7 @@ from amplisentinel import (
     workspace_compare,
 )
 from amplisentinel.workspace import Workspace
+from tests._opinion import assert_no_opinion
 
 OPINION_WORDS = ("recommend", "should", "suspicious", "sugiro", "recomendo", "suspeito", "você deve")
 
@@ -52,8 +53,7 @@ def _write(path: Path, df: pd.DataFrame, index: bool = True) -> Path:
 
 def _no_opinion(obj) -> None:
     text = json.dumps(obj, ensure_ascii=False, default=str).lower()
-    for w in OPINION_WORDS:
-        assert w not in text, w
+    assert_no_opinion(text, OPINION_WORDS)
 
 
 def _strip_volatile(obj):

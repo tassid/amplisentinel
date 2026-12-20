@@ -16,6 +16,7 @@ from scipy.io import mmread
 from amplisentinel import bio_export
 from amplisentinel.cli import main
 from amplisentinel.workspace import Workspace
+from tests._opinion import assert_no_opinion
 
 OPINION_WORDS = ("recommend", "should", "good", "bad", "suspicious", "sugiro", "recomendo", "suspeito")
 
@@ -188,8 +189,7 @@ def test_bio_export_direct_qza_inputs_and_cli_refusals(tmp_path, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert tbl_uuid in out
-    for word in OPINION_WORDS:
-        assert word not in out.lower()
+    assert_no_opinion(out, OPINION_WORDS)
 
     assert main(["--workspace", str(ws.root), "show", "bio-export", "bio_export_qza"]) == 0
     shown = json.loads(capsys.readouterr().out)

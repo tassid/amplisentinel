@@ -38,6 +38,7 @@ from amplisentinel import (
     ui,
 )
 from amplisentinel.workspace import Workspace
+from tests._opinion import assert_no_opinion
 
 ROOT = Path(__file__).resolve().parents[1]
 OPINION_WORDS = (
@@ -198,8 +199,7 @@ def test_temporal_perturbation_counts(tmp_path):
     assert got == [4, 0, 0, None]
     assert ws.ledger.verify().ok
     text = json.dumps(late, ensure_ascii=False).lower()
-    for word in OPINION_WORDS:
-        assert word not in text
+    assert_no_opinion(text, OPINION_WORDS)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
