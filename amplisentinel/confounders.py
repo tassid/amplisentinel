@@ -25,7 +25,7 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 
@@ -220,7 +220,7 @@ def run_confounders(
     if not metadata_path.exists():
         raise ConfoundersRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
-    df = pd.read_csv(metadata_path, sep="\t")
+    df = read_tsv(metadata_path, ConfoundersRefused)
     if df.empty:
         raise ConfoundersRefused("metadados vazios")
 

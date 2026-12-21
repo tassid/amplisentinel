@@ -17,7 +17,15 @@ from typing import Any
 
 import pandas as pd
 
-from .common import file_info, log_mlflow_run, sha256_file, utc_iso, write_json_atomic
+from .common import (
+    file_info,
+    input_file_error_message,
+    log_mlflow_run,
+    read_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+)
 from .rules import load_rules
 from .workspace import Workspace
 
@@ -39,7 +47,11 @@ def _fasta_lengths(path: Path) -> list[int]:
     lengths: list[int] = []
     cur = 0
     in_seq = False
-    for line in path.read_text(encoding="utf-8").splitlines():
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise MeasureRefused(input_file_error_message(path, exc)) from None
+    for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -150,7 +162,7 @@ def _parse_multiqc(mqc_dir: Path) -> tuple[dict[str, tuple[float, str, dict]], d
     for path in candidates:
         if not path.exists():
             continue
-        df = pd.read_csv(path, sep="\t")
+        df = read_tsv(path, MeasureRefused)
         if df.empty:
             continue
         src = {"path": str(path), "sha256": sha256_file(path)}
@@ -189,7 +201,7 @@ def _extract_run_values(
     values: dict[str, dict[str, Any]] = {}
     samples: dict[str, dict[str, Any]] = {}
 
-    d_df = pd.read_csv(dada2_stats_path, sep="\t")
+    d_df = read_tsv(dada2_stats_path, MeasureRefused)
     if d_df.empty or "sample" not in d_df.columns or "DADA2_input" not in d_df.columns:
         raise MeasureRefused(f"corrida {run}: formato inválido em {dada2_stats_path}")
     d_src = {"path": str(dada2_stats_path), "sha256": sha256_file(dada2_stats_path)}
@@ -227,7 +239,7 @@ def _extract_run_values(
 
     cut_path = outdir / "cutadapt" / "cutadapt_summary.tsv"
     if cut_path.exists():
-        c_df = pd.read_csv(cut_path, sep="\t")
+        c_df = read_tsv(cut_path, MeasureRefused)
         if not c_df.empty and {"cutadapt_total_processed", "cutadapt_passing_filters"}.issubset(c_df.columns):
             c_src = {"path": str(cut_path), "sha256": sha256_file(cut_path)}
             tot = float(_num_series(c_df["cutadapt_total_processed"]).fillna(0).sum())
@@ -246,7 +258,7 @@ def _extract_run_values(
     asv_table_path = outdir / "dada2" / "ASV_table.tsv"
     depths: list[float] = []
     if asv_table_path.exists():
-        a_df = pd.read_csv(asv_table_path, sep="\t")
+        a_df = read_tsv(asv_table_path, MeasureRefused)
         depth_src = {"path": str(asv_table_path), "sha256": sha256_file(asv_table_path)}
         sample_cols = [c for c in a_df.columns[1:]]
         for col in sample_cols:
@@ -270,7 +282,7 @@ def _extract_run_values(
     len_orig_path = outdir / "asv_length_filter" / "ASV_len_orig.tsv"
     fasta_path = outdir / "dada2" / "ASV_seqs.fasta"
     if len_orig_path.exists():
-        l_df = pd.read_csv(len_orig_path, sep="\t")
+        l_df = read_tsv(len_orig_path, MeasureRefused)
         l_src = {"path": str(len_orig_path), "sha256": sha256_file(len_orig_path)}
         if not l_df.empty and {"Length", "Counts"}.issubset(l_df.columns):
             lens: list[int] = []
@@ -299,7 +311,7 @@ def _extract_run_values(
 
     tax_path = _find_taxonomy_file(outdir)
     if tax_path is not None:
-        t_df = pd.read_csv(tax_path, sep="\t")
+        t_df = read_tsv(tax_path, MeasureRefused)
         t_src = {"path": str(tax_path), "sha256": sha256_file(tax_path)}
         if not t_df.empty:
             rank_names = ("domain", "kingdom", "phylum", "class", "order", "family", "genus", "species")
@@ -519,10 +531,12 @@ def evaluate_bioinfo_rules(
     m_data, m_src = _load("mags.json")
     if m_data:
         tiers = m_data.get("counts_by_tier") or {}
-        if "high_quality" in tiers:
-            _add_metric(values, rules, "mags.high_quality", float(tiers["high_quality"]), "MAGs", m_src)
-        if "low_quality" in tiers:
-            _add_metric(values, rules, "mags.low_quality", float(tiers["low_quality"]), "MAGs", m_src)
+        high_val = tiers.get("high_quality") if "high_quality" in tiers else tiers.get("high")
+        if high_val is not None:
+            _add_metric(values, rules, "mags.high_quality", float(high_val), "MAGs", m_src)
+        low_val = tiers.get("low_quality") if "low_quality" in tiers else tiers.get("low")
+        if low_val is not None:
+            _add_metric(values, rules, "mags.low_quality", float(low_val), "MAGs", m_src)
         if m_data.get("completeness_median") is not None:
             _add_metric(values, rules, "mags.completeness_median", float(m_data["completeness_median"]), "%", m_src)
         if m_data.get("contamination_median") is not None:
@@ -533,12 +547,19 @@ def evaluate_bioinfo_rules(
         nsti = f_data.get("weighted_nsti") or {}
         if nsti.get("median") is not None:
             _add_metric(values, rules, "functional.weighted_nsti_median", float(nsti["median"]), "NSTI", f_src)
-        if nsti.get("samples_above_max_nsti") is not None:
+        above_count: float | None = None
+        if nsti.get("samples_above_max_nsti_count") is not None:
+            above_count = float(nsti["samples_above_max_nsti_count"])
+        elif isinstance(nsti.get("samples_above_max_nsti"), list):
+            above_count = float(len(nsti["samples_above_max_nsti"]))
+        elif nsti.get("samples_above_max_nsti") is not None:
+            above_count = float(nsti["samples_above_max_nsti"])
+        if above_count is not None:
             _add_metric(
                 values,
                 rules,
                 "functional.samples_above_max_nsti",
-                float(nsti["samples_above_max_nsti"]),
+                above_count,
                 "samples",
                 f_src,
             )
@@ -553,8 +574,19 @@ def evaluate_bioinfo_rules(
             if ml_data.get(k_src) is not None:
                 _add_metric(values, rules, k_rule, float(ml_data[k_src]), "folds", ml_src)
         cb = ml_data.get("class_balance") or {}
-        if cb.get("min_class_count") is not None:
-            _add_metric(values, rules, "ml_audit.min_class_count", float(cb["min_class_count"]), "samples", ml_src)
+        min_cls = cb.get("min_class_count")
+        if min_cls is None and isinstance(ml_data.get("folds"), list):
+            fold_mins = [
+                f["test_balance"]["min_class"]
+                for f in ml_data["folds"]
+                if isinstance(f, dict)
+                and isinstance(f.get("test_balance"), dict)
+                and f["test_balance"].get("min_class") is not None
+            ]
+            if fold_mins:
+                min_cls = min(fold_mins)
+        if min_cls is not None:
+            _add_metric(values, rules, "ml_audit.min_class_count", float(min_cls), "samples", ml_src)
 
     dp_data, dp_src = _load("decontam_py.json")
     if dp_data:

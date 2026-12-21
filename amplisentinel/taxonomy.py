@@ -24,7 +24,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    input_file_error_message,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .measure import _eval_rule
 from .rules import load_rules
 from .workspace import Workspace
@@ -202,18 +208,21 @@ def _build_synonym_lookup(
     if synonyms_path is not None:
         if not synonyms_path.exists():
             raise TaxonomyRefused(f"arquivo de sinônimos não encontrado: {synonyms_path}")
-        with synonyms_path.open("r", encoding="utf-8", newline="") as fh:
-            reader = csv.DictReader(fh, delimiter="\t")
-            req = {"rank", "source_name", "target_name"}
-            if not reader.fieldnames or not req.issubset({f.strip().lower() for f in reader.fieldnames}):
-                raise TaxonomyRefused("arquivo de sinônimos precisa das colunas: rank, source_name, target_name")
-            for row in reader:
-                norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-                r = norm["rank"].lower()
-                if r == "kingdom":
-                    r = "domain"
-                if r in RANKS and norm["source_name"] and norm["target_name"]:
-                    lookup[(r, norm["source_name"].lower())] = norm["target_name"]
+        try:
+            with synonyms_path.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh, delimiter="\t")
+                req = {"rank", "source_name", "target_name"}
+                if not reader.fieldnames or not req.issubset({f.strip().lower() for f in reader.fieldnames}):
+                    raise TaxonomyRefused("arquivo de sinônimos precisa das colunas: rank, source_name, target_name")
+                for row in reader:
+                    norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+                    r = norm["rank"].lower()
+                    if r == "kingdom":
+                        r = "domain"
+                    if r in RANKS and norm["source_name"] and norm["target_name"]:
+                        lookup[(r, norm["source_name"].lower())] = norm["target_name"]
+        except UnicodeDecodeError as exc:
+            raise TaxonomyRefused(input_file_error_message(synonyms_path, exc)) from None
     return lookup
 
 

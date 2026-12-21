@@ -331,6 +331,14 @@ def run_beta(
     else:
         if len(sample_names) < 3:
             raise DiversityRefused("beta diversidade precisa de pelo menos 3 amostras")
+        if metric != "aitchison":
+            zero = [sample_names[j] for j, d in enumerate(raw_depths) if d <= 0]
+            if zero:
+                # Bray-Curtis, Jaccard and Sorensen are 0/0 between two zero-read samples.
+                raise DiversityRefused(
+                    f"{metric} indefinido para amostras com total de leituras 0: "
+                    f"{', '.join(zero[:10])} ({len(zero)} amostras)"
+                )
         kept_names = sample_names
         dropped = []
         D = _pairwise_distance(raw_mat, metric, pseudocount=pseudocount)

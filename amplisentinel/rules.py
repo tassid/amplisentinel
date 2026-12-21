@@ -7,6 +7,7 @@ invents or adjusts rule thresholds.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -131,7 +132,10 @@ TOP_GROUPS = tuple(sorted([*METRIC_GROUPS.keys(), "decontam", "deblur"]))
 def _check_num(val: object, where: str) -> float:
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ConfigError(f"{where}: esperado número")
-    return float(val)
+    num = float(val)
+    if not math.isfinite(num):
+        raise ConfigError(f"{where}: precisa ser um número finito")
+    return num
 
 
 def parse_rules(data: object) -> dict[str, dict[str, Any]]:
@@ -215,6 +219,10 @@ def load_rules(path: Path) -> dict[str, dict[str, Any]]:
         return {}
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        from .common import input_file_error_message
+
+        raise ConfigError(input_file_error_message(path, exc)) from None
     except yaml.YAMLError as exc:
         raise ConfigError(f"rules.yaml não é YAML válido: {exc}") from None
     return parse_rules(data)

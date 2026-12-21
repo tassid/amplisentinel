@@ -21,9 +21,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
-from .common import sha256_file, utc_iso, write_json_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic
 from .workspace import Workspace
 
 SAMPLE_ID_CANDIDATES = ("sample-id", "sample_id", "sample", "id", "#sampleid", "feature-id")
@@ -142,7 +140,7 @@ def _fastq_sample_ids(fastq_dir: Path) -> set[str]:
 def _table_sample_ids(table_path: Path, meta_ids: set[str]) -> set[str]:
     if not table_path.exists():
         raise MetadataRefused(f"tabela não encontrada: {table_path}")
-    tdf = pd.read_csv(table_path, sep="\t", index_col=0)
+    tdf = read_tsv(table_path, MetadataRefused, index_col=0)
     cols = {str(c) for c in tdf.columns}
     rows = {str(r) for r in tdf.index}
     return cols if len(cols & meta_ids) >= len(rows & meta_ids) else rows

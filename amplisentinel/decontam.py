@@ -13,7 +13,7 @@ from typing import Any
 
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .ext import Runner, ToolError, call, subprocess_runner
 from .rules import load_rules
 from .run import settings
@@ -115,7 +115,7 @@ def run_decontam(
         raise DecontamRefused(f"corrida {run}: tabela de ASVs não encontrada: {asv_table}")
 
     before_sha = sha256_file(asv_table)
-    ab_df = pd.read_csv(asv_table, sep="\t")
+    ab_df = read_tsv(asv_table, DecontamRefused)
     sample_cols = [str(c) for c in ab_df.columns[1:]]
     neg_set = set(rc.negative_controls)
 
@@ -178,7 +178,7 @@ def run_decontam(
         }
 
     after_sha = sha256_file(out_table)
-    det_df = pd.read_csv(out_details, sep="\t")
+    det_df = read_tsv(out_details, DecontamRefused)
     id_col = det_df.columns[0]
     flagged: list[dict[str, Any]] = []
     for _, row in det_df.iterrows():

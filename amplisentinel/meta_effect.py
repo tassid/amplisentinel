@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .workspace import Workspace
 
 
@@ -159,7 +159,7 @@ def _load_effects_table(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise MetaEffectRefused(f"tabela de efeitos por estudo não encontrada: {path}")
     sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = pd.read_csv(path, sep=sep)
+    df = read_tsv(path, MetaEffectRefused, sep=sep)
     if df.empty:
         raise MetaEffectRefused(f"tabela de efeitos vazia: {path}")
     cols_lower = {c.lower().strip(): c for c in df.columns}
@@ -207,7 +207,7 @@ def _compute_hedges_from_raw(
         raise MetaEffectRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
     sep_t = "\t" if table_path.suffix.lower() in {".tsv", ".txt"} else ","
-    tbl = pd.read_csv(table_path, sep=sep_t, index_col=0)
+    tbl = read_tsv(table_path, MetaEffectRefused, sep=sep_t, index_col=0)
     tbl.index = tbl.index.astype(str).str.strip()
     tbl.columns = [str(c).strip() for c in tbl.columns]
     if samples_as_rows:
@@ -215,7 +215,7 @@ def _compute_hedges_from_raw(
     # Features are rows, samples are columns
 
     sep_m = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    meta = pd.read_csv(metadata_path, sep=sep_m, dtype=str)
+    meta = read_tsv(metadata_path, MetaEffectRefused, sep=sep_m, dtype=str)
     first_col = meta.columns[0]
     meta = meta.loc[~meta[first_col].astype(str).str.strip().str.startswith("#q2:")].copy()
     meta[first_col] = meta[first_col].astype(str).str.strip()

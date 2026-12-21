@@ -21,7 +21,14 @@ import numpy as np
 import pandas as pd
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    read_tsv,
+    refuse_duplicate_ids,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, load_feature_table
 from .permdisp import _bh_adjust
 from .workspace import Workspace
@@ -75,11 +82,12 @@ def run_indval(
     except CompositionalRefused as exc:
         raise IndValRefused(str(exc)) from None
 
-    meta_df = pd.read_csv(metadata_path, sep="\t")
+    meta_df = read_tsv(metadata_path, IndValRefused)
     if meta_df.empty:
         raise IndValRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta_df.columns), meta_df.columns[0])
     meta_df[id_col] = meta_df[id_col].astype(str)
+    refuse_duplicate_ids(meta_df[id_col], IndValRefused)
     meta_df = meta_df.set_index(id_col)
 
     req_cols = [group_col] + ([strata_col] if strata_col else [])

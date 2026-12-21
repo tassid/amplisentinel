@@ -29,6 +29,8 @@ import pandas as pd
 
 from . import __version__
 from .common import (
+    input_file_error_message,
+    read_tsv,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -113,7 +115,7 @@ def _load_counts_or_qza(
 def _load_metadata_tsv(metadata_path: Path) -> pd.DataFrame:
     if not metadata_path.is_file():
         raise BioExportRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-    df = pd.read_csv(metadata_path, sep="\t", dtype=str).fillna("")
+    df = read_tsv(metadata_path, BioExportRefused, dtype=str).fillna("")
     if df.empty:
         raise BioExportRefused(f"metadados vazios: {metadata_path}")
     id_col = next(
@@ -166,11 +168,13 @@ def _load_taxonomy_table(taxonomy_path: Path) -> tuple[pd.DataFrame, str | None]
                 if not tsv_names:
                     raise BioExportRefused(f".qza não contém data/taxonomy.tsv: {taxonomy_path}")
                 raw = zf.read(min(tsv_names)).decode("utf-8")
+            df = pd.read_csv(io.StringIO(raw), sep="\t", dtype=str).fillna("")
         except zipfile.BadZipFile:
             raise BioExportRefused(f".qza corrompido ou inválido: {taxonomy_path}") from None
-        df = pd.read_csv(io.StringIO(raw), sep="\t", dtype=str).fillna("")
+        except (UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+            raise BioExportRefused(input_file_error_message(taxonomy_path, exc)) from None
     else:
-        df = pd.read_csv(taxonomy_path, sep="\t", dtype=str).fillna("")
+        df = read_tsv(taxonomy_path, BioExportRefused, dtype=str).fillna("")
 
     if df.empty or len(df.columns) < 2:
         raise BioExportRefused(f"tabela de taxonomia vazia ou com menos de 2 colunas: {taxonomy_path}")

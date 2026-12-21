@@ -22,7 +22,14 @@ import numpy as np
 import pandas as pd
 
 from .between import BetweenRefused, _is_missing_series, _load_distance_matrix
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    read_tsv,
+    refuse_duplicate_ids,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 
@@ -348,11 +355,12 @@ def run_permdisp(
     if table_path is not None and not table_path.exists():
         raise PermdispRefused(f"tabela de abundância não encontrada: {table_path}")
 
-    meta_df = pd.read_csv(metadata_path, sep="\t")
+    meta_df = read_tsv(metadata_path, PermdispRefused)
     if meta_df.empty:
         raise PermdispRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta_df.columns), meta_df.columns[0])
     meta_df[id_col] = meta_df[id_col].astype(str)
+    refuse_duplicate_ids(meta_df[id_col], PermdispRefused)
     meta_df = meta_df.set_index(id_col)
 
     try:

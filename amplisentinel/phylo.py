@@ -20,7 +20,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    input_file_error_message,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, load_feature_table
 from .diversity import _pcoa_from_distance, _rarefy_matrix
 from .workspace import Workspace
@@ -45,7 +51,12 @@ def _load_tree_text(tree_path: Path) -> tuple[str, str | None]:
                 return zf.read(nwk_name).decode("utf-8"), uuid
         except zipfile.BadZipFile:
             raise PhyloRefused(f".qza corrompido ou inválido: {tree_path}") from None
-    return tree_path.read_text(encoding="utf-8"), None
+        except UnicodeDecodeError as exc:
+            raise PhyloRefused(input_file_error_message(tree_path, exc)) from None
+    try:
+        return tree_path.read_text(encoding="utf-8"), None
+    except UnicodeDecodeError as exc:
+        raise PhyloRefused(input_file_error_message(tree_path, exc)) from None
 
 
 def _validate_and_prepare_tree(

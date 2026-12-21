@@ -24,7 +24,14 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import sha256_file, utc_iso, write_json_atomic
+from .common import (
+    input_file_error_message,
+    read_tsv,
+    refuse_duplicate_ids,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+)
 from .workspace import Workspace
 
 
@@ -45,6 +52,18 @@ def _class_balance_metrics(counts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _read_json_file(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise MlAuditRefused(input_file_error_message(path, exc)) from None
+    except json.JSONDecodeError as exc:
+        raise MlAuditRefused(f"JSON malformado ({exc}): {path}") from None
+    if not isinstance(data, dict):
+        raise MlAuditRefused(f"JSON precisa ser um objeto: {path}")
+    return data
+
+
 def _audit_shap_stability(
     shap_path: Path,
     *,
@@ -52,7 +71,7 @@ def _audit_shap_stability(
     study_col: str,
     top_k: int,
 ) -> dict[str, Any]:
-    df = pd.read_csv(shap_path, sep="\t", index_col=0)
+    df = read_tsv(shap_path, MlAuditRefused, index_col=0)
     if df.empty or df.shape[1] == 0:
         return {"available": False, "reason": "shap_values.tsv vazio"}
     df.index = df.index.astype(str)
@@ -68,49 +87,51 @@ def _audit_shap_stability(
 
     cross_study: dict[str, Any] = {"evaluated": False}
     if metadata_path is not None and metadata_path.exists():
-        meta = pd.read_csv(metadata_path, sep="\t")
-        id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta.columns), meta.columns[0])
-        if study_col in meta.columns:
-            meta[id_col] = meta[id_col].astype(str)
-            meta = meta.set_index(id_col)
-            common = [s for s in num.index if s in meta.index]
-            if len(common) >= 4:
-                studies = sorted(meta.loc[common, study_col].astype(str).unique().tolist())
-                if len(studies) >= 2:
-                    study_ranks: dict[str, pd.Series] = {}
-                    study_topk: dict[str, set[str]] = {}
-                    for st in studies:
-                        s_ids = [s for s in common if str(meta.loc[s, study_col]) == st]
-                        vec = num.loc[s_ids].abs().mean(axis=0)
-                        study_ranks[st] = vec
-                        study_topk[st] = set(vec.sort_values(ascending=False).index[:k].tolist())
-                    pairs: list[dict[str, Any]] = []
-                    for s1, s2 in combinations(studies, 2):
-                        v1 = study_ranks[s1].to_numpy(dtype=float)
-                        v2 = study_ranks[s2].to_numpy(dtype=float)
-                        if len(v1) >= 2 and np.std(v1) > 0 and np.std(v2) > 0:
-                            rho = float(stats.spearmanr(v1, v2).statistic)
-                        else:
-                            rho = 0.0
-                        inter = len(study_topk[s1] & study_topk[s2])
-                        union = len(study_topk[s1] | study_topk[s2])
-                        jacc = inter / union if union > 0 else 1.0
-                        pairs.append(
-                            {
-                                "study_a": s1,
-                                "study_b": s2,
-                                "spearman_rho": round(rho, 6),
-                                f"top_{k}_jaccard": round(jacc, 6),
-                            }
-                        )
-                    cross_study = {
-                        "evaluated": True,
-                        "studies": studies,
-                        "top_k": k,
-                        "mean_spearman_rho": round(float(np.mean([p["spearman_rho"] for p in pairs])), 6),
-                        f"mean_top_{k}_jaccard": round(float(np.mean([p[f"top_{k}_jaccard"] for p in pairs])), 6),
-                        "pairwise": pairs,
-                    }
+        meta = read_tsv(metadata_path, MlAuditRefused)
+        if not meta.empty:
+            id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta.columns), meta.columns[0])
+            refuse_duplicate_ids(meta[id_col], MlAuditRefused)
+            if study_col in meta.columns:
+                meta[id_col] = meta[id_col].astype(str)
+                meta = meta.set_index(id_col)
+                common = [s for s in num.index if s in meta.index]
+                if len(common) >= 4:
+                    studies = sorted(meta.loc[common, study_col].astype(str).unique().tolist())
+                    if len(studies) >= 2:
+                        study_ranks: dict[str, pd.Series] = {}
+                        study_topk: dict[str, set[str]] = {}
+                        for st in studies:
+                            s_ids = [s for s in common if str(meta.loc[s, study_col]) == st]
+                            vec = num.loc[s_ids].abs().mean(axis=0)
+                            study_ranks[st] = vec
+                            study_topk[st] = set(vec.sort_values(ascending=False).index[:k].tolist())
+                        pairs: list[dict[str, Any]] = []
+                        for s1, s2 in combinations(studies, 2):
+                            v1 = study_ranks[s1].to_numpy(dtype=float)
+                            v2 = study_ranks[s2].to_numpy(dtype=float)
+                            if len(v1) >= 2 and np.std(v1) > 0 and np.std(v2) > 0:
+                                rho = float(stats.spearmanr(v1, v2).statistic)
+                            else:
+                                rho = 0.0
+                            inter = len(study_topk[s1] & study_topk[s2])
+                            union = len(study_topk[s1] | study_topk[s2])
+                            jacc = inter / union if union > 0 else 1.0
+                            pairs.append(
+                                {
+                                    "study_a": s1,
+                                    "study_b": s2,
+                                    "spearman_rho": round(rho, 6),
+                                    f"top_{k}_jaccard": round(jacc, 6),
+                                }
+                            )
+                        cross_study = {
+                            "evaluated": True,
+                            "studies": studies,
+                            "top_k": k,
+                            "mean_spearman_rho": round(float(np.mean([p["spearman_rho"] for p in pairs])), 6),
+                            f"mean_top_{k}_jaccard": round(float(np.mean([p[f"top_{k}_jaccard"] for p in pairs])), 6),
+                            "pairwise": pairs,
+                        }
 
     return {
         "available": True,
@@ -139,7 +160,7 @@ def run_ml_audit(
     if not f_path.exists():
         raise MlAuditRefused(f"arquivo de folds não encontrado: {f_path}")
 
-    folds_data = json.loads(f_path.read_text(encoding="utf-8"))
+    folds_data = _read_json_file(f_path)
     fold_list = folds_data.get("folds") or []
     if not fold_list:
         raise MlAuditRefused("folds.json não contém folds")
@@ -152,8 +173,11 @@ def run_ml_audit(
     if metadata_path is not None:
         if not metadata_path.exists():
             raise MlAuditRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-        mdf = pd.read_csv(metadata_path, sep="\t")
+        mdf = read_tsv(metadata_path, MlAuditRefused)
+        if mdf.empty:
+            raise MlAuditRefused(f"arquivo vazio: {metadata_path}")
         id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in mdf.columns), mdf.columns[0])
+        refuse_duplicate_ids(mdf[id_col], MlAuditRefused)
         if study_col not in mdf.columns:
             raise MlAuditRefused(f"coluna '{study_col}' ausente nos metadados")
         meta_study_map = {str(r[id_col]): str(r[study_col]) for _, r in mdf.iterrows()}
@@ -217,7 +241,7 @@ def run_ml_audit(
     export_man = ml_dir / "export_manifest.json"
     if export_man.exists():
         provenance["export_manifest_present"] = True
-        ed = json.loads(export_man.read_text(encoding="utf-8"))
+        ed = _read_json_file(export_man)
         euuid = (ed.get("source_qza") or {}).get("uuid")
         provenance["export_qza_uuid"] = euuid
         if euuid:
@@ -227,7 +251,7 @@ def run_ml_audit(
     train_man = ml_dir / "train_manifest.json"
     if train_man.exists():
         provenance["train_manifest_present"] = True
-        td = json.loads(train_man.read_text(encoding="utf-8"))
+        td = _read_json_file(train_man)
         tuuid = td.get("source_qza_uuid")
         provenance["train_qza_uuid"] = tuuid
         if tuuid:

@@ -24,6 +24,7 @@ from scipy import stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
 from .common import (
+    read_tsv,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -47,7 +48,7 @@ class DecontamPyRefused(Exception):
 def _load_metadata(path: Path, sample_col: str | None) -> tuple[pd.DataFrame, str]:
     if not path.is_file():
         raise DecontamPyRefused(f"arquivo de metadados não encontrado: {path}")
-    df = pd.read_csv(path, sep="\t", dtype=str).fillna("")
+    df = read_tsv(path, DecontamPyRefused, dtype=str).fillna("")
     if df.empty:
         raise DecontamPyRefused(f"metadados vazios: {path}")
     if sample_col is not None:

@@ -26,7 +26,14 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    read_tsv,
+    refuse_duplicate_ids,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .ordination import OrdinationRefused, _load_distance_tsv
 from .permdisp import _bh_adjust
@@ -97,7 +104,7 @@ def run_longitudinal(
     if len(set(clean_order)) != len(clean_order):
         raise LongitudinalRefused(f"--time-order contém valores duplicados: {clean_order}")
 
-    meta_df = pd.read_csv(metadata_path, sep="\t")
+    meta_df = read_tsv(metadata_path, LongitudinalRefused)
     if meta_df.empty:
         raise LongitudinalRefused("metadados vazios")
     id_col = next(
@@ -105,6 +112,7 @@ def run_longitudinal(
         meta_df.columns[0],
     )
     meta_df[id_col] = meta_df[id_col].astype(str)
+    refuse_duplicate_ids(meta_df[id_col], LongitudinalRefused)
     meta_df = meta_df.set_index(id_col)
 
     req_cols = [subject_col, time_col] + ([group_col] if group_col else [])
@@ -145,7 +153,7 @@ def run_longitudinal(
         if not metrics_path.is_file():
             raise LongitudinalRefused(f"tabela de métricas não encontrada: {metrics_path}")
         sources["metrics_tsv"] = {"path": str(metrics_path), "sha256": sha256_file(metrics_path)}
-        mdf = pd.read_csv(metrics_path, sep="\t")
+        mdf = read_tsv(metrics_path, LongitudinalRefused)
         if mdf.empty:
             raise LongitudinalRefused("tabela de métricas vazia")
         m_id = next(

@@ -115,6 +115,10 @@ def load_runs(path: Path) -> dict[str, RunConfig]:
         return {}
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        from .common import input_file_error_message
+
+        raise ConfigError(input_file_error_message(path, exc)) from None
     except yaml.YAMLError as exc:
         raise ConfigError(f"runs.yaml não é YAML válido: {exc}") from None
     return parse_runs(data)

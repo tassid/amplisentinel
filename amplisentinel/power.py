@@ -24,7 +24,14 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    load_distance_matrix,
+    read_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, load_feature_table
 from .diversity import BETA_METRICS, _pairwise_distance
 from .meta_effect import hedges_g
@@ -52,7 +59,7 @@ def _read_metadata(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise PowerRefused(f"arquivo de metadados não encontrado: {path}")
     sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = pd.read_csv(path, sep=sep, dtype=str)
+    df = read_tsv(path, PowerRefused, sep=sep, dtype=str)
     if df.empty or len(df.columns) < 2:
         raise PowerRefused(f"metadados vazios ou inválidos: {path}")
     first_col = df.columns[0]
@@ -156,7 +163,7 @@ def run_power(
         if not eff_alpha.is_file():
             raise PowerRefused(f"tabela alfa não encontrada: {eff_alpha}")
         sep = "\t" if eff_alpha.suffix.lower() in {".tsv", ".txt"} else ","
-        adf = pd.read_csv(eff_alpha, sep=sep)
+        adf = read_tsv(eff_alpha, PowerRefused, sep=sep)
         id_col = adf.columns[0]
         adf[id_col] = adf[id_col].astype(str).str.strip()
         adf = adf.set_index(id_col)
@@ -228,7 +235,7 @@ def run_power(
             if not matrix_path.is_file():
                 raise PowerRefused(f"matriz de distância não encontrada: {matrix_path}")
             sep = "\t" if matrix_path.suffix.lower() in {".tsv", ".txt"} else ","
-            dm_df = pd.read_csv(matrix_path, sep=sep, index_col=0)
+            dm_df = load_distance_matrix(matrix_path, PowerRefused, sep=sep)
             dm_df.index = dm_df.index.astype(str).str.strip()
             dm_df.columns = [str(c).strip() for c in dm_df.columns]
             sample_ids = list(dm_df.index)
@@ -243,6 +250,13 @@ def run_power(
             except CompositionalRefused as exc:
                 raise PowerRefused(str(exc)) from None
             sample_ids = [str(c) for c in tdf.columns]
+            if beta_metric != "aitchison":
+                zero = [sid for sid, tot in zip(sample_ids, tdf.sum(axis=0).tolist()) if tot <= 0]
+                if zero:
+                    raise PowerRefused(
+                        f"{beta_metric} indefinido para amostras com total de leituras 0: "
+                        f"{', '.join(zero[:10])} ({len(zero)} amostras)"
+                    )
             D_full = _pairwise_distance(tdf.to_numpy(dtype=float), beta_metric)
             eff_metric = beta_metric
             sources["table"] = {"path": str(table_path), "sha256": sha256_file(table_path)}

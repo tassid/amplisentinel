@@ -28,6 +28,10 @@ from scipy import stats
 
 from .between import _is_missing_series
 from .common import (
+    input_file_error_message,
+    read_tsv,
+    refuse_duplicate_ids,
+    require_finite,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -58,7 +62,10 @@ class FunctionalRefused(Exception):
 def _read_tsv(path: Path) -> pd.DataFrame:
     if not path.exists():
         raise FunctionalRefused(f"arquivo não encontrado: {path}")
-    return pd.read_csv(path, sep="\t", compression="infer")
+    try:
+        return read_tsv(path, FunctionalRefused, compression="infer")
+    except (gzip.BadGzipFile, EOFError, OSError) as exc:
+        raise FunctionalRefused(f"arquivo compactado inválido ({exc}): {path}") from None
 
 
 def _load_gene_list(panel: str | None, gene_list_path: Path | None) -> dict[str, str]:
@@ -73,9 +80,14 @@ def _load_gene_list(panel: str | None, gene_list_path: Path | None) -> dict[str,
         if not gene_list_path.exists():
             raise FunctionalRefused(f"lista de genes não encontrada: {gene_list_path}")
         opener = gzip.open if gene_list_path.name.endswith(".gz") else open
-        with opener(gene_list_path, "rt", encoding="utf-8") as fh:
-            reader = csv.reader(fh, delimiter="\t")
-            rows = [r for r in reader if r and any(c.strip() for c in r)]
+        try:
+            with opener(gene_list_path, "rt", encoding="utf-8") as fh:
+                reader = csv.reader(fh, delimiter="\t")
+                rows = [r for r in reader if r and any(c.strip() for c in r)]
+        except UnicodeDecodeError as exc:
+            raise FunctionalRefused(input_file_error_message(gene_list_path, exc)) from None
+        except (gzip.BadGzipFile, EOFError, OSError) as exc:
+            raise FunctionalRefused(f"arquivo compactado inválido ({exc}): {gene_list_path}") from None
         if not rows:
             raise FunctionalRefused("lista de genes vazia")
         start_idx = 1 if rows[0][0].strip().lower() in ("id", "gene", "ko", "ec", "feature_id", "pathway") else 0
@@ -123,8 +135,11 @@ def _summarize_nsti(
     if metadata_path is not None and group_col is not None:
         if not metadata_path.exists():
             raise FunctionalRefused(f"metadados não encontrados: {metadata_path}")
-        meta = pd.read_csv(metadata_path, sep="\t")
+        meta = read_tsv(metadata_path, FunctionalRefused)
+        if meta.empty:
+            raise FunctionalRefused(f"arquivo vazio: {metadata_path}")
         id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta.columns), meta.columns[0])
+        refuse_duplicate_ids(meta[id_col], FunctionalRefused)
         if group_col not in meta.columns:
             raise FunctionalRefused(f"coluna '{group_col}' ausente nos metadados")
         meta[id_col] = meta[id_col].astype(str)
@@ -212,6 +227,7 @@ def run_functional(
 ) -> dict[str, Any]:
     """Summarize PICRUSt2/HUMAnN3 functional profiles or AMR/resistome tables."""
     prefix = safe_prefix(prefix, FunctionalRefused)
+    require_finite(FunctionalRefused, max_nsti=max_nsti)
     if mode not in FUNC_MODES:
         raise FunctionalRefused(f"modo inválido: {mode}; aceitos: {', '.join(FUNC_MODES)}")
 

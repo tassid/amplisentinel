@@ -28,6 +28,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from .common import (
+    read_tsv,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -309,7 +310,7 @@ def run_biomarker_eval(
 
     cutoff_list = _parse_cutoffs(cutoffs)
 
-    df = pd.read_csv(predictions_path, sep="\t")
+    df = read_tsv(predictions_path, BiomarkerEvalRefused)
     if df.empty:
         raise BiomarkerEvalRefused("arquivo de predições vazio")
     for req_col in (y_true_col, y_prob_col):
