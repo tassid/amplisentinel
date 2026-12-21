@@ -20,7 +20,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .common import input_file_error_message, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    input_file_error_message,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, load_feature_table
 from .diversity import _pcoa_from_distance, _rarefy_matrix
 from .workspace import Workspace

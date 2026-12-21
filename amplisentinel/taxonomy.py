@@ -24,7 +24,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .common import input_file_error_message, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    input_file_error_message,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .measure import _eval_rule
 from .rules import load_rules
 from .workspace import Workspace
