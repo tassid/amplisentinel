@@ -1,8 +1,8 @@
 """Stage 8 + Bioinformatics upgrade: global and stratified sequential PERMANOVA.
 
 `amplisentinel between` runs:
-1. Global single-factor PERMANOVA via scikit-bio for `study` and `diagnosis`
-   (preserved for backwards compatibility).
+1. Global single-factor PERMANOVA for `study` and `diagnosis`
+   (deterministic Anderson 2001 implementation matching scikit-bio).
 2. Sequential Type I PERMANOVA (`by="terms"`, matching vegan::adonis2) with
    optional strata-restricted permutations (`--strata-col`, default `study`)
    and optional square-root distance transformation (`--sqrt-dist`) for
@@ -45,6 +45,50 @@ def _permanova_r2(pseudo_f: float, sample_size: int, groups: int) -> float:
     num = df1 * pseudo_f
     den = num + df2
     return float(num / den) if den > 0 else 0.0
+
+
+def _single_factor_permanova(
+    dist_matrix: np.ndarray,
+    grouping: np.ndarray,
+    *,
+    permutations: int,
+    seed: int,
+) -> tuple[float, float, int, int]:
+    """Deterministic single-factor PERMANOVA (Anderson 2001).
+
+    Matches scikit-bio's pseudo-F and RNG permutation stream while avoiding
+    OpenMP reduction jitter on exact partition ties.
+    """
+    d2 = np.asarray(dist_matrix, dtype=np.float64) ** 2
+    n = int(d2.shape[0])
+    _, grp = np.unique(grouping, return_inverse=True)
+    n_groups = int(grp.max()) + 1
+    if n_groups < 2 or n_groups >= n:
+        raise BetweenRefused("agrupamento precisa de entre 2 e n-1 grupos distintos")
+
+    group_sizes = np.bincount(grp)
+    inv_sizes = 1.0 / group_sizes.astype(np.float64)
+    s_total = float(d2.sum(dtype=np.float64)) / (2.0 * n)
+    df_ratio = (n - n_groups) / (n_groups - 1)
+    rows = np.arange(n)
+
+    def _pseudo_f(labels: np.ndarray) -> float:
+        ind = np.zeros((n, n_groups), dtype=np.float64)
+        ind[rows, labels] = 1.0
+        s_w = 0.5 * float(np.sum((d2 @ ind) * ind * inv_sizes))
+        if s_w <= 0.0:
+            return float("inf") if s_total > 0.0 else 0.0
+        return float(((s_total - s_w) / s_w) * df_ratio)
+
+    f_obs = _pseudo_f(grp)
+    rng = np.random.default_rng(seed)
+    ge_count = 0
+    for _ in range(permutations):
+        perm_grp = rng.permutation(grp)
+        if _pseudo_f(perm_grp) >= f_obs - 1e-12:
+            ge_count += 1
+    p_val = float((ge_count + 1) / (permutations + 1))
+    return f_obs, p_val, n, n_groups
 
 
 def _is_missing_series(series: pd.Series) -> np.ndarray:
@@ -335,8 +379,6 @@ def run_between(
     metric: str = "braycurtis",
 ) -> dict[str, Any]:
     """Compute global and stratified sequential PERMANOVA with a fixed seed."""
-    from skbio.stats.distance import permanova
-
     if not metadata_path.exists():
         raise BetweenRefused(f"arquivo de metadados não encontrado: {metadata_path}")
     if matrix_path is not None and not matrix_path.exists():
@@ -374,11 +416,13 @@ def run_between(
         n_groups = int(grouping.nunique())
         if n_groups < 2:
             raise BetweenRefused(f"coluna '{col}' precisa de pelo menos 2 grupos distintos")
-        res = permanova(dm, aligned, column=col, permutations=permutations, seed=seed)
-        f_val = float(res["test statistic"])
-        p_val = float(res["p-value"])
-        n_samples = int(res["sample size"])
-        perms = int(res["number of permutations"])
+        f_val, p_val, n_samples, n_groups = _single_factor_permanova(
+            dm.data,
+            grouping.to_numpy(),
+            permutations=permutations,
+            seed=seed,
+        )
+        perms = int(permutations)
         r2 = _permanova_r2(f_val, n_samples, n_groups)
         results[label] = {
             "column": col,

@@ -168,3 +168,35 @@ def test_between_sqrt_dist_and_no_stratified_flags(tmp_path):
     ]) == 0
     out2 = json.loads((ws2.metrics_dir / "between.json").read_text(encoding="utf-8"))
     assert out2["stratified"] is None
+
+
+def test_single_factor_permanova_matches_skbio_and_is_deterministic() -> None:
+    import numpy as np
+    import pandas as pd
+    from skbio.diversity import beta_diversity
+    from skbio.stats.distance import permanova as skbio_permanova
+
+    counts = np.array(
+        [
+            [100, 5, 20],
+            [95, 8, 22],
+            [90, 10, 18],
+            [5, 100, 30],
+            [10, 92, 28],
+            [8, 88, 35],
+        ],
+        dtype=float,
+    )
+    ids = ["S1", "S2", "S3", "S4", "S5", "S6"]
+    dm = beta_diversity("braycurtis", counts, ids=ids)
+    groups = np.array(["A", "A", "A", "B", "B", "B"])
+    meta = pd.DataFrame({"group": groups}, index=ids)
+
+    sk = skbio_permanova(dm, meta, column="group", permutations=99, seed=11)
+    f1, p1, n1, g1 = between._single_factor_permanova(dm.data, groups, permutations=99, seed=11)
+    f2, p2, n2, g2 = between._single_factor_permanova(dm.data, groups, permutations=99, seed=11)
+
+    assert (f1, p1, n1, g1) == (f2, p2, n2, g2)
+    assert n1 == 6 and g1 == 2
+    assert abs(f1 - float(sk["test statistic"])) < 1e-12
+    assert abs(p1 - float(sk["p-value"])) <= 1.0 / 100.0
