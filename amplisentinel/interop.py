@@ -440,7 +440,7 @@ def run_qza_export(
             if tdf.empty or len(tdf.columns) < 2:
                 raise InteropRefused(f"tabela de taxonomia vazia ou inválida: {input_path}")
             data_bytes = tdf.to_csv(sep="\t", index=False).encode("utf-8")
-            details = {"features_count": int(len(tdf)), "columns": list(tdf.columns)}
+            details = {"features_count": len(tdf), "columns": list(tdf.columns)}
         elif semantic_type == "Phylogeny[Rooted]":
             try:
                 nwk = input_path.read_text(encoding="utf-8").strip()
@@ -509,7 +509,7 @@ def run_qza_export(
             sha = write_text_atomic(target, text)
             tdf = read_tsv(target, InteropRefused, dtype=str)
             artifacts["exported"] = {"path": str(target), "sha256": sha}
-            details = {"features_count": int(len(tdf))}
+            details = {"features_count": len(tdf)}
         elif resolved_type == "Phylogeny[Rooted]":
             target = out_path or (out_dir / f"{out_pfx}_tree.nwk")
             try:

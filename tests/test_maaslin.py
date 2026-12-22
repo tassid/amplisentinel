@@ -245,7 +245,7 @@ def test_maaslin_reml_lmm_and_explicit_ols_fallback(
     assert res_fb["models_ols_fallback"] == res_fb["taxa_tested"]
     df_fb = pd.read_csv(res_fb["results_table"]["path"], sep="\t")
     assert (df_fb["model_used"] == "ols_fallback").all()
-    assert (df_fb["converged"] == False).all()  # noqa: E712
+    assert (df_fb["converged"] == False).all()
     assert ws.ledger.verify().ok
 
 

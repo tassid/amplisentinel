@@ -591,7 +591,7 @@ def run_figure_pcoa(
                         color="#4a5568",
                         linestyle="--",
                         linewidth=1.0,
-                        label=f"{int(round(ellipse_level * 100))}% CI ellipse",
+                        label=f"{round(ellipse_level * 100)}% CI ellipse",
                     )
                 )
             handles.append(
@@ -1489,7 +1489,7 @@ def run_figure_volcano(
             "label_top": int(label_top),
         },
         summary={
-            "features_plotted": int(len(work)),
+            "features_plotted": len(work),
             "positive_above_cutoff": n_pos,
             "negative_below_cutoff": n_neg,
             "other_count": n_other,
@@ -2362,8 +2362,8 @@ def run_figure_richness(
             "has_accumulation": accum_df is not None,
         },
         summary={
-            "hill_points": int(len(hill_df)) if hill_df is not None else 0,
-            "accumulation_samples": int(len(accum_df)) if accum_df is not None else 0,
+            "hill_points": len(hill_df) if hill_df is not None else 0,
+            "accumulation_samples": len(accum_df) if accum_df is not None else 0,
             "median_sample_chao1": chao1_med,
         },
         sources=sources,

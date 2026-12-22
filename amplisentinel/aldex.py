@@ -42,7 +42,11 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
-from .compositional import CompositionalRefused, _looks_like_proportions, load_feature_table
+from .compositional import (
+    CompositionalRefused,
+    _looks_like_proportions,
+    load_feature_table,
+)
 from .workspace import Workspace
 
 DENOM_METHODS = ("all", "iqlr")

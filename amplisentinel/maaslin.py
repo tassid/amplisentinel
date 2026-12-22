@@ -485,7 +485,7 @@ def run_maaslin(
     n_random_groups = 0
     if random_effect is not None:
         groups_arr = aligned_meta[random_effect].astype(str).str.strip().to_numpy()
-        n_random_groups = int(len(set(groups_arr.tolist())))
+        n_random_groups = len(set(groups_arr.tolist()))
         if n_random_groups < 2:
             raise MaaslinRefused(
                 f"efeito aleatório '{random_effect}' precisa de pelo menos 2 grupos distintos nas amostras válidas"

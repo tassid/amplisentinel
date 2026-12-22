@@ -34,7 +34,11 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
-from .compositional import CompositionalRefused, _looks_like_proportions, load_feature_table
+from .compositional import (
+    CompositionalRefused,
+    _looks_like_proportions,
+    load_feature_table,
+)
 from .workspace import Workspace
 
 
@@ -209,7 +213,7 @@ def compute_hill_ie_curve(
 
     # Build grid: interpolation points in [1, n-1], observed n, extrapolation points in (n, extrap_factor*n]
     interp_pts = np.unique(np.round(np.linspace(1, n, steps + 1)).astype(np.int64))
-    m_max = max(n, int(round(float(extrap_factor) * n)))
+    m_max = max(n, round(float(extrap_factor) * n))
     if m_max > n:
         extrap_pts = np.unique(np.round(np.linspace(n, m_max, steps + 1)).astype(np.int64))
         grid = np.unique(np.concatenate([interp_pts, extrap_pts]))

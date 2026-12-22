@@ -33,7 +33,12 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
-from .ordination import OrdinationRefused, _design_matrix, _gower_centered, _permute_indices
+from .ordination import (
+    OrdinationRefused,
+    _design_matrix,
+    _gower_centered,
+    _permute_indices,
+)
 from .workspace import Workspace
 
 
