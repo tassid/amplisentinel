@@ -110,7 +110,10 @@ def _load_any_feature_table(
         try:
             bt = biom.load_table(str(input_path))
         except Exception as exc:  # noqa: BLE001
-            raise InteropRefused(f"arquivo BIOM inválido ({exc}): {input_path}") from None
+            kind_lbl = "HDF5" if _is_hdf5_file(input_path) else "JSON"
+            raise InteropRefused(
+                f"arquivo BIOM {kind_lbl} inválido ou corrompido ({type(exc).__name__}): {input_path}"
+            ) from None
         df, obs_meta, samp_meta = _biom_to_df_and_meta(bt)
         in_fmt = "biom-hdf5" if _is_hdf5_file(input_path) else "biom-json"
         return df, obs_meta, samp_meta, in_fmt

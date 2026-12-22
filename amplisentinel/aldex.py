@@ -22,6 +22,8 @@ Outputs standardized TSV (`feature_id`, `effect_size`, `se`, `statistic`,
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +61,17 @@ def _direction(val: float) -> str:
     if val < 0.0:
         return "down"
     return "zero"
+
+
+def _fast_median_axis1_inplace(arr: np.ndarray) -> np.ndarray:
+    """Exact row-wise median via in-place partition (mutates ``arr``)."""
+    n = arr.shape[1]
+    mid = n // 2
+    if n % 2 == 1:
+        arr.partition(mid, axis=1)
+        return arr[:, mid].copy()
+    arr.partition((mid - 1, mid), axis=1)
+    return 0.5 * (arr[:, mid - 1] + arr[:, mid])
 
 
 def _fast_median_axis1(arr: np.ndarray) -> np.ndarray:
@@ -135,40 +148,47 @@ def _welch_two_sided(
     return t_stat, se, p_val
 
 
-def _wilcoxon_two_sided(
+def _wilcoxon_and_median_all(
     x_tgt: np.ndarray,
     x_ref: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized tie-aware two-sided Mann-Whitney U test along axis=1.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """GIL-free vectorized tie-aware Mann-Whitney U plus exact combined median.
 
-    Uses exact integer rank sums for tie-free rows and falls back to
-    ``scipy.stats.mannwhitneyu(..., method='asymptotic')`` for tied rows.
+    Uses C-level ``np.argsort(..., kind='quicksort')`` and BLAS dot product for
+    tie-free rows (releasing the GIL across threads), extracts ``med_all`` in
+    O(1) from the sorted combined array, and falls back to
+    ``scipy.stats.mannwhitneyu(..., method='asymptotic')`` for any tied rows.
     """
-    n1 = x_tgt.shape[1]
+    n_feat, n1 = x_tgt.shape
     n2 = x_ref.shape[1]
     n = n1 + n2
-    xy = np.concatenate([x_tgt, x_ref], axis=1)
-    order = np.argsort(xy, axis=1, kind="mergesort")
+
+    xy = np.empty((n_feat, n), dtype=float)
+    xy[:, :n1] = x_tgt
+    xy[:, n1:] = x_ref
+    order = np.argsort(xy, axis=1, kind="quicksort")
     sorted_xy = np.take_along_axis(xy, order, axis=1)
+    mid = n // 2
+    med_all = sorted_xy[:, mid].copy() if n % 2 == 1 else 0.5 * (sorted_xy[:, mid - 1] + sorted_xy[:, mid])
     has_ties = np.any(sorted_xy[:, 1:] == sorted_xy[:, :-1], axis=1)
 
-    rank_weights = np.arange(1, n + 1, dtype=np.int64)
+    rank_weights = np.arange(1, n + 1, dtype=float)
     mu = float(n1 * n2) / 2.0
     sigma = float(np.sqrt(float(n1 * n2 * (n + 1)) / 12.0))
 
     if not np.any(has_ties):
-        r1 = np.sum(np.where(order < n1, rank_weights, 0), axis=1, dtype=np.int64)
-        u1 = r1.astype(float) - float(n1 * (n1 + 1)) / 2.0
+        r1 = (order < n1).astype(np.float64) @ rank_weights
+        u1 = r1 - float(n1 * (n1 + 1)) / 2.0
         z = np.maximum((np.abs(u1 - mu) - 0.5) / sigma, 0.0)
         p = np.clip(special.erfc(z * _SQRT2_INV), 0.0, 1.0)
-        return u1, p
+        return med_all, u1, p
 
-    u1 = np.empty(xy.shape[0], dtype=float)
-    p = np.empty(xy.shape[0], dtype=float)
+    u1 = np.empty(n_feat, dtype=float)
+    p = np.empty(n_feat, dtype=float)
     no_ties = ~has_ties
     if np.any(no_ties):
-        r1 = np.sum(np.where(order[no_ties] < n1, rank_weights, 0), axis=1, dtype=np.int64)
-        u_nt = r1.astype(float) - float(n1 * (n1 + 1)) / 2.0
+        r1 = (order[no_ties] < n1).astype(np.float64) @ rank_weights
+        u_nt = r1 - float(n1 * (n1 + 1)) / 2.0
         z = np.maximum((np.abs(u_nt - mu) - 0.5) / sigma, 0.0)
         u1[no_ties] = u_nt
         p[no_ties] = np.clip(special.erfc(z * _SQRT2_INV), 0.0, 1.0)
@@ -176,6 +196,15 @@ def _wilcoxon_two_sided(
     res_t = stats.mannwhitneyu(x_tgt[has_ties], x_ref[has_ties], axis=1, method="asymptotic")
     u1[has_ties] = np.where(np.isfinite(res_t.statistic), res_t.statistic, mu)
     p[has_ties] = np.clip(np.where(np.isfinite(res_t.pvalue), res_t.pvalue, 1.0), 0.0, 1.0)
+    return med_all, u1, p
+
+
+def _wilcoxon_two_sided(
+    x_tgt: np.ndarray,
+    x_ref: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized tie-aware two-sided Mann-Whitney U test along axis=1."""
+    _, u1, p = _wilcoxon_and_median_all(x_tgt, x_ref)
     return u1, p
 
 
@@ -403,11 +432,10 @@ def run_aldex(
     counts_plus_prior = filtered_df.to_numpy(dtype=float) + float(dirichlet_prior)
 
     denom_idx, iqlr_fallback_all = _select_denom_indices(counts_plus_prior, denom)
-    pair_cols = np.concatenate([ref_cols, tgt_cols])
     n_ref = int(ref_cols.size)
     n_tgt = int(tgt_cols.size)
 
-    # Pre-allocate compact Monte Carlo draw buffers (M x D) and running sums
+    # Pre-allocate compact Monte Carlo draw buffers (M x D) for deterministic reductions
     rab_all_draws = np.empty((mc_samples, n_features), dtype=float)
     rab_ref_draws = np.empty((mc_samples, n_features), dtype=float)
     rab_tgt_draws = np.empty((mc_samples, n_features), dtype=float)
@@ -415,46 +443,67 @@ def run_aldex(
     diff_win_draws = np.empty((mc_samples, n_features), dtype=float)
     effect_draws = np.empty((mc_samples, n_features), dtype=float)
 
-    we_stat_sum = np.zeros(n_features, dtype=float)
-    we_se_sum = np.zeros(n_features, dtype=float)
-    we_ep_sum = np.zeros(n_features, dtype=float)
-    we_ebh_sum = np.zeros(n_features, dtype=float)
+    we_stat_draws = np.empty((mc_samples, n_features), dtype=float)
+    we_se_draws = np.empty((mc_samples, n_features), dtype=float)
+    we_ep_draws = np.empty((mc_samples, n_features), dtype=float)
+    we_ebh_draws = np.empty((mc_samples, n_features), dtype=float)
 
-    wi_stat_sum = np.zeros(n_features, dtype=float)
-    wi_ep_sum = np.zeros(n_features, dtype=float)
-    wi_ebh_sum = np.zeros(n_features, dtype=float)
+    wi_stat_draws = np.empty((mc_samples, n_features), dtype=float)
+    wi_ep_draws = np.empty((mc_samples, n_features), dtype=float)
+    wi_ebh_draws = np.empty((mc_samples, n_features), dtype=float)
 
-    if kw:
-        kw_stat_sum = np.zeros(n_features, dtype=float)
-        kw_ep_sum = np.zeros(n_features, dtype=float)
-        kw_ebh_sum = np.zeros(n_features, dtype=float)
-        glm_stat_sum = np.zeros(n_features, dtype=float)
-        glm_ep_sum = np.zeros(n_features, dtype=float)
-        glm_ebh_sum = np.zeros(n_features, dtype=float)
+    kw_stat_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
+    kw_ep_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
+    kw_ebh_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
+    glm_stat_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
+    glm_ep_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
+    glm_ebh_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
 
-    rng = np.random.default_rng(int(seed))
     kw_cols_list = [group_col_indices[lv] for lv in levels] if kw else []
+    child_seeds = np.random.SeedSequence(int(seed)).spawn(mc_samples)
 
-    for m in range(mc_samples):
-        gamma_mat = rng.gamma(shape=counts_plus_prior, scale=1.0)
-        col_sums = gamma_mat.sum(axis=0, keepdims=True)
-        probs = gamma_mat / np.maximum(col_sums, _TINY)
-        log2_p = np.log2(np.maximum(probs, _TINY))
-        denom_mean = log2_p[denom_idx, :].mean(axis=0, keepdims=True)
-        clr2 = log2_p - denom_mean
+    def _run_draw(m: int) -> None:
+        rng_m = np.random.default_rng(child_seeds[m])
+        # In-place Dirichlet-CLR2: log2(g/sum) - mean(log2(g[denom]/sum)) == log2(g) - mean(log2(g[denom]))
+        clr2 = rng_m.standard_gamma(counts_plus_prior)
+        np.maximum(clr2, _TINY, out=clr2)
+        np.log2(clr2, out=clr2)
+        clr2 -= clr2[denom_idx, :].mean(axis=0, keepdims=True)
 
         x_ref = clr2[:, ref_cols]
         x_tgt = clr2[:, tgt_cols]
 
-        med_all = _fast_median_axis1(clr2[:, pair_cols])
-        med_ref = _fast_median_axis1(x_ref)
-        med_tgt = _fast_median_axis1(x_tgt)
-        diff_btw_m = med_tgt - med_ref
+        if kw:
+            assert (
+                kw_stat_draws is not None
+                and kw_ep_draws is not None
+                and kw_ebh_draws is not None
+                and glm_stat_draws is not None
+                and glm_ep_draws is not None
+                and glm_ebh_draws is not None
+            )
+            grp_slices = [clr2[:, cols] for cols in kw_cols_list]
+            h_m, p_kw_m = _kruskal_test(grp_slices)
+            kw_stat_draws[m] = h_m
+            kw_ep_draws[m] = p_kw_m
+            kw_ebh_draws[m] = _bh_adjust_array(p_kw_m)
 
-        perm_ref = _random_derangement(n_ref, rng)
-        perm_tgt = _random_derangement(n_tgt, rng)
-        disp_ref = _fast_median_axis1(np.abs(x_ref - x_ref[:, perm_ref]))
-        disp_tgt = _fast_median_axis1(np.abs(x_tgt - x_tgt[:, perm_tgt]))
+            f_m, p_glm_m = _oneway_f_test(grp_slices)
+            glm_stat_draws[m] = f_m
+            glm_ep_draws[m] = p_glm_m
+            glm_ebh_draws[m] = _bh_adjust_array(p_glm_m)
+
+        med_all, u_m, p_wi_m = _wilcoxon_and_median_all(x_tgt, x_ref)
+        t_m, se_m, p_we_m = _welch_two_sided(x_tgt, x_ref)
+
+        perm_ref = _random_derangement(n_ref, rng_m)
+        perm_tgt = _random_derangement(n_tgt, rng_m)
+        disp_ref = _fast_median_axis1_inplace(np.abs(x_ref - x_ref[:, perm_ref]))
+        disp_tgt = _fast_median_axis1_inplace(np.abs(x_tgt - x_tgt[:, perm_tgt]))
+        # Partition x_ref and x_tgt in-place now that Welch/Wilcoxon/derangement finished
+        med_ref = _fast_median_axis1_inplace(x_ref)
+        med_tgt = _fast_median_axis1_inplace(x_tgt)
+        diff_btw_m = med_tgt - med_ref
         diff_win_m = np.maximum(disp_ref, disp_tgt)
         effect_m = np.where(diff_win_m > 1e-12, diff_btw_m / diff_win_m, 0.0)
 
@@ -465,32 +514,24 @@ def run_aldex(
         diff_win_draws[m] = diff_win_m
         effect_draws[m] = effect_m
 
-        t_m, se_m, p_we_m = _welch_two_sided(x_tgt, x_ref)
-        q_we_m = _bh_adjust_array(p_we_m)
-        we_stat_sum += t_m
-        we_se_sum += se_m
-        we_ep_sum += p_we_m
-        we_ebh_sum += q_we_m
+        we_stat_draws[m] = t_m
+        we_se_draws[m] = se_m
+        we_ep_draws[m] = p_we_m
+        we_ebh_draws[m] = _bh_adjust_array(p_we_m)
 
-        u_m, p_wi_m = _wilcoxon_two_sided(x_tgt, x_ref)
-        q_wi_m = _bh_adjust_array(p_wi_m)
-        wi_stat_sum += u_m
-        wi_ep_sum += p_wi_m
-        wi_ebh_sum += q_wi_m
+        wi_stat_draws[m] = u_m
+        wi_ep_draws[m] = p_wi_m
+        wi_ebh_draws[m] = _bh_adjust_array(p_wi_m)
 
-        if kw:
-            grp_slices = [clr2[:, cols] for cols in kw_cols_list]
-            h_m, p_kw_m = _kruskal_test(grp_slices)
-            q_kw_m = _bh_adjust_array(p_kw_m)
-            kw_stat_sum += h_m
-            kw_ep_sum += p_kw_m
-            kw_ebh_sum += q_kw_m
-
-            f_m, p_glm_m = _oneway_f_test(grp_slices)
-            q_glm_m = _bh_adjust_array(p_glm_m)
-            glm_stat_sum += f_m
-            glm_ep_sum += p_glm_m
-            glm_ebh_sum += q_glm_m
+    work_units = mc_samples * n_features * counts_plus_prior.shape[1]
+    max_w = int(os.environ.get("AMPLISENTINEL_ALDEX_WORKERS", "8"))
+    n_workers = min(max(1, max_w), os.cpu_count() or 1) if work_units >= 2_000_000 else 1
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(_run_draw, range(mc_samples)))
+    else:
+        for m in range(mc_samples):
+            _run_draw(m)
 
     inv_m = 1.0 / float(mc_samples)
     rab_all = np.median(rab_all_draws, axis=0)
@@ -500,23 +541,38 @@ def run_aldex(
     diff_win = np.median(diff_win_draws, axis=0)
     effect = np.median(effect_draws, axis=0)
 
-    overlap = np.empty(n_features, dtype=float)
-    for i in range(n_features):
-        if diff_btw[i] > 0.0:
-            overlap[i] = float(np.mean(diff_btw_draws[:, i] <= 0.0))
-        elif diff_btw[i] < 0.0:
-            overlap[i] = float(np.mean(diff_btw_draws[:, i] >= 0.0))
-        else:
-            overlap[i] = 0.5
+    overlap = np.full(n_features, 0.5, dtype=float)
+    pos_mask = diff_btw > 0.0
+    neg_mask = diff_btw < 0.0
+    if np.any(pos_mask):
+        overlap[pos_mask] = np.mean(diff_btw_draws[:, pos_mask] <= 0.0, axis=0)
+    if np.any(neg_mask):
+        overlap[neg_mask] = np.mean(diff_btw_draws[:, neg_mask] >= 0.0, axis=0)
 
-    we_stat = we_stat_sum * inv_m
-    we_se = we_se_sum * inv_m
-    we_ep = we_ep_sum * inv_m
-    we_ebh = we_ebh_sum * inv_m
+    we_stat = we_stat_draws.sum(axis=0) * inv_m
+    we_se = we_se_draws.sum(axis=0) * inv_m
+    we_ep = we_ep_draws.sum(axis=0) * inv_m
+    we_ebh = we_ebh_draws.sum(axis=0) * inv_m
 
-    wi_stat = wi_stat_sum * inv_m
-    wi_ep = wi_ep_sum * inv_m
-    wi_ebh = wi_ebh_sum * inv_m
+    wi_stat = wi_stat_draws.sum(axis=0) * inv_m
+    wi_ep = wi_ep_draws.sum(axis=0) * inv_m
+    wi_ebh = wi_ebh_draws.sum(axis=0) * inv_m
+
+    if kw:
+        assert (
+            kw_stat_draws is not None
+            and kw_ep_draws is not None
+            and kw_ebh_draws is not None
+            and glm_stat_draws is not None
+            and glm_ep_draws is not None
+            and glm_ebh_draws is not None
+        )
+        kw_stat_sum = kw_stat_draws.sum(axis=0)
+        kw_ep_sum = kw_ep_draws.sum(axis=0)
+        kw_ebh_sum = kw_ebh_draws.sum(axis=0)
+        glm_stat_sum = glm_stat_draws.sum(axis=0)
+        glm_ep_sum = glm_ep_draws.sum(axis=0)
+        glm_ebh_sum = glm_ebh_draws.sum(axis=0)
 
     if primary_test == "welch":
         prim_stat, prim_p, prim_q = we_stat, we_ep, we_ebh

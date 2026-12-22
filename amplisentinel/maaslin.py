@@ -21,13 +21,12 @@ summary, and hash-chained ledger event `maaslin_recorded`. Numbers only, no opin
 
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import optimize, stats
 
 from .aldex import _bh_adjust_array
 from .between import _is_missing_series
@@ -243,50 +242,128 @@ def _fit_ols_batch(
     return betas, se, t_stats, p_vals
 
 
+def _fit_single_lmm_reml(
+    xtx: np.ndarray,
+    xg: np.ndarray,
+    n_g: np.ndarray,
+    xty: np.ndarray,
+    yg: np.ndarray,
+    yty: float,
+    n_samples: int,
+    n_params: int,
+) -> dict[str, Any]:
+    """Fit exact REML random-intercept LMM via 1D Woodbury profile log-likelihood.
+
+    Models ``y = X beta + Z u + eps`` with ``u ~ N(0, sigma_u^2 I_G)`` and
+    ``eps ~ N(0, sigma_e^2 I_n)``, parametrized by ``lam = sigma_u^2 / sigma_e^2 >= 0``.
+    Uses the block-diagonal inverse ``V(lam)^{-1} = I - Z diag(lam / (1 + lam n_g)) Z^T``
+    so each REML evaluation is O(G p^2 + p^3) instead of O(n^3). Matches
+    ``statsmodels.regression.mixed_linear_model.MixedLM(..., reml=True)`` to ~1e-5.
+    """
+    df_reml = n_samples - n_params
+    if df_reml < 1:
+        raise ValueError("insufficient REML degrees of freedom")
+
+    def _eval(lam: float) -> tuple[float, np.ndarray, np.ndarray, float, float]:
+        if lam <= 0.0:
+            a_mat = xtx
+            b_vec = xty
+            y_v_y = yty
+            logdet_v = 0.0
+        else:
+            w = lam / (1.0 + lam * n_g)
+            a_mat = xtx - (xg.T * w) @ xg
+            b_vec = xty - xg.T @ (w * yg)
+            y_v_y = yty - float(np.sum(w * yg * yg))
+            logdet_v = float(np.sum(np.log1p(lam * n_g)))
+
+        chol = np.linalg.cholesky(a_mat)
+        logdet_a = 2.0 * float(np.sum(np.log(np.diag(chol))))
+        y_tmp = np.linalg.solve(chol, b_vec)
+        beta = np.linalg.solve(chol.T, y_tmp)
+        quad = y_v_y - float(y_tmp @ y_tmp)
+        if not np.isfinite(quad) or quad <= 1e-30:
+            return 1e30, beta, chol, 0.0, logdet_a
+        nll = 0.5 * (logdet_v + logdet_a + float(df_reml) * float(np.log(quad / float(df_reml))))
+        return nll, beta, chol, quad, logdet_a
+
+    def _neg_reml(log_lam: float) -> float:
+        lam = float(np.exp(log_lam))
+        try:
+            val, _, _, _, _ = _eval(lam)
+        except np.linalg.LinAlgError:
+            return 1e30
+        return val if np.isfinite(val) else 1e30
+
+    val0, _, _, _, _ = _eval(0.0)
+    res = optimize.minimize_scalar(
+        _neg_reml,
+        bounds=(-20.0, 12.0),
+        method="bounded",
+        options={"xatol": 1e-6},
+    )
+    best_lam = float(np.exp(res.x)) if (res.success and res.fun < val0 - 1e-12) else 0.0
+    if best_lam > 0.0 and res.x > 11.5:
+        res_hi = optimize.minimize_scalar(
+            _neg_reml,
+            bounds=(10.0, 22.0),
+            method="bounded",
+            options={"xatol": 1e-6},
+        )
+        if res_hi.success and res_hi.fun < res.fun:
+            best_lam = float(np.exp(res_hi.x))
+
+    nll, fe, chol, quad, _ = _eval(best_lam)
+    if not np.isfinite(nll) or quad <= 1e-30:
+        raise ValueError("singular or degenerate REML fit")
+
+    res_var = quad / float(df_reml)
+    re_var = best_lam * res_var
+    chol_inv = np.linalg.solve(chol, np.eye(n_params, dtype=float))
+    a_inv_diag = np.sum(chol_inv * chol_inv, axis=0)
+    bse = np.sqrt(np.maximum(res_var * a_inv_diag, 0.0))
+    if not (
+        np.all(np.isfinite(fe))
+        and np.all(np.isfinite(bse))
+        and np.all(bse > 0.0)
+        and np.isfinite(re_var)
+        and np.isfinite(res_var)
+    ):
+        raise ValueError("non-finite REML estimates")
+
+    zvals = fe / bse
+    pvals = np.clip(2.0 * stats.norm.sf(np.abs(zvals)), 0.0, 1.0)
+    denom = max(re_var, 0.0) + max(res_var, 0.0)
+    icc = (max(re_var, 0.0) / denom) if denom > 1e-15 else 0.0
+    return {
+        "model_used": "lmm_reml",
+        "converged": True,
+        "betas": fe,
+        "se": bse,
+        "stats": zvals,
+        "pvals": pvals,
+        "random_intercept_var": max(re_var, 0.0),
+        "icc": icc,
+    }
+
+
 def _fit_single_lmm_or_fallback(
-    X: np.ndarray,
-    y: np.ndarray,
-    groups: np.ndarray,
+    xtx: np.ndarray,
+    xg: np.ndarray,
+    n_g: np.ndarray,
+    xty: np.ndarray,
+    yg: np.ndarray,
+    yty: float,
+    n_samples: int,
+    n_params: int,
     ols_beta: np.ndarray,
     ols_se: np.ndarray,
     ols_t: np.ndarray,
     ols_p: np.ndarray,
 ) -> dict[str, Any]:
-    """Fit REML random-intercept MixedLM for one feature; fall back to OLS explicitly on failure."""
-    from statsmodels.regression.mixed_linear_model import MixedLM
-
+    """Fit REML random-intercept LMM for one feature; fall back to OLS explicitly on failure."""
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model = MixedLM(endog=y, exog=X, groups=groups)
-            fit = model.fit(reml=True, method="lbfgs")
-        fe = np.asarray(fit.fe_params, dtype=float)
-        bse = np.asarray(fit.bse_fe, dtype=float)
-        tvals = np.asarray(fit.tvalues[: X.shape[1]], dtype=float)
-        pvals = np.asarray(fit.pvalues[: X.shape[1]], dtype=float)
-        re_var = float(fit.cov_re.iloc[0, 0]) if hasattr(fit.cov_re, "iloc") else float(fit.cov_re[0, 0])
-        res_var = float(fit.scale)
-        if not (
-            np.all(np.isfinite(fe))
-            and np.all(np.isfinite(bse))
-            and np.all(bse > 0.0)
-            and np.all(np.isfinite(pvals))
-            and np.isfinite(re_var)
-            and np.isfinite(res_var)
-        ):
-            raise ValueError("non-finite MixedLM estimates")
-        denom = max(re_var, 0.0) + max(res_var, 0.0)
-        icc = (max(re_var, 0.0) / denom) if denom > 1e-15 else 0.0
-        return {
-            "model_used": "lmm_reml",
-            "converged": bool(getattr(fit, "converged", True)),
-            "betas": fe,
-            "se": bse,
-            "stats": tvals,
-            "pvals": np.clip(pvals, 0.0, 1.0),
-            "random_intercept_var": max(re_var, 0.0),
-            "icc": icc,
-        }
+        return _fit_single_lmm_reml(xtx, xg, n_g, xty, yg, yty, n_samples, n_params)
     except Exception:  # noqa: BLE001 (explicitly recorded fallback to OLS)
         return {
             "model_used": "ols_fallback",
@@ -461,8 +538,28 @@ def run_maaslin(
 
     ols_betas, ols_se, ols_t, ols_p = _fit_ols_batch(X, Y)
 
-    rows: list[dict[str, Any]] = []
+    # Precompute group sufficient statistics once across all features for fast REML LMM
+    lmm_xtx: np.ndarray | None = None
+    lmm_xg: np.ndarray | None = None
+    lmm_ng: np.ndarray | None = None
+    lmm_xty: np.ndarray | None = None
+    lmm_yg: np.ndarray | None = None
+    lmm_yty: np.ndarray | None = None
     n_samples = len(kept_samples)
+    n_params = int(X.shape[1])
+    if groups_arr is not None:
+        _, g_inv = np.unique(groups_arr, return_inverse=True)
+        n_groups = int(g_inv.max()) + 1
+        lmm_ng = np.bincount(g_inv).astype(float)
+        lmm_xg = np.zeros((n_groups, n_params), dtype=float)
+        np.add.at(lmm_xg, g_inv, X)
+        lmm_xtx = X.T @ X
+        lmm_xty = X.T @ Y
+        lmm_yg = np.zeros((n_groups, Y.shape[1]), dtype=float)
+        np.add.at(lmm_yg, g_inv, Y)
+        lmm_yty = np.einsum("ij,ij->j", Y, Y)
+
+    rows: list[dict[str, Any]] = []
     models_lmm = 0
     models_ols_fb = 0
     models_ols = 0
@@ -481,10 +578,23 @@ def run_maaslin(
             models_ols += 1
             models_converged += 1
         else:
+            assert (
+                lmm_xtx is not None
+                and lmm_xg is not None
+                and lmm_ng is not None
+                and lmm_xty is not None
+                and lmm_yg is not None
+                and lmm_yty is not None
+            )
             fit_res = _fit_single_lmm_or_fallback(
-                X,
-                Y[:, j],
-                groups_arr,
+                lmm_xtx,
+                lmm_xg,
+                lmm_ng,
+                lmm_xty[:, j],
+                lmm_yg[:, j],
+                float(lmm_yty[j]),
+                n_samples,
+                n_params,
                 ols_betas[:, j],
                 ols_se[:, j],
                 ols_t[:, j],

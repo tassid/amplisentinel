@@ -196,13 +196,40 @@ def test_maaslin_reml_lmm_and_explicit_ols_fallback(
     study_icc = float(diag_df.loc["TaxStudyShift", "icc"])
     assert study_icc > 0.3
 
-    # Force MixedLM.fit to fail -> every feature must explicitly record ols_fallback
+    # Verify exact REML agreement with statsmodels MixedLM on balanced & unbalanced data
     from statsmodels.regression.mixed_linear_model import MixedLM
 
-    def _boom(self, *args, **kwargs):
+    rng_cmp = np.random.default_rng(77)
+    g_unbal = np.array([0] * 7 + [1] * 11 + [2] * 9 + [3] * 13)
+    n_u = g_unbal.size
+    X_u = np.column_stack([np.ones(n_u), rng_cmp.binomial(1, 0.5, n_u), rng_cmp.normal(size=n_u)])
+    u_eff = np.array([-1.2, 0.4, 1.5, -0.7])
+    y_u = X_u @ np.array([1.0, 0.9, -0.4]) + u_eff[g_unbal] + rng_cmp.normal(0, 0.8, n_u)
+    sm_fit = MixedLM(endog=y_u, exog=X_u, groups=g_unbal).fit(reml=True, method="lbfgs")
+
+    _, inv_u = np.unique(g_unbal, return_inverse=True)
+    ng_u = np.bincount(inv_u).astype(float)
+    xg_u = np.zeros((4, 3), dtype=float)
+    np.add.at(xg_u, inv_u, X_u)
+    yg_u = np.bincount(inv_u, weights=y_u)
+    fast_fit = maaslin._fit_single_lmm_reml(
+        X_u.T @ X_u, xg_u, ng_u, X_u.T @ y_u, yg_u, float(y_u @ y_u), n_u, 3
+    )
+    np.testing.assert_allclose(fast_fit["betas"], np.asarray(sm_fit.fe_params, dtype=float), atol=1e-4)
+    # Analytical GLS SE matches exact REML Fisher info (and statsmodels bse_fe within ~1%)
+    lam_sm = float(sm_fit.cov_re[0, 0]) / float(sm_fit.scale)
+    w_sm = lam_sm / (1.0 + lam_sm * ng_u)
+    a_sm = X_u.T @ X_u - (xg_u.T * w_sm) @ xg_u
+    se_gls_sm = np.sqrt(np.diag(float(sm_fit.scale) * np.linalg.inv(a_sm)))
+    np.testing.assert_allclose(fast_fit["se"], se_gls_sm, atol=1e-4)
+    np.testing.assert_allclose(fast_fit["se"], np.asarray(sm_fit.bse_fe, dtype=float), rtol=2e-2)
+    assert fast_fit["random_intercept_var"] == pytest.approx(float(sm_fit.cov_re[0, 0]), abs=1e-3)
+
+    # Force REML solver to fail -> every feature must explicitly record ols_fallback
+    def _boom(*args, **kwargs):
         raise np.linalg.LinAlgError("singular test matrix")
 
-    monkeypatch.setattr(MixedLM, "fit", _boom)
+    monkeypatch.setattr(maaslin, "_fit_single_lmm_reml", _boom)
     res_fb = maaslin.run_maaslin(
         ws,
         table_path=table_path,

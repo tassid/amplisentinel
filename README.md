@@ -308,7 +308,7 @@ studies, 1,042 runs in total. Raw FASTQ files are never committed.
 
 ## Open source stack
 
-See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3 and core modules): [docs/benchmarks.md](docs/benchmarks.md).
+See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 

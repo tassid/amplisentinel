@@ -596,3 +596,40 @@ def test_aldex_edge_cases_zero_sample_missing_meta_filter_and_proportions(tmp_pa
     assert res_iqlr2["denom_features_count"] == 2
     assert ws.ledger.verify().ok
 
+
+def test_aldex_multithread_bit_for_bit_determinism(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-worker and multi-worker execution must produce bit-for-bit identical TSV SHA-256."""
+    ws = _ws(tmp_path, "ws_mt")
+    # 50 features x 40 samples x 32 MC draws = 64k work units; lower threshold via monkeypatch or larger matrix
+    table_path, meta_path = _write_two_group_dataset(
+        tmp_path, n_ref=30, n_tgt=30, n_null=120, seed=19
+    )
+    # 124 features x 60 samples x 300 MC draws > 2_000_000 work units -> exercises ThreadPoolExecutor
+    monkeypatch.setenv("AMPLISENTINEL_ALDEX_WORKERS", "1")
+    r1 = aldex.run_aldex(
+        ws,
+        table_path=table_path,
+        metadata_path=meta_path,
+        group_col="diagnosis",
+        denom="iqlr",
+        mc_samples=280,
+        seed=99,
+        prefix="aldex_w1",
+    )
+    monkeypatch.setenv("AMPLISENTINEL_ALDEX_WORKERS", "4")
+    r4 = aldex.run_aldex(
+        ws,
+        table_path=table_path,
+        metadata_path=meta_path,
+        group_col="diagnosis",
+        denom="iqlr",
+        mc_samples=280,
+        seed=99,
+        prefix="aldex_w4",
+    )
+    assert r1["results_table"]["sha256"] == r4["results_table"]["sha256"]
+    assert ws.ledger.verify().ok
+
+

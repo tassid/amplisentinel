@@ -6,12 +6,35 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 
 ## [Unreleased]
 
-### Release notes draft (Bioinformatics Suite)
-This release expands AmpliSentinel from an amplicon pipeline manager into a full local bioinformatics audit suite while preserving its core invariants: data only (no opinions or parameter suggestions), explicit seeds for every stochastic step, atomic SHA-256 outputs, hash-chained ledger events (75 event types documented in `docs/ledger-events.md`), and strict per-workspace isolation.
+## [0.3.0] - 2026-12-22
 
-Highlights:
+### Summary
+This release expands AmpliSentinel from an amplicon pipeline manager into a full local bioinformatics and publication-audit suite while preserving its core invariants: data only (no opinions or parameter suggestions), explicit seeds for every stochastic step, atomic SHA-256 outputs, hash-chained ledger events (86 event types documented in `docs/ledger-events.md`), 73 strictly read-only MCP tools (`docs/openbot.md`), and strict per-workspace isolation.
+
+### Added (Bioinformatics Suite v2)
+- **Advanced Statistics:**
+  - `amplisentinel aldex`: ALDEx2-style compositional differential abundance via Monte Carlo Dirichlet-CLR (`--denom all|iqlr`), vectorized Welch t-test and tie-aware Wilcoxon rank-sum with per-draw BH FDR, within/between dispersion, effect size, overlap, optional multi-group `--kw` (Kruskal-Wallis + ANOVA F), and `da-consensus`-compatible TSV output (`aldex_recorded`).
+  - `amplisentinel maaslin`: MaAsLin2-style multivariate covariate-adjusted GLM/LMM (`--normalization tss|clr|none`, `--transform log|ast|none`, pre-normalization prevalence/variance filtering, exact vectorized QR OLS and fast exact 1D Woodbury REML random-intercept LMM with explicit `ols_fallback` tracking and ICC, global + per-term BH FDR, `maaslin_recorded`).
+  - `amplisentinel varpart`: 2- and 3-block partial db-RDA variance partitioning (Peres-Neto et al. 2006 / Ezekiel adjusted R2 fractions `[a]..[d]` and `[a]..[h]`) with stratified permutation pseudo-F tests (`varpart_recorded`).
+  - `amplisentinel procrustes`: symmetric and asymmetric Procrustes superimposition plus permutation PROTEST concordance between ordinations or distance matrices, per-sample residuals and rotated coordinates (`procrustes_recorded`).
+  - `amplisentinel richness-extrap`: per-sample and pooled Chao1 (+ SE), bias-corrected Chao1, iChao1, ACE, Good's coverage, Chao/iNEXT Hill numbers (`q=0,1,2`) interpolation/extrapolation curves, and Mao Tau + permutation species accumulation (`richness_extrap_recorded`).
+- **Publication Figure Engine (`amplisentinel figure`):**
+  - Headless deterministic Matplotlib Agg renderer (`svg.hashsalt` fixed, timestamp-free SVG/PNG metadata for bit-for-bit reproducible SHA-256 digests), atomic binary writes (`common.write_bytes_atomic`), colorblind-safe palettes (`okabe_ito`, `tol_bright`, `viridis`, `cividis`), figure manifests and ledger `figure_recorded`.
+  - Seven figure subcommands: `figure pcoa` (2D ordination with confidence ellipses, centroids, % variance explained), `figure rarefaction` (CI ribbons + depth markers), `figure taxa-bar` (stacked relative abundance top-N + Other), `figure volcano` (Volcano + MA side-by-side), `figure heatmap` (hierarchically clustered CLR heatmap with metadata strips), `figure network` (signed co-occurrence graph), and `figure richness` (Hill iNEXT + species accumulation).
+- **Local ENA/SRA & BioSample Submission Kit (`submission-prep`, `submission-verify`):**
+  - Strict local-only MIxS/BioSample validation (ISO-8601 calendar dates, numeric/MIxS lat/lon bounds, ENVO/UBERON/PO/PATO/NCBITaxon/MIXS CURIEs, required package columns), paired/single FASTQ matching, gzip CRC/EOF and `@` header integrity checks, MD5 + SHA-256 manifests, NCBI BioSample/SRA TSVs, ENA Webin `.manifest` drafts, and tamper re-verification (`submission_prepared`, `submission_verified`).
+- **QIIME 2 / BIOM / R Bridge (`biom-convert`, `qza-export`, `export-r-script`):**
+  - Lossless conversion between TSV, BIOM v1 JSON, and BIOM v2.1 HDF5 preserving observation and sample metadata (`biom_converted`).
+  - Bidirectional QIIME 2 `.qza` import/export for `FeatureTable[Frequency]`, `FeatureData[Taxonomy]`, `Phylogeny[Rooted]`, and `DistanceMatrix` with deterministic UUID5 provenance (`qza_interop_recorded`).
+  - Deterministic standalone R script generator for `phyloseq`, `mia` (TreeSummarizedExperiment), `SpiecEasi`/`NetCoMi`, and `vegan` with pinned input SHA-256 verification guards and `set.seed(seed)` (`r_script_exported`).
+- **Unified v2 integration, fuzzing, stress testing & benchmarks:**
+  - Wired all v2 modules into HTML `report` (including verified SVG/PNG figure gallery), `/bioinfo` `ui` dashboard forms, RO-Crate 1.1 `bundle` (+7 BibTeX citations), `--bioinfo-dry-run` `rules.yaml` groups (+6 groups), `queries.py`, and 11 new read-only MCP tools (73 total).
+  - Added multi-study v1+v2 end-to-end stress test (`tests/test_v2_multistudy_e2e.py`), seeded malformed-input fuzz suite (`tests/test_v2_fuzz.py`), and 500 x 2000 benchmark suite (`benchmarks/bench_v2.py`, `docs/benchmarks.md`).
+  - Optimized v2 hotspots on 500 samples x 2000 features: `maaslin` REML LMM reduced from 110.9 s to 1.2 s via exact 1D Woodbury profile log-likelihood; `aldex` (128 MC draws) reduced from 17.3 s to 3.3 s via in-place Dirichlet-CLR2, GIL-free C `argsort`/BLAS Wilcoxon, and deterministic per-draw `SeedSequence` threading (bit-for-bit identical across worker counts).
+
+### Added (Bioinformatics Suite v1)
 - **Bioinformatics CLI suite:** 40+ analysis and audit commands covering sequence/primer QC, metadata/MIxS/ENA checks, pure-Python decontamination (`decontam-py`), taxonomic harmonization and rank collapse, compositional CLR/alpha/beta/phylogenetic diversity, constrained ordination (`db-rda`, `mantel`, `env-gradient`), multi-group differential abundance (`diff-abund`, `da-consensus`, `indval`, `meta-effect`), co-occurrence networks, ecological assembly (`RC_bray`/`betaNTI`), niche/Baselga partitioning, enterotype clustering, batch diagnostics, sensitivity grids, source tracking, longitudinal/temporal dynamics, functional/AMR/pathway enrichment, MAG MIMAG auditing, biomarker calibration, and cross-workspace read-only comparison (`workspace-compare`).
-- **Interoperability, reporting, UI, and MCP:** BIOM v1 / phyloseq / AnnData exports (`bio-export`), RO-Crate 1.1 reproducible bundles (`bundle`), preflight `doctor`, zero-mutation `measure --dry-run` / `--bioinfo-dry-run` with 10 opt-in `rules.yaml` groups, deterministic static HTML reports with inline SVG charts, local browser dashboard `/bioinfo` forms (`amplisentinel ui`), and 62 strictly read-only MCP tools documented in `docs/openbot.md`.
+- **Interoperability, reporting, UI, and MCP:** BIOM v1 / phyloseq / AnnData exports (`bio-export`), RO-Crate 1.1 reproducible bundles (`bundle`), preflight `doctor`, zero-mutation `measure --dry-run` / `--bioinfo-dry-run` with 16 opt-in `rules.yaml` groups, deterministic static HTML reports with inline SVG charts, local browser dashboard `/bioinfo` forms (`amplisentinel ui`), and 73 strictly read-only MCP tools documented in `docs/openbot.md`.
 - **Hardening & performance:** centralized `--prefix` path-traversal validation (`common.safe_prefix`), universal finite-float enforcement, strict distance-matrix and feature-table validation, unified UTF-8/empty/malformed TSV refusals (`common.read_tsv`) across every reader in the package, and vectorized fast paths for `env-gradient`, `source-track`, and `temporal-dynamics` (`docs/benchmarks.md`).
 
 ### Security

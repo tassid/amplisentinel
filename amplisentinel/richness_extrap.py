@@ -443,6 +443,8 @@ def run_richness_extrap(
     n_features, n_samples = int_mat.shape
     if n_samples < 2:
         raise RichnessExtrapRefused("richness-extrap exige pelo menos 2 amostras")
+    if int(int_mat.sum()) == 0:
+        raise RichnessExtrapRefused("tabela contém zero leituras no total")
 
     sample_rows: list[dict[str, Any]] = []
     for j, sid in enumerate(sample_ids):
