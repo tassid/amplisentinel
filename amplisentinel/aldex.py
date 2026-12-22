@@ -247,10 +247,19 @@ def _oneway_f_test(groups: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
 
 def _kruskal_test(groups: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     """Vectorized Kruskal-Wallis H-test along axis=1 across k >= 3 groups."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        res = stats.kruskal(*groups, axis=1)
-    h_stat = np.where(np.isfinite(res.statistic), res.statistic, 0.0)
-    p_val = np.clip(np.where(np.isfinite(res.pvalue), res.pvalue, 1.0), 0.0, 1.0)
+    n_features = groups[0].shape[0]
+    h_stat = np.zeros(n_features, dtype=np.float64)
+    p_val = np.ones(n_features, dtype=np.float64)
+    stacked = np.concatenate(groups, axis=1)
+    varying = np.ptp(stacked, axis=1) > 0.0
+    if np.any(varying):
+        sub_groups = [g[varying] for g in groups]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            res = stats.kruskal(*sub_groups, axis=1)
+        h_stat[varying] = np.where(np.isfinite(res.statistic), res.statistic, 0.0)
+        p_val[varying] = np.clip(
+            np.where(np.isfinite(res.pvalue), res.pvalue, 1.0), 0.0, 1.0
+        )
     return h_stat, p_val
 
 
