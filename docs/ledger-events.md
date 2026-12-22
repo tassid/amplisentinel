@@ -25,7 +25,7 @@ documented here when their stage lands.
 | `fetch_started` | `amplisentinel fetch` | `run`, `via` (`direct` or `fetchngs`), `source` (`auto`, `drive`, `ena`), `files`, `fastq_dir`, `resumed`, `bytes_total`, `bytes_remaining`, `disk_slack`, `disk_required`, `disk_free` |
 | `file_verified` | `amplisentinel fetch` | `run`, `file`, `source` (`drive`, `ena`, `fetchngs`, `local`), `bytes`, `md5_expected` (ENA), `md5_obtained`, `equal` |
 | `fetch_completed` | `amplisentinel fetch` | `run`, `manifest` (path and sha256 of `fetch_manifest.json`), `files`, `equal`, `result` (`MD5_OK` or `BLOCKED`) |
-| `environment` | `amplisentinel run` | `run`, `ampliseq_release`, `nextflow_version`, `container_engine`, `container_engine_version`, `docker_version`, `colima_version`, `vm_config` (`name`, `status`, `vmType`, `rosetta`), `images` (list of `image`, `digest`), `conda_env` (`available`, `path`, `sha256` or `exit_code`/`stderr`), `samplesheet` and `params` (path and sha256) |
+| `environment` | `amplisentinel run` | `run`, `ampliseq_release`, `nextflow_version`, `container_engine`, `container_engine_version`, `docker_version`, `colima_version`, `vm_config` (`name`, `status`, `vmType`, `rosetta`), `images` (list of `image`, `digest`), `conda_env` (`available`, `path`, `sha256` or `exit_code`/`stderr`), `samplesheet` and `params` (path and sha256), `resources` (path and sha256 of `resources.config`, `max_cpus`, `max_memory_gb`, or null) |
 | `run_completed` | `amplisentinel run` | `run`, `result` (`PROCESSING` or `BLOCKED`), `manifest` (path and sha256 of `run_manifest.json`), `outdir`, `images`, `artifacts` (trace/report/timeline/nextflow_log paths and sha256), or `error_log` when `BLOCKED` |
 | `experiment_recorded` | `amplisentinel run --denoiser deblur` | `run`, `experiment_id`, `denoiser` (`deblur`), `status` (`COMPLETED` or `FAILED`), `qiime2_image`, `parameters`, `artifacts` (paths and sha256), `experiment` (path and sha256 of `experiment.json`), `mlflow`, or `error_log` |
 | `process_started` | `amplisentinel listen` | `run`, `process`, `task_id`, `hash`, `tag`, `status`, `exit_code`, `run_name`, `utc_time` |
@@ -118,8 +118,9 @@ documented here when their stage lands.
 ## fetch
 
 - FASTQ files go to `<workspace>/runs/<RUN>/fastq/`. ENA downloads are written
-  to `<file>.part` and renamed when the transfer ends; a later `fetch` continues
-  the `.part` file with an HTTP Range request.
+  to `<file>.part` and renamed when the transfer ends with at least the number of
+  bytes ENA lists; a shorter transfer is recorded as interrupted and stays as
+  `.part`. A later `fetch` continues the `.part` file with an HTTP Range request.
 - `fetch_manifest.json` (in `runs/<RUN>/`) lists, per file: `file`, `accession`,
   `source`, `location`, `bytes_expected`, `bytes`, `md5_expected`, `md5_obtained`,
   `equal`; and the `problems` that led to `BLOCKED`.
