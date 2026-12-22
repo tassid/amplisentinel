@@ -68,6 +68,55 @@ grid; `workspace-compare` on two workspaces.
 | `core-microbiome` | 0.1 |
 | `workspace-compare` | 0.03 |
 
+## Bioinformatics Suite v2 modules (`benchmarks/bench_v2.py`)
+
+```bash
+PYTHONPATH=. python benchmarks/bench_v2.py --samples 500 --features 2000 --permutations 99
+```
+
+Uses the same 500 samples x 2000 features synthetic count table (`seed=1`, 99
+permutations, 128 Monte Carlo Dirichlet-CLR draws for `aldex`, 50 subjects for
+`maaslin_lmm` with `min_prevalence=0.5`, 150 DPI SVG+PNG for all 7 publication
+figures). Measured on 2026-12-22 (arm64, Python 3.13.18, amplisentinel 0.3.0).
+
+| Module | Before optimization | After optimization |
+|---|---|---|
+| `aldex` (128 MC draws, IQLR) | 17.3 s | 3.3 s |
+| `maaslin_ols` | 0.14 s | 0.13 s |
+| `maaslin_lmm` (50 subjects, REML) | 110.9 s | 1.2 s |
+| `varpart_2block` | 0.15 s | 0.13 s |
+| `varpart_3block` | 0.17 s | 0.15 s |
+| `procrustes_dist` | 0.83 s | 0.30 s |
+| `richness_extrap` | 0.61 s | 0.48 s |
+| `figure_pcoa` (SVG + PNG) | 0.41 s | 0.29 s |
+| `figure_rarefaction` (SVG + PNG) | 0.91 s | 0.47 s |
+| `figure_taxa_bar` (SVG + PNG) | 0.31 s | 0.24 s |
+| `figure_volcano` (SVG + PNG) | 0.54 s | 0.33 s |
+| `figure_heatmap` (SVG + PNG) | 1.02 s | 0.56 s |
+| `figure_network` (SVG + PNG) | 0.28 s | 0.28 s |
+| `figure_richness` (SVG + PNG) | 0.29 s | 0.29 s |
+| `submission_prep` (500 samples) | 0.18 s | 0.18 s |
+| `biom_convert_hdf5` | 0.43 s | 0.47 s |
+| `qza_export` (`FeatureTable[Frequency]`) | 0.28 s | 0.30 s |
+| `export_r_script` (`--target all`) | 0.03 s | 0.04 s |
+
+### What changed in v2 hotspots
+
+- `maaslin` (`_fit_single_lmm_reml`): for a random-intercept LMM with scalar
+  variance ratio `lam = sigma_u^2 / sigma_e^2`, group sufficient statistics
+  (`X^T X`, `X_g`, `n_g`, `X^T Y`, `Y_g`, `Y^T Y`) are computed once for all
+  features and each REML profile log-likelihood evaluation uses the exact
+  block-diagonal Woodbury inverse (`V(lam)^(-1) = I - Z diag(lam / (1 + lam n_g)) Z^T`)
+  with Cholesky factorization of the `p x p` system. `tests/test_maaslin.py`
+  verifies agreement against `statsmodels.regression.mixed_linear_model.MixedLM`.
+- `aldex`: in-place Dirichlet-CLR2 (`standard_gamma` + `log2`), GIL-free C
+  `argsort` + BLAS rank-sum Wilcoxon (which also yields the combined median in
+  O(1) from the sorted array), in-place partition for group/dispersion medians,
+  and deterministic per-draw `SeedSequence.spawn(mc_samples)` across worker
+  threads with fixed-index reductions (`0..mc_samples-1`).
+  `tests/test_aldex.py` verifies bit-for-bit identical TSV SHA-256 between 1
+  and 4 workers.
+
 ## Test suite runtime profile (Session 8)
 
 `pytest --durations=25` on the same machine: 301 tests in 55.5 s before

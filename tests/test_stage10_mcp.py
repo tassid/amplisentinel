@@ -52,7 +52,7 @@ def test_mcp_all_13_tools_read_only_and_isolated_between_two_workspaces(tmp_path
 
     async def go():
         tools = await srv_a.list_tools()
-        assert len(tools) == 62
+        assert len(tools) == 73
         for t in tools:
             assert t.annotations is not None and t.annotations.read_only_hint is True
             assert t.annotations.destructive_hint is False

@@ -652,7 +652,7 @@ def test_every_mcp_tool_is_documented_in_openbot_docs_and_readme_count_matches(t
         return sorted(t.name for t in tools)
 
     tool_names = asyncio.run(_list())
-    assert len(tool_names) == 62
+    assert len(tool_names) == 73
 
     openbot_doc = (ROOT / "docs" / "openbot.md").read_text(encoding="utf-8")
     missing = [name for name in tool_names if f"`{name}`" not in openbot_doc and f"`{name}(" not in openbot_doc]
@@ -709,6 +709,23 @@ def test_all_ui_bioinfo_actions_build_valid_cli_args(tmp_path: Path) -> None:
         "temporal-dynamics": {"table": "counts.tsv", "metadata": "meta.tsv", "time_col": "time", "subject_col": "subj", "metric": "braycurtis", "perturbation_time": "2.0", "seed": "42"},
         "primers": {"run": "P1", "max_reads": "500"},
         "qc-profile": {"run": "P1", "max_reads": "500", "amplicon_length": "450"},
+        "figure-pcoa": {"dist": "dist.tsv", "metadata": "meta.tsv", "group_col": "group", "palette": "okabe_ito"},
+        "figure-rarefaction": {"rarefaction": "counts.tsv", "metric": "observed", "palette": "viridis"},
+        "figure-taxa-bar": {"table": "counts.tsv", "taxonomy": "tax.tsv", "metadata": "meta.tsv", "group_col": "group", "top_n": "8"},
+        "figure-volcano": {"results": "stats.tsv", "term": "group"},
+        "figure-heatmap": {"table": "counts.tsv", "metadata": "meta.tsv", "annot_cols": "group", "top_n": "15"},
+        "figure-network": {"edges": "eff.tsv", "nodes": "stats.tsv", "layout": "spring"},
+        "figure-richness": {"hill_curve": "eff.tsv", "accumulation": "stats.tsv"},
+        "aldex": {"table": "counts.tsv", "metadata": "meta.tsv", "group_col": "group", "denom": "iqlr"},
+        "maaslin": {"table": "counts.tsv", "metadata": "meta.tsv", "fixed_effects": "group", "random_effect": "study"},
+        "varpart": {"dist": "dist.tsv", "metadata": "meta.tsv", "block1": "group", "block2": "study"},
+        "procrustes": {"input_a": "dist.tsv", "input_b": "dist.tsv"},
+        "richness-extrap": {"table": "counts.tsv", "steps": "5"},
+        "submission-prep": {"metadata": "meta.tsv", "portal": "both", "package": "mimarks-survey"},
+        "submission-verify": {},
+        "biom-convert": {"input": "counts.tsv", "to_format": "biom-hdf5"},
+        "qza-export": {"input": "counts.tsv", "direction": "to-qza", "semantic_type": "FeatureTable[Frequency]"},
+        "export-r-script": {"table": "counts.tsv", "target": "all", "metadata": "meta.tsv"},
     }
     for action in sorted(ui.BIOINFO_WS_ACTIONS):
         argv = ui.build_args(ws, action, {})

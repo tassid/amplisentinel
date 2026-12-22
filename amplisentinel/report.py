@@ -9,6 +9,7 @@ text appears anywhere in the HTML, and no external scripts or network resources 
 
 from __future__ import annotations
 
+import base64
 import csv
 import html
 import json
@@ -2296,6 +2297,173 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             "<th>Lag-1 turnover median</th><th>Baseline-to-final dist</th></tr></thead>"
             f"<tbody>{s_rows}</tbody></table>"
         )
+
+    for figpath in by_kind.get("figure", []):
+        artifact_count += 1
+        d = json.loads(figpath.read_text(encoding="utf-8"))
+        sha = sha256_file(figpath)
+        arts = d.get("artifacts") or {}
+        img_html = ""
+        for pref_fmt, mime in (("svg", "image/svg+xml"), ("png", "image/png")):
+            art = arts.get(pref_fmt)
+            if not art or not art.get("path"):
+                continue
+            ap = Path(art["path"])
+            if ap.is_file():
+                actual_sha = sha256_file(ap)
+                if actual_sha == art.get("sha256"):
+                    b64 = base64.b64encode(ap.read_bytes()).decode("ascii")
+                    img_html = (
+                        f'<figure style="margin:0.75rem 0;">'
+                        f'<img src="data:{mime};base64,{b64}" '
+                        f'alt="{_esc(d.get("title") or d.get("prefix"))}" '
+                        f'style="max-width:100%;height:auto;border:1px solid #e2e8f0;background:#ffffff;"/>'
+                        f"</figure>"
+                    )
+                    break
+        art_rows = "".join(
+            f"<tr><td>{_code(fmt_k)}</td><td>{_code(_rel(ws, Path(art_v['path'])))}</td>"
+            f"<td>{_esc(art_v.get('bytes'))}</td><td>{_code(art_v.get('sha256'))}</td></tr>"
+            for fmt_k, art_v in sorted(arts.items())
+            if isinstance(art_v, dict) and art_v.get("path")
+        )
+        sections.append(
+            f"<h3>Publication figure: {_esc(d.get('title') or d.get('prefix'))} "
+            f"({_code(d.get('figure_type'))})</h3>\n"
+            f"{_source_line(ws, figpath, sha)}\n"
+            f"<p>Prefix: {_code(d.get('prefix'))} | Palette: {_code(d.get('palette'))} | "
+            f"Size: {_esc(d.get('width_in'))} x {_esc(d.get('height_in'))} in | "
+            f"DPI: {_esc(d.get('dpi'))} | Seed={_esc(d.get('seed'))}</p>\n"
+            f"{img_html}\n"
+            "<table><thead><tr><th>Format</th><th>Path</th><th>Bytes</th><th>sha256</th></tr></thead>"
+            f"<tbody>{art_rows}</tbody></table>"
+        )
+
+    for apath in by_kind.get("aldex", []):
+        artifact_count += 1
+        d = json.loads(apath.read_text(encoding="utf-8"))
+        sha = sha256_file(apath)
+        rt = (d.get("results_table") or {}).get("path")
+        v_svg = _svg_volcano_plot(
+            f"ALDEx2-like CLR DA ({d.get('prefix')})",
+            Path(rt) if rt else Path(),
+            float(d.get("alpha") or 0.05),
+        ) if rt else ""
+        sections.append(
+            f"<h3>ALDEx2-like compositional DA ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, apath, sha)}\n"
+            f"<p>Contrast: {_code(d.get('contrast'))} | Denom: {_code(d.get('denom'))} | "
+            f"MC draws: {_esc(d.get('mc_samples'))} | Taxa tested: {_esc(d.get('taxa_tested'))} | "
+            f"q&lt;={_esc(d.get('alpha'))}: {_esc(d.get('features_below_alpha'))} "
+            f"(Welch={_esc(d.get('features_below_alpha_welch'))}, Wilcoxon={_esc(d.get('features_below_alpha_wilcoxon'))}) | "
+            f"Seed={_esc(d.get('seed'))}</p>\n{v_svg}"
+        )
+
+    for mpath in by_kind.get("maaslin", []):
+        artifact_count += 1
+        d = json.loads(mpath.read_text(encoding="utf-8"))
+        sha = sha256_file(mpath)
+        sections.append(
+            f"<h3>MaAsLin2-like multivariate GLM/LMM ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, mpath, sha)}\n"
+            f"<p>Normalization: {_code(d.get('normalization'))} | Transform: {_code(d.get('transform'))} | "
+            f"Fixed: {_code(', '.join(d.get('fixed_effects') or []))} | "
+            f"Random: {_code(d.get('random_effect') or 'none')} | "
+            f"Associations tested: {_esc(d.get('associations_tested'))} | "
+            f"q&lt;={_esc(d.get('alpha'))}: {_esc(d.get('associations_below_alpha'))} | "
+            f"Converged: {_esc(d.get('models_converged'))} (fallback OLS={_esc(d.get('models_ols_fallback'))})</p>"
+        )
+
+    for vpath in by_kind.get("varpart", []):
+        artifact_count += 1
+        d = json.loads(vpath.read_text(encoding="utf-8"))
+        sha = sha256_file(vpath)
+        fr = d.get("fractions") or []
+        fm = d.get("full_model") or {}
+        f_rows = "".join(
+            f"<tr><td>{_code(r.get('fraction'))}</td><td>{_esc(r.get('blocks'))}</td>"
+            f"<td>{_code(r.get('kind'))}</td><td>{_esc(r.get('r2_adj'))}</td>"
+            f"<td>{_esc(r.get('p_value'))}</td></tr>"
+            for r in fr
+            if isinstance(r, dict)
+        )
+        sections.append(
+            f"<h3>Variance partitioning ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, vpath, sha)}\n"
+            f"<p>Samples: {_esc(d.get('samples_used'))} | Blocks: {_esc(d.get('n_blocks'))} | "
+            f"Full R2_adj: {_esc(fm.get('r2_adj'))} (p={_esc(fm.get('p_value'))}) | "
+            f"Permutations: {_esc(d.get('permutations'))} | Seed={_esc(d.get('seed'))}</p>\n"
+            "<table><thead><tr><th>Fraction</th><th>Blocks</th><th>Kind</th><th>Adjusted R2</th><th>p</th></tr></thead>"
+            f"<tbody>{f_rows}</tbody></table>"
+        )
+
+    for ppath in by_kind.get("procrustes", []):
+        artifact_count += 1
+        d = json.loads(ppath.read_text(encoding="utf-8"))
+        sha = sha256_file(ppath)
+        sections.append(
+            f"<h3>Procrustes &amp; PROTEST concordance ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, ppath, sha)}\n"
+            f"<p>Samples: {_esc(d.get('samples_used'))} | Mode: {_code('symmetric' if d.get('symmetric') else 'asymmetric')} | "
+            f"M2={_esc(d.get('m2'))} | r={_esc(d.get('correlation_r'))} | "
+            f"p={_esc(d.get('p_value'))} | Permutations={_esc(d.get('permutations'))} | Seed={_esc(d.get('seed'))}</p>"
+        )
+
+    for rpath in by_kind.get("richness_extrap", []):
+        artifact_count += 1
+        d = json.loads(rpath.read_text(encoding="utf-8"))
+        sha = sha256_file(rpath)
+        p = d.get("pooled") or {}
+        sections.append(
+            f"<h3>Asymptotic richness &amp; accumulation ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, rpath, sha)}\n"
+            f"<p>Samples: {_esc(d.get('samples_count'))} | Pooled S_obs={_esc(p.get('s_obs'))} | "
+            f"Chao1={_esc(p.get('chao1'))} (SE={_esc(p.get('chao1_se'))}) | "
+            f"iChao1={_esc(p.get('ichao1'))} | ACE={_esc(p.get('ace'))} | "
+            f"Sample coverage={_esc(p.get('goods_coverage'))} | Seed={_esc(d.get('seed'))}</p>"
+        )
+
+    for spath in by_kind.get("submission_prep", []):
+        artifact_count += 1
+        d = json.loads(spath.read_text(encoding="utf-8"))
+        sha = sha256_file(spath)
+        sm = d.get("summary") or {}
+        sections.append(
+            f"<h3>Local submission kit ({_esc(d.get('prefix'))}, not submitted)</h3>\n"
+            f"{_source_line(ws, spath, sha)}\n"
+            f"<p>Portal: {_code(d.get('portal'))} | Package: {_code(d.get('package'))} | "
+            f"Samples: {_esc(sm.get('samples_count'))} | FASTQs checksummed: {_esc(sm.get('fastq_files_checksummed'))} | "
+            f"Issues: {_esc(sm.get('total_issues_count'))} | Webin manifests: {_esc(sm.get('webin_manifests_written'))}</p>"
+        )
+
+    for svpath in by_kind.get("submission_verify", []):
+        artifact_count += 1
+        d = json.loads(svpath.read_text(encoding="utf-8"))
+        sha = sha256_file(svpath)
+        sections.append(
+            f"<h3>Submission verification ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, svpath, sha)}\n"
+            f"<p>Integrity OK: {_code(d.get('integrity_ok'))} | "
+            f"Artifacts checked: {_esc(d.get('artifacts_checked'))} (mismatches={_esc(d.get('artifact_mismatches'))}) | "
+            f"FASTQs checked: {_esc(d.get('fastqs_checked'))} (missing={_esc(d.get('fastqs_missing'))}, "
+            f"mismatches={_esc(d.get('fastq_checksum_mismatches'))}, corrupt={_esc(d.get('fastq_corrupt_count'))})</p>"
+        )
+
+    for kind_k, heading in (
+        ("biom_convert", "BIOM conversion"),
+        ("qza_export", "QIIME 2 .qza bridge"),
+        ("r_script", "Reproducible R scripts"),
+    ):
+        for ipath in by_kind.get(kind_k, []):
+            artifact_count += 1
+            d = json.loads(ipath.read_text(encoding="utf-8"))
+            sha = sha256_file(ipath)
+            sections.append(
+                f"<h3>{heading} ({_esc(d.get('prefix'))})</h3>\n"
+                f"{_source_line(ws, ipath, sha)}\n"
+                f"<p>Artifacts: {_esc(len(d.get('artifacts') or {}))} | "
+                f"Details: {_code(d.get('target_format') or d.get('semantic_type') or ','.join(d.get('targets_generated') or []))}</p>"
+            )
 
     return sections, artifact_count
 

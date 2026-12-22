@@ -147,6 +147,10 @@ def build_server(ws: Workspace):
     def rarefaction_curve_report() -> dict[str, Any]:
         return q.rarefaction_curve_report(ws)
 
+    @server.tool(annotations=ro, description="Asymptotic richness estimators (Chao1, bias-corrected Chao1, iChao1, ACE, coverage), Hill iNEXT interpolation/extrapolation (q=0,1,2) and species accumulation curves. Optional prefix.")
+    def richness_extrap_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.richness_extrap_report, prefix)
+
     @server.tool(annotations=ro, description="Beta diversity distance matrix summary and PCoA explained variance (braycurtis, jaccard, sorensen, aitchison).")
     def beta_diversity(metric: str | None = None) -> dict[str, Any]:
         return guarded(q.beta_diversity, metric)
@@ -154,6 +158,14 @@ def build_server(ws: Workspace):
     @server.tool(annotations=ro, description="Compositional differential abundance results (ancombc, clr_mw, clr_welch) with effect sizes and q-values. Optional prefix.")
     def diff_abund_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.diff_abund_report, prefix)
+
+    @server.tool(annotations=ro, description="ALDEx2-style Monte Carlo Dirichlet-CLR differential abundance (Welch/Wilcoxon BH q-values, within/between dispersion, effect size, overlap, optional KW). Optional prefix.")
+    def aldex_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.aldex_report, prefix)
+
+    @server.tool(annotations=ro, description="MaAsLin2-style multivariate covariate-adjusted GLM/LMM (TSS/CLR/AST/LOG, REML random intercept or OLS fallback, global and per-term BH FDR). Optional prefix.")
+    def maaslin_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.maaslin_report, prefix)
 
     @server.tool(annotations=ro, description="Multi-method differential abundance consensus counts, sign consistency and pairwise Jaccard overlap.")
     def da_consensus_report() -> dict[str, Any]:
@@ -227,6 +239,14 @@ def build_server(ws: Workspace):
     def db_rda_report() -> dict[str, Any]:
         return q.db_rda_report(ws)
 
+    @server.tool(annotations=ro, description="Partial db-RDA variance partitioning across 2 or 3 variable blocks (Ezekiel adjusted R2 unique, shared and residual fractions with permutation pseudo-F p-values). Optional prefix.")
+    def varpart_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.varpart_report, prefix)
+
+    @server.tool(annotations=ro, description="Procrustes superimposition and PROTEST concordance between two ordinations or distance matrices (M2, correlation r, per-sample residuals, permutation p-value, seed). Optional prefix.")
+    def procrustes_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.procrustes_report, prefix)
+
     @server.tool(annotations=ro, description="Mantel / Partial Mantel distance-matrix correlation and PCoA Procrustes protest (M2, correlation r, permutation p-value, seed).")
     def mantel_report() -> dict[str, Any]:
         return q.mantel_report(ws)
@@ -290,6 +310,30 @@ def build_server(ws: Workspace):
     @server.tool(annotations=ro, description="Temporal dynamics audit (time-lag distance decay slope/Spearman permutation p, consecutive turnover, optional perturbation resilience/recovery and Taylor power law). Optional prefix.")
     def temporal_dynamics_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.temporal_dynamics_report, prefix)
+
+    @server.tool(annotations=ro, description="Deterministic publication figure manifests (SVG/PNG paths, SHA-256 digests, palette, dimensions, DPI, seed, and summary counts). Omit prefix to list all recorded figures.")
+    def figure_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.figure_report, prefix)
+
+    @server.tool(annotations=ro, description="Local ENA Webin / NCBI SRA & BioSample submission preparation summary (MIxS compliance counts, FASTQ MD5/SHA-256 checksums, gzip integrity and generated drafts; never submitted). Optional prefix.")
+    def submission_prep_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.submission_prep_report, prefix)
+
+    @server.tool(annotations=ro, description="Verification audit of a prepared ENA/SRA submission kit (TSV SHA-256 matches, FASTQ byte/MD5/SHA-256 matches and gzip integrity counts). Optional prefix.")
+    def submission_verify_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.submission_verify_report, prefix)
+
+    @server.tool(annotations=ro, description="BIOM JSON/HDF5 and TSV conversion provenance manifest (source/target format, dimensions, non-zero entries, metadata flags, SHA-256). Optional prefix.")
+    def biom_convert_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.biom_convert_report, prefix)
+
+    @server.tool(annotations=ro, description="QIIME 2 .qza bidirectional import/export provenance manifest (direction, semantic type, UUID, dimensions, SHA-256). Optional prefix.")
+    def qza_export_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.qza_export_report, prefix)
+
+    @server.tool(annotations=ro, description="Generated reproducible R script manifest (phyloseq, mia, SpiecEasi/NetCoMi, vegan targets, pinned input SHA-256 digests and seed). Optional prefix.")
+    def r_script_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.r_script_report, prefix)
 
     @server.tool(annotations=ro, description="Deterministic leave-one-project-out ML cross-validation folds.")
     def folds() -> dict[str, Any]:

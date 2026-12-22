@@ -8,6 +8,7 @@ dependencies:
   - scikit-learn=1.9.1
   - mlflow=3.18.0
   - pyyaml=6.0.3
+  - matplotlib>=3.8
   - pip
   - pip:
       - mcp==2.3.0
