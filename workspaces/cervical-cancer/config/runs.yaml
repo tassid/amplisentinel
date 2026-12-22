@@ -11,10 +11,17 @@ runs:
     accessions: data/accessions/P2_runs.txt
     region: null
     primers: { forward: null, reverse: null }
+  # P6 (PRJNA687331): region and primers inferred from the reads by an AI agent on
+  # 2026-12-22, not confirmed by the researcher. The methods of the original article
+  # (doi 10.1007/s00248-021-01800-0) were not accessible. First 1,500 reads of each
+  # file: primers found (IUPAC match, no mismatches) in 91.7 to 99.3 % of reads,
+  # after a 6-base barcode. V3-V4 is also listed in doi 10.1038/s41598-024-62531-z.
+  # Six barcode pairs are each shared by two samples; ENA does not state the number
+  # of sequencing runs, so all 26 samples are kept in one entry.
   P6:
     accessions: data/accessions/P6_runs.txt
-    region: null
-    primers: { forward: null, reverse: null }
+    region: V3-V4
+    primers: { forward: ACTCCTACGGGAGGCAGCA, reverse: GGACTACHVGGGTWTCTAAT }
   P9:
     accessions: data/accessions/P9_runs.txt
     region: null

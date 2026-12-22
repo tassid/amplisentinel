@@ -6,6 +6,12 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+- `amplisentinel run`: optional `run.max_cpus` and `run.max_memory_gb` in `amplisentinel.yaml` cap what each Nextflow process requests. The limits are written to `resources.config` and recorded in the ledger.
+
+### Fixed
+- `amplisentinel fetch`: a download from ENA whose connection closed early without an error was renamed to its final name and never resumed. It now stays as `<file>.part`, is recorded as interrupted with both sizes in the log, and a later `fetch` continues it.
+
 ## [0.3.0] - 2026-12-22
 
 ### Summary

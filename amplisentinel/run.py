@@ -9,6 +9,8 @@
 2. Generates the nf-core/ampliseq 3.1.0 samplesheet (`samplesheet.tsv`) and
    parameter file (`params.yaml`) from `runs.yaml`. No scientific parameters
    (such as truncation or quality cutoffs) are suggested or filled in.
+   When `run.max_cpus` / `run.max_memory_gb` are declared in amplisentinel.yaml,
+   also writes `resources.config` (Nextflow `resourceLimits` and `executor`).
 3. Transitions `MD5_OK -> PROCESSING` (or resumes `PROCESSING`).
 4. Captures the execution environment through `amplisentinel/ext/` and appends an
    `environment` event to the ledger before running Nextflow: Nextflow version,
@@ -44,7 +46,14 @@ from .workspace import Workspace
 
 DEFAULT_AMPLISEQ_RELEASE = "3.1.0"
 DEFAULT_WEBLOG_PORT = 8765
-RUN_SETTINGS_KEYS = ("ampliseq_release", "weblog_port", "qiime2_image", "decontam_image")
+RUN_SETTINGS_KEYS = (
+    "ampliseq_release",
+    "weblog_port",
+    "qiime2_image",
+    "decontam_image",
+    "max_cpus",
+    "max_memory_gb",
+)
 ENGINES = ("docker", "podman")
 SAMPLE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]+$")
 PAIR1_RE = re.compile(r"_1\.f(ast)?q\.gz$")
@@ -60,6 +69,8 @@ class RunSettings:
     ampliseq_release: str
     weblog_port: int
     container_engine: str
+    max_cpus: int | None = None
+    max_memory_gb: int | None = None
 
 
 def settings(ws: Workspace, *, weblog_port_override: int | None = None) -> RunSettings:
@@ -82,7 +93,38 @@ def settings(ws: Workspace, *, weblog_port_override: int | None = None) -> RunSe
     engine = meta.get("container_engine", "docker")
     if engine not in ENGINES:
         raise ConfigError(f"amplisentinel.yaml container_engine: aceitos {', '.join(ENGINES)}")
-    return RunSettings(release.strip(), port, engine)
+    limits: dict[str, int | None] = {}
+    for key in ("max_cpus", "max_memory_gb"):
+        value = block.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+            raise ConfigError(f"amplisentinel.yaml run.{key}: esperado inteiro maior ou igual a 1")
+        limits[key] = value
+    return RunSettings(release.strip(), port, engine, limits["max_cpus"], limits["max_memory_gb"])
+
+
+def render_resources_config(cfg: RunSettings) -> str | None:
+    """Nextflow config with the declared machine limits, or None when none is declared.
+
+    `resourceLimits` caps what one process may request; the `executor` block caps
+    the sum over processes running at the same time. Scientific parameters are
+    not part of this file.
+    """
+    limits: list[str] = []
+    executor: list[str] = []
+    if cfg.max_cpus is not None:
+        limits.append(f"cpus: {cfg.max_cpus}")
+        executor.append(f"    cpus = {cfg.max_cpus}")
+    if cfg.max_memory_gb is not None:
+        limits.append(f"memory: {cfg.max_memory_gb}.GB")
+        executor.append(f"    memory = {cfg.max_memory_gb}.GB")
+    if not limits:
+        return None
+    return (
+        "process {\n"
+        f"    resourceLimits = [{', '.join(limits)}]\n"
+        "}\n"
+        "executor {\n" + "\n".join(executor) + "\n}\n"
+    )
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -345,6 +387,7 @@ def collect_environment(
     params_info: dict,
     runner: Runner,
     environ: Mapping[str, str],
+    resources_info: dict | None = None,
 ) -> dict:
     """Probe versions, VM settings, image digests, and conda env hash; append to ledger."""
     ctx = {"run": run}
@@ -402,6 +445,7 @@ def collect_environment(
             engine,
             "-params-file",
             str(params_path),
+            *(["-c", resources_info["path"]] if resources_info else []),
             "-format",
             "json",
         ],
@@ -453,6 +497,7 @@ def collect_environment(
         "conda_env": conda_info,
         "samplesheet": samplesheet_info,
         "params": params_info,
+        "resources": resources_info,
     }
     ws.ledger.append("environment", env_data)
     return env_data
@@ -516,6 +561,17 @@ def run_ampliseq(
     params_sha = _write_text_atomic(params_path, yaml.safe_dump(params_obj, sort_keys=False))
     params_info = {"path": str(params_path), "sha256": params_sha}
 
+    resources_info: dict | None = None
+    resources_path = ampliseq_dir / "resources.config"
+    resources_text = render_resources_config(cfg)
+    if resources_text is not None:
+        resources_info = {
+            "path": str(resources_path),
+            "sha256": _write_text_atomic(resources_path, resources_text),
+            "max_cpus": cfg.max_cpus,
+            "max_memory_gb": cfg.max_memory_gb,
+        }
+
     if current == "MD5_OK":
         ws.state.move(run, "PROCESSING")
 
@@ -543,6 +599,7 @@ def run_ampliseq(
             params_info,
             effective_runner,
             env_map,
+            resources_info,
         )
         argv = [
             "nextflow",
@@ -556,6 +613,7 @@ def run_ampliseq(
             cfg.container_engine,
             "-params-file",
             str(params_path),
+            *(["-c", str(resources_path)] if resources_info else []),
             "-work-dir",
             str(work_dir),
             "-resume",
@@ -577,6 +635,7 @@ def run_ampliseq(
             "result": "BLOCKED",
             "samplesheet": samplesheet_info,
             "params": params_info,
+            "resources": resources_info,
             "outdir": str(outdir),
             "error_log": exc.log,
         }
@@ -621,6 +680,7 @@ def run_ampliseq(
         "command": argv,
         "samplesheet": samplesheet_info,
         "params": params_info,
+        "resources": resources_info,
         "outdir": str(outdir),
         "images": final_images,
         "artifacts": {k: v for k, v in artifacts.items() if v is not None},

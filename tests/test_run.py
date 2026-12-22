@@ -314,6 +314,48 @@ def test_unknown_run_setting_is_refused(tmp_path):
         run.settings(ws)
 
 
+def test_resource_limits_are_written_passed_and_recorded(tmp_path):
+    ws = make_ready_ws(tmp_path, meta_extra="run:\n  max_cpus: 4\n  max_memory_gb: 9\n")
+    tools = FakeRunTools()
+    run.run_ampliseq(ws, "S1", runner=tools, environ={})
+    path = ws.root / "runs" / "S1" / "ampliseq" / "resources.config"
+    assert path.read_text(encoding="utf-8") == (
+        "process {\n    resourceLimits = [cpus: 4, memory: 9.GB]\n}\n"
+        "executor {\n    cpus = 4\n    memory = 9.GB\n}\n"
+    )
+    inspect_cmd = next(c for c in tools.calls if "inspect" in c)
+    run_cmd = next(c for c in tools.calls if c[:2] == ["nextflow", "-log"])
+    for cmd in (inspect_cmd, run_cmd):
+        assert cmd[cmd.index("-c") + 1] == str(path)
+    env = [e["data"] for e in ws.ledger.entries() if e["event"] == "environment"][-1]
+    assert env["resources"] == {
+        "path": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "max_cpus": 4,
+        "max_memory_gb": 9,
+    }
+    assert ws.ledger.verify().ok
+
+
+def test_resource_limits_absent_or_partial(tmp_path):
+    ws = make_ready_ws(tmp_path / "none")
+    tools = FakeRunTools()
+    run.run_ampliseq(ws, "S1", runner=tools, environ={})
+    assert not any("-c" in c for c in tools.calls)
+    assert not (ws.root / "runs" / "S1" / "ampliseq" / "resources.config").exists()
+
+    ws_cpu = make_ready_ws(tmp_path / "cpu", meta_extra="run:\n  max_cpus: 2\n")
+    text = run.render_resources_config(run.settings(ws_cpu))
+    assert "cpus: 2" in text and "memory" not in text
+
+
+@pytest.mark.parametrize("line", ["max_cpus: 0", "max_cpus: true", "max_memory_gb: 7.5", "max_memory_gb: '8'"])
+def test_invalid_resource_limits_are_refused(tmp_path, line):
+    ws = make_ready_ws(tmp_path, meta_extra=f"run:\n  {line}\n")
+    with pytest.raises(ConfigError, match=line.split(":")[0]):
+        run.settings(ws)
+
+
 def test_cli_run_exit_codes(tmp_path, monkeypatch):
     ws = make_ready_ws(tmp_path)
     assert main(["-w", str(ws.root), "run", "NOPE"]) == 2

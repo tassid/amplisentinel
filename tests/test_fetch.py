@@ -5,6 +5,7 @@ import http.server
 import json
 import threading
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -282,5 +283,56 @@ def test_http_download_resumes_with_range(tmp_path):
         dest.write_bytes(RangeHandler.data[:3333])
         fetch.http_download(f"http://127.0.0.1:{server.server_port}/f", dest)
         assert dest.read_bytes() == RangeHandler.data
+    finally:
+        server.shutdown()
+
+
+class CuttingHandler(RangeHandler):
+    """Announces the full size, sends half of the first reply and closes, with no error."""
+
+    data = CONTENT["SRR1_1.fastq.gz"]
+    cut = False
+    offsets: ClassVar[list[int]] = []
+
+    def do_GET(self):
+        if type(self).cut:
+            type(self).offsets.append(int(self.headers["Range"].split("=")[1].rstrip("-")))
+            return super().do_GET()
+        type(self).cut = True
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.data)))
+        self.end_headers()
+        self.wfile.write(self.data[: len(self.data) // 2])
+
+
+def test_download_cut_without_error_stays_partial_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.setattr(CuttingHandler, "cut", False)
+    monkeypatch.setattr(CuttingHandler, "offsets", [])
+    name, data = "SRR1_1.fastq.gz", CONTENT["SRR1_1.fastq.gz"]
+    record = {"run_accession": "SRR1", "fastq_ftp": f"ftp.sra.ebi.ac.uk/vol1/fastq/SRR1/{name}",
+              "fastq_md5": md5(data), "fastq_bytes": str(len(data))}
+    ws = make_ws(tmp_path)
+    fastq = ws.root / "runs" / "S1" / "fastq"
+    server = http.server.HTTPServer(("127.0.0.1", 0), CuttingHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def run():
+        return fetch.run_fetch(
+            ws, "S1", fetcher=fake_ena(record), runner=FakeTools(), free_bytes=BIG,
+            downloader=lambda url, dest: fetch.http_download(f"http://127.0.0.1:{server.server_port}/f", dest))
+
+    try:
+        first = run()
+        assert first["state"] == "BLOCKED"
+        assert [p["reason"] for p in first["problems"]] == ["download do ENA interrompido"]
+        log = Path(first["problems"][0]["log"]["path"]).read_text(encoding="utf-8")
+        assert f"{len(data) // 2} de {len(data)} bytes" in log
+        assert not (fastq / name).exists()
+        assert (fastq / f"{name}.part").read_bytes() == data[: len(data) // 2]
+
+        ws.state.move("S1", "FETCHING", justification="conexão caiu; retomar")
+        assert run()["state"] == "MD5_OK"
+        assert CuttingHandler.offsets == [len(data) // 2]
+        assert (fastq / name).read_bytes() == data
     finally:
         server.shutdown()

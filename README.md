@@ -182,6 +182,7 @@ Before `fetch` and `run` work, the researcher fills in:
 | `config/runs.yaml` | `region`, `primers.forward`, `primers.reverse` of each run | `run` |
 | `config/runs.yaml` | `drive_path` of each run | `inventory --drive`, `fetch` from Drive |
 | `config/rules.yaml` | thresholds (optional; empty means raw numbers only) | `measure` |
+| `amplisentinel.yaml` | `run.max_cpus`, `run.max_memory_gb` (optional; caps what each Nextflow process requests, for machines smaller than the pipeline defaults) | `run` |
 | `amplisentinel.yaml` | `run.qiime2_image` pinned by digest (`...@sha256:...`) | `run --denoiser deblur`, `merge` |
 | `amplisentinel.yaml` | `merge.silva_classifier` and `merge.silva_md5` | `merge` |
 

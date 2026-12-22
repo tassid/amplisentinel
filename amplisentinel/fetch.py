@@ -11,7 +11,8 @@
    - from Google Drive with `rclone copyto gdrive_ro:...` when the run has a
      `drive_path` and exactly one file with that name is there;
    - otherwise from ENA over HTTPS, into `<file>.part`, resumed with an HTTP
-     Range request when the .part file already exists;
+     Range request when the .part file already exists. A transfer that ends
+     with fewer bytes than ENA lists stays as .part and counts as interrupted;
    - or, with `--via fetchngs`, with nf-core/fetchngs at the release pinned in
      amplisentinel.yaml. AmpliSentinel still checks every MD5 against ENA.
 5. Computes the local MD5 of every file and compares it with ENA.
@@ -338,6 +339,13 @@ def run_fetch(
             part = fastq_dir / f"{f.name}.part"
             try:
                 downloader(f.url, part)
+                # A connection closed early can end the read with no exception.
+                size = _local_size(part)
+                if size < f.bytes:
+                    raise DownloadError(
+                        f"transferência terminou com {size} de {f.bytes} bytes informados pelo ENA; "
+                        f"arquivo parcial mantido em {part}"
+                    )
             except TRANSFER_ERRORS as exc:  # kept literally in a log file
                 log = save_log(ws, "ena-download.stderr", f"{f.url}\n{type(exc).__name__}: {exc}".encode())
                 problems.append({"accession": f.accession, "file": f.name,
