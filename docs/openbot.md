@@ -24,7 +24,7 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (62 total, all read only, all return the source file and its sha256):
+Tools (67 total, all read only, all return the source file and its sha256):
 
 ### Core pipeline, ledger, and workspace (13 tools)
 
@@ -64,7 +64,7 @@ Tools (62 total, all read only, all return the source file and its sha256):
 | `taxonomy_check_report(run?)` | taxonomy completeness, homonyms, organelle counts, and harmonized names |
 | `collapse_taxa_report(prefix?)` | rank-collapsed taxon counts, unclassified read mass, and homonym collisions |
 
-### Diversity, ordination, ecology, gradients, and time series (20 tools)
+### Diversity, ordination, ecology, gradients, and time series (23 tools)
 
 | Tool | Returns |
 |---|---|
@@ -72,10 +72,13 @@ Tools (62 total, all read only, all return the source file and its sha256):
 | `alpha_diversity` | Observed, Shannon, Simpson, Pielou, and Chao1 repeated rarefaction summary |
 | `alpha_lmm_report` | mixed-effects alpha LRT (random intercept per study, chi2, p, BH q, ICC) |
 | `rarefaction_curve_report` | repeated-subsampling rarefaction curves, Good coverage, and retention |
+| `richness_extrap_report(prefix?)` | Chao1/iChao1/ACE estimators, Hill iNEXT q=0,1,2 curves, and species accumulation |
 | `beta_diversity(metric?)` | Bray-Curtis, Jaccard, Sorensen, or Aitchison distance summary and PCoA |
 | `phylo_report` | Faith PD, weighted/unweighted UniFrac summaries, tree overlap, and PCoA |
 | `permdisp_metrics` | PERMDISP pseudo-F, p-value, group centroids, pairwise BH q-values, seed |
 | `db_rda_report` | partial db-RDA inertia, R2, R2_adj, canonical axes, and permutation p-values |
+| `varpart_report(prefix?)` | partial db-RDA variance partitioning across 2 or 3 blocks (adjusted R2 fractions) |
+| `procrustes_report(prefix?)` | Procrustes superimposition and PROTEST concordance (M2, r, residuals, p-value) |
 | `mantel_report` | Mantel / Partial Mantel correlation and PCoA Procrustes protest metrics |
 | `env_gradient_report(prefix?)` | BIOENV best-subset correlations and Mantel correlogram with Holm/BH |
 | `core_microbiome_report(prefix?)` | prevalence-detection grid, group core, and Sloan neutral model fit |
@@ -89,11 +92,13 @@ Tools (62 total, all read only, all return the source file and its sha256):
 | `temporal_dynamics_report(prefix?)` | time-lag decay, lag-1 turnover, perturbation resilience, Taylor power law |
 | `power_report` | bootstrap alpha and PERMANOVA power curves with Wilson 95% CI |
 
-### Differential abundance, networks, function, MAGs, ML, and operations (14 tools)
+### Differential abundance, networks, function, MAGs, ML, and operations (16 tools)
 
 | Tool | Returns |
 |---|---|
 | `diff_abund_report(prefix?)` | ANCOM-BC / CLR differential abundance (2-group and multi-group tests) |
+| `aldex_report(prefix?)` | ALDEx2-style Monte Carlo Dirichlet-CLR DA (Welch/Wilcoxon, effect, overlap, KW) |
+| `maaslin_report(prefix?)` | MaAsLin2-style multivariate GLM/LMM (TSS/CLR, LOG/AST, REML/OLS, BH FDR) |
 | `da_consensus_report` | multi-method DA agreement, sign consistency, and pairwise Jaccard overlap |
 | `indval_report` | stratified IndVal.g statistics, specificity, fidelity, block-permuted p/q |
 | `meta_effect_report` | DerSimonian-Laird RE / IVW FE meta-analysis (pooled effect, I2, Q, tau2, LOSO) |

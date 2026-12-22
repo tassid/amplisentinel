@@ -282,6 +282,13 @@ def rarefaction_curve_report(ws: Workspace) -> dict:
     return {"workspace": ws.name, "rarefaction_curve": data, "source": _source(path)}
 
 
+def richness_extrap_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "richness_extrap" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "richness_extrap": data, "source": _source(path)}
+
+
 def beta_diversity(ws: Workspace, metric: str | None = None) -> dict:
     m = "braycurtis" if metric is None else _check_safe_token(metric, "metric")
     path = _safe_metrics_path(ws, f"beta_{m}.json")
@@ -294,6 +301,20 @@ def diff_abund_report(ws: Workspace, prefix: str | None = None) -> dict:
     path = _safe_metrics_path(ws, f"{pfx}.json")
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     return {"workspace": ws.name, "prefix": pfx, "diff_abund": data, "source": _source(path)}
+
+
+def aldex_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "aldex" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "aldex": data, "source": _source(path)}
+
+
+def maaslin_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "maaslin" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "maaslin": data, "source": _source(path)}
 
 
 def da_consensus_report(ws: Workspace) -> dict:
@@ -407,6 +428,20 @@ def db_rda_report(ws: Workspace) -> dict:
     path = ws.metrics_dir / "db_rda.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     return {"workspace": ws.name, "db_rda": data, "source": _source(path)}
+
+
+def varpart_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "varpart" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "varpart": data, "source": _source(path)}
+
+
+def procrustes_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "procrustes" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "procrustes": data, "source": _source(path)}
 
 
 def mantel_report(ws: Workspace) -> dict:
@@ -590,6 +625,16 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "beta", "run": None, "prefix": None, "metric": stem[len("beta_"):]}
     if stem.startswith("diff_abund"):
         return {"kind": "diff_abund", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("aldex"):
+        return {"kind": "aldex", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("maaslin"):
+        return {"kind": "maaslin", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("varpart"):
+        return {"kind": "varpart", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("procrustes"):
+        return {"kind": "procrustes", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("richness_extrap"):
+        return {"kind": "richness_extrap", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("functional"):
         return {"kind": "functional", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("bio_export"):

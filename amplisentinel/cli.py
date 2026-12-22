@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    aldex,
     alpha_lmm,
     assembly,
     asv_search,
@@ -45,6 +46,7 @@ from . import (
     indval,
     listen,
     longitudinal,
+    maaslin,
     mags,
     measure,
     merge,
@@ -62,6 +64,7 @@ from . import (
     phylo,
     power,
     primers,
+    procrustes,
     publish,
     qc_profile,
     rarefaction,
@@ -69,12 +72,14 @@ from . import (
     refdb,
     region_compat,
     report,
+    richness_extrap,
     sensitivity,
     seq_qc,
     serve_all,
     source_track,
     taxonomy,
     temporal_dynamics,
+    varpart,
     workspace_compare,
 )
 from . import inventory as inv
@@ -241,8 +246,11 @@ def cmd_show(args) -> int:
         "alpha": lambda: q.alpha_diversity(ws),
         "alpha-lmm": lambda: q.alpha_lmm_report(ws),
         "rarefaction-curve": lambda: q.rarefaction_curve_report(ws),
+        "richness-extrap": lambda: q.richness_extrap_report(ws, args.arg),
         "beta": lambda: q.beta_diversity(ws, args.arg),
         "diff-abund": lambda: q.diff_abund_report(ws, args.arg),
+        "aldex": lambda: q.aldex_report(ws, args.arg),
+        "maaslin": lambda: q.maaslin_report(ws, args.arg),
         "da-consensus": lambda: q.da_consensus_report(ws),
         "indval": lambda: q.indval_report(ws),
         "cooccurrence": lambda: q.cooccurrence_report(ws),
@@ -261,6 +269,8 @@ def cmd_show(args) -> int:
         "bundle": lambda: q.bundle_report(ws),
         "doctor": lambda: q.doctor_report(ws),
         "db-rda": lambda: q.db_rda_report(ws),
+        "varpart": lambda: q.varpart_report(ws, args.arg),
+        "procrustes": lambda: q.procrustes_report(ws, args.arg),
         "mantel": lambda: q.mantel_report(ws),
         "longitudinal": lambda: q.longitudinal_report(ws),
         "decontam-py": lambda: q.decontam_py_report(ws, args.arg),
@@ -894,6 +904,33 @@ def cmd_rarefaction_curve(args) -> int:
     return 0
 
 
+def cmd_richness_extrap(args) -> int:
+    ws = _ws(args)
+    try:
+        res = richness_extrap.run_richness_extrap(
+            ws,
+            table_path=Path(args.table),
+            rare_cutoff=args.rare_cutoff,
+            steps=args.steps,
+            extrap_factor=args.extrap_factor,
+            permutations=args.permutations,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except richness_extrap.RichnessExtrapRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    p = res["pooled"]
+    print(
+        f"richness-extrap (amostras={res['samples_count']}  S_obs={p['s_obs']}  "
+        f"Chao1={p['chao1']}  iChao1={p['ichao1']}  ACE={p['ace']}  "
+        f"goods_cov={p['goods_coverage']}  seed={res['seed']})"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
 def cmd_meta_effect(args) -> int:
     ws = _ws(args)
     try:
@@ -1144,6 +1181,92 @@ def cmd_diff_abund(args) -> int:
     return 0
 
 
+def cmd_aldex(args) -> int:
+    ws = _ws(args)
+    try:
+        res = aldex.run_aldex(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            group_col=args.group_col,
+            reference=args.reference,
+            target_level=args.target_level,
+            denom=args.denom,
+            mc_samples=args.mc_samples,
+            dirichlet_prior=args.dirichlet_prior,
+            min_prevalence=args.min_prevalence,
+            min_total_reads=args.min_total_reads,
+            alpha=args.alpha,
+            primary_test=args.primary_test,
+            kw=args.kw,
+            seed=args.seed,
+            samples_as_rows=args.samples_as_rows,
+            allow_proportions=args.allow_proportions,
+            prefix=args.prefix,
+        )
+    except aldex.AldexRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"aldex ({res['denom']}  mc={res['mc_samples']}  {res['target_level']} vs {res['reference']}  "
+        f"alpha={res['alpha']}  seed={res['seed']}): testados={res['taxa_tested']}  "
+        f"welch={res['features_below_alpha_welch']}  wilcoxon={res['features_below_alpha_wilcoxon']}  "
+        f"ambos={res['features_below_alpha_both']}  |efeito|>=1={res['features_abs_effect_ge_1']}"
+    )
+    print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
+    if res.get("kw"):
+        kw_ref = res["kw"]["results_table"]
+        print(
+            f"kw: kw_abaixo_alpha={res['kw']['features_below_alpha_kw']}  "
+            f"glm_abaixo_alpha={res['kw']['features_below_alpha_glm']}  "
+            f"{kw_ref['path']}  sha256={kw_ref['sha256'][:16]}"
+        )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_maaslin(args) -> int:
+    ws = _ws(args)
+    fixed_effects = [c.strip() for c in args.fixed_effects.split(",") if c.strip()]
+    numeric_effects = (
+        [c.strip() for c in args.numeric_effects.split(",") if c.strip()]
+        if args.numeric_effects
+        else None
+    )
+    try:
+        res = maaslin.run_maaslin(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            fixed_effects=fixed_effects,
+            random_effect=args.random_effect,
+            normalization=args.normalization,
+            transform=args.transform,
+            pseudocount=args.pseudocount,
+            min_prevalence=args.min_prevalence,
+            min_abundance=args.min_abundance,
+            min_variance=args.min_variance,
+            alpha=args.alpha,
+            standardize=not args.no_standardize,
+            references=args.references,
+            numeric_effects=numeric_effects,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except maaslin.MaaslinRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"maaslin ({res['method']}  norm={res['normalization']}  trans={res['transform']}  "
+        f"alpha={res['alpha']}): testados={res['taxa_tested']}  "
+        f"associacoes={res['associations_tested']}  abaixo_alpha={res['associations_below_alpha']}  "
+        f"lmm={res['models_lmm_reml']}  fallback_ols={res['models_ols_fallback']}"
+    )
+    print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
 def cmd_da_consensus(args) -> int:
     ws = _ws(args)
     method_tables: dict[str, Path] = {}
@@ -1349,6 +1472,69 @@ def cmd_db_rda(args) -> int:
         f"db-rda (n={res['samples_used']}  perms={res['permutations']}  seed={res['seed']}): "
         f"R2={res['R2']}  R2_adj={res['R2_adjusted']}  F={res['F_statistic']}  p={res['p_value']}"
     )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_varpart(args) -> int:
+    ws = _ws(args)
+    try:
+        blocks = varpart.parse_block_specs(args.block)
+        res = varpart.run_varpart(
+            ws,
+            dist_path=Path(args.dist),
+            metadata_path=Path(args.metadata),
+            blocks=blocks,
+            strata_col=args.strata_col,
+            permutations=args.permutations,
+            seed=args.seed,
+            sqrt_dist=args.sqrt_dist,
+            prefix=args.prefix,
+        )
+    except varpart.VarpartRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    fm = res["full_model"]
+    uniq = "  ".join(
+        f"{r['blocks']}:R2_adj={r['r2_adj']}(p={r['p_value']})"
+        for r in res["fractions"]
+        if r["kind"] == "unique"
+    )
+    print(
+        f"varpart (blocos={res['n_blocks']}  n={res['samples_used']}  perms={res['permutations']}  "
+        f"seed={res['seed']}): full_R2_adj={fm['r2_adj']}  full_p={fm['p_value']}  {uniq}"
+    )
+    print(f"tabela: {res['fractions_table']['path']}  sha256={res['fractions_table']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_procrustes(args) -> int:
+    ws = _ws(args)
+    try:
+        res = procrustes.run_procrustes(
+            ws,
+            input_a_path=Path(args.input_a),
+            input_b_path=Path(args.input_b),
+            input_kind=args.input_kind,
+            axes=args.axes,
+            symmetric=not args.asymmetric,
+            permutations=args.permutations,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            strata_col=args.strata_col,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except procrustes.ProcrustesRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    mode = "simétrico" if res["symmetric"] else "assimétrico"
+    print(
+        f"procrustes ({mode}  n={res['samples_used']}  eixos={res['axes_used']}  "
+        f"perms={res['permutations']}  seed={res['seed']}): "
+        f"M2={res['m2']}  r={res['correlation_r']}  escala={res['scale']}  p={res['p_value']}"
+    )
+    print(f"residuos: {res['residuals_table']['path']}  sha256={res['residuals_table']['sha256'][:16]}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -2331,6 +2517,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_rarefaction_curve)
 
+    s = sub.add_parser("richness-extrap", help="estimadores assintóticos de riqueza (Chao1, iChao1, ACE), curvas Hill iNEXT (q=0,1,2) e acumulação de espécies")
+    s.add_argument("--table", required=True)
+    s.add_argument("--rare-cutoff", type=int, default=10)
+    s.add_argument("--steps", type=int, default=10)
+    s.add_argument("--extrap-factor", type=float, default=2.0)
+    s.add_argument("--permutations", type=int, default=199)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_richness_extrap)
+
     s = sub.add_parser("meta-effect", help="meta-análise de efeitos aleatórios DerSimonian-Laird entre estudos (I2, Q, tau2, LOSO)")
     s.add_argument("--effects-table", default=None, help="TSV com colunas feature, study, effect, se (ou variance)")
     s.add_argument("--table", default=None, help="tabela de features/métricas por amostra para cálculo de Hedges g por estudo")
@@ -2435,6 +2632,45 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_diff_abund)
+
+    s = sub.add_parser("aldex", help="abundância diferencial ALDEx2 via Dirichlet-CLR Monte Carlo (Welch, Wilcoxon, efeito, sobreposição e KW opcional)")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--reference", default=None)
+    s.add_argument("--target-level", default=None)
+    s.add_argument("--denom", choices=list(aldex.DENOM_METHODS), default="all")
+    s.add_argument("--mc-samples", type=int, default=128)
+    s.add_argument("--dirichlet-prior", type=float, default=0.5)
+    s.add_argument("--min-prevalence", type=float, default=0.0)
+    s.add_argument("--min-total-reads", type=float, default=0.0)
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--primary-test", choices=list(aldex.PRIMARY_TESTS), default="welch")
+    s.add_argument("--kw", action="store_true")
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--allow-proportions", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_aldex)
+
+    s = sub.add_parser("maaslin", help="modelo linear/misto multivariado estilo MaAsLin2 (TSS/CLR, LOG/AST, REML e FDR BH)")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--fixed-effects", required=True)
+    s.add_argument("--random-effect", default=None)
+    s.add_argument("--normalization", choices=list(maaslin.NORMALIZATIONS), default="tss")
+    s.add_argument("--transform", choices=list(maaslin.TRANSFORMS), default="log")
+    s.add_argument("--pseudocount", type=float, default=0.5)
+    s.add_argument("--min-prevalence", type=float, default=0.1)
+    s.add_argument("--min-abundance", type=float, default=0.0)
+    s.add_argument("--min-variance", type=float, default=0.0)
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--no-standardize", action="store_true")
+    s.add_argument("--references", action="append", default=None)
+    s.add_argument("--numeric-effects", default=None)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_maaslin)
 
     s = sub.add_parser("da-consensus", help="calcula concordância, direção e sobreposição Jaccard entre métodos de abundância diferencial")
     s.add_argument("--method", action="append", required=True, help="par nome=caminho.tsv (repita >= 2 vezes)")
@@ -2554,6 +2790,30 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--sqrt-dist", action="store_true", help="aplica raiz quadrada na distância (reduz autovalores negativos)")
     s.set_defaults(func=cmd_db_rda)
+
+    s = sub.add_parser("varpart", help="particionamento de variância (db-RDA parcial, R2 ajustado) em 2 ou 3 blocos de variáveis")
+    s.add_argument("--dist", required=True, help="matriz de distância TSV")
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--block", action="append", required=True, help="bloco nome=col1,col2 (repita 2 ou 3 vezes)")
+    s.add_argument("--strata-col", default=None)
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--sqrt-dist", action="store_true", help="aplica raiz quadrada na distância (reduz autovalores negativos)")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_varpart)
+
+    s = sub.add_parser("procrustes", help="sobreposição de Procrustes (simétrica/assimétrica) e teste de permutação PROTEST")
+    s.add_argument("--input-a", required=True)
+    s.add_argument("--input-b", required=True)
+    s.add_argument("--input-kind", choices=list(procrustes.INPUT_KINDS), default="auto")
+    s.add_argument("--axes", type=int, default=3)
+    s.add_argument("--asymmetric", action="store_true")
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--metadata", default=None)
+    s.add_argument("--strata-col", default=None)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_procrustes)
 
     s = sub.add_parser("mantel", help="teste de Mantel / Mantel parcial e Procrustes (protest) entre matrizes de distância")
     s.add_argument("--dist-a", required=True, help="primeira matriz de distância TSV")
@@ -2849,8 +3109,11 @@ def build_parser() -> argparse.ArgumentParser:
             "alpha",
             "alpha-lmm",
             "rarefaction-curve",
+            "richness-extrap",
             "beta",
             "diff-abund",
+            "aldex",
+            "maaslin",
             "da-consensus",
             "indval",
             "cooccurrence",
@@ -2869,6 +3132,8 @@ def build_parser() -> argparse.ArgumentParser:
             "bundle",
             "doctor",
             "db-rda",
+            "varpart",
+            "procrustes",
             "mantel",
             "longitudinal",
             "decontam-py",
