@@ -58,8 +58,8 @@ move to the next. AmpliSentinel makes that loop reproducible and auditable:
 | merge (QIIME 2 merge, SILVA by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 67 tools, serve-all, launchd) | working |
-| Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, exports, RO-Crate) | working |
+| MCP server (read only, 73 tools, serve-all, launchd) | working |
+| Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, publication figures, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
 | Workspaces (one per research project) | working |
@@ -251,7 +251,8 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 | Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `varpart` (2/3-block adjusted R2 partitioning), `procrustes` (symmetric/asymmetric Procrustes + PROTEST), `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
 | Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `aldex` (Monte Carlo Dirichlet-CLR Welch/Wilcoxon/KW), `maaslin` (multivariate GLM/LMM with REML/OLS), `da-consensus`, `indval`, `meta-effect` |
 | Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
-| Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
+| Publication figures | `figure pcoa` (ellipses/centroids), `figure rarefaction` (CI ribbons + depth markers), `figure taxa-bar` (stacked top-N + Other), `figure volcano` (Volcano + MA), `figure heatmap` (clustered CLR + metadata strips), `figure network` (signed co-occurrence), `figure richness` (Hill iNEXT + accumulation) |
+| Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `biom-convert` (TSV/BIOM JSON/HDF5), `qza-export` (bidirectional QIIME 2 `.qza`), `export-r-script` (`phyloseq`, `mia`, `SpiecEasi`/`NetCoMi`, `vegan`), `submission-prep` / `submission-verify` (ENA Webin / NCBI SRA local kit + checksums), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
 
 New project:
 

@@ -665,6 +665,91 @@ def evaluate_bioinfo_rules(
                 int(osum["zero_total_samples_count"]), "samples", out_src,
             )
 
+    ald_data, ald_src = _load("aldex.json")
+    if ald_data and ald_data.get("features_below_alpha") is not None:
+        _add_metric(
+            values, rules, "aldex.features_below_alpha",
+            int(ald_data["features_below_alpha"]), "features", ald_src,
+        )
+
+    maa_data, maa_src = _load("maaslin.json")
+    if maa_data:
+        if maa_data.get("associations_below_alpha") is not None:
+            _add_metric(
+                values, rules, "maaslin.associations_below_alpha",
+                int(maa_data["associations_below_alpha"]), "associations", maa_src,
+            )
+        if maa_data.get("models_non_converged") is not None:
+            _add_metric(
+                values, rules, "maaslin.models_non_converged",
+                int(maa_data["models_non_converged"]), "models", maa_src,
+            )
+
+    vp_data, vp_src = _load("varpart.json")
+    if vp_data:
+        fm = vp_data.get("full_model") or {}
+        if fm.get("r2_adj") is not None:
+            _add_metric(
+                values, rules, "varpart.total_explained_r2_adj",
+                float(fm["r2_adj"]), "R2_adj", vp_src,
+            )
+        fr = vp_data.get("fractions") or []
+        resid_row = next((r for r in fr if isinstance(r, dict) and r.get("kind") == "residual"), None)
+        if resid_row is not None and resid_row.get("r2_adj") is not None:
+            _add_metric(
+                values, rules, "varpart.residual_r2_adj",
+                float(resid_row["r2_adj"]), "R2_adj", vp_src,
+            )
+
+    pr_data, pr_src = _load("procrustes.json")
+    if pr_data:
+        if pr_data.get("correlation_r") is not None:
+            _add_metric(
+                values, rules, "procrustes.correlation_r",
+                float(pr_data["correlation_r"]), "r", pr_src,
+            )
+        if pr_data.get("p_value") is not None:
+            _add_metric(
+                values, rules, "procrustes.p_value",
+                float(pr_data["p_value"]), "p", pr_src,
+            )
+
+    re_data, re_src = _load("richness_extrap.json")
+    if re_data:
+        pooled = re_data.get("pooled") or {}
+        if pooled.get("goods_coverage") is not None:
+            _add_metric(
+                values, rules, "richness_extrap.pooled_goods_coverage",
+                float(pooled["goods_coverage"]), "coverage", re_src,
+            )
+        if pooled.get("chao1") is not None:
+            _add_metric(
+                values, rules, "richness_extrap.pooled_chao1",
+                float(pooled["chao1"]), "features", re_src,
+            )
+
+    sp_data, sp_src = _load("submission.json")
+    if sp_data:
+        ssum = sp_data.get("summary") or {}
+        if ssum.get("total_issues_count") is not None:
+            _add_metric(
+                values, rules, "submission.total_issues_count",
+                int(ssum["total_issues_count"]), "issues", sp_src,
+            )
+
+    sv_data, sv_src = _load("submission_verify.json")
+    if sv_data:
+        if sv_data.get("artifact_mismatches") is not None:
+            _add_metric(
+                values, rules, "submission.artifact_mismatches",
+                int(sv_data["artifact_mismatches"]), "files", sv_src,
+            )
+        if sv_data.get("fastq_checksum_mismatches") is not None:
+            _add_metric(
+                values, rules, "submission.fastq_checksum_mismatches",
+                int(sv_data["fastq_checksum_mismatches"]), "files", sv_src,
+            )
+
     violations = [
         {
             "metric": k,

@@ -88,7 +88,9 @@ def test_mcp_tools_are_read_only_and_scoped(tmp_path):
             "env_gradient_report", "outlier_audit_report",
             "source_track_report", "temporal_dynamics_report",
             "aldex_report", "maaslin_report", "varpart_report",
-            "procrustes_report", "richness_extrap_report",
+            "procrustes_report", "richness_extrap_report", "figure_report",
+            "submission_prep_report", "submission_verify_report",
+            "biom_convert_report", "qza_export_report", "r_script_report",
         }
         forbidden_param_names = ("path", "file", "dir", "folder")
         for t in tools:

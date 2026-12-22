@@ -121,6 +121,31 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
         "samples_exceeding_2x_leverage_max",
         "zero_total_samples_max",
     ),
+    "aldex": (
+        "features_below_alpha_min",
+        "features_below_alpha_max",
+    ),
+    "maaslin": (
+        "associations_below_alpha_min",
+        "models_non_converged_max",
+    ),
+    "varpart": (
+        "total_explained_r2_adj_min",
+        "residual_r2_adj_max",
+    ),
+    "procrustes": (
+        "correlation_r_min",
+        "p_value_max",
+    ),
+    "richness_extrap": (
+        "pooled_goods_coverage_min",
+        "pooled_chao1_min",
+    ),
+    "submission": (
+        "total_issues_count_max",
+        "artifact_mismatches_max",
+        "fastq_checksum_mismatches_max",
+    ),
 }
 
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")

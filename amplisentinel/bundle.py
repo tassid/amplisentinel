@@ -404,6 +404,87 @@ _BIBTEX_CATALOG: dict[str, str] = {
         "  doi = {10.1038/189732a0}\n"
         "}\n"
     ),
+    "fernandes2014aldex2": (
+        "@article{fernandes2014aldex2,\n"
+        "  author = {Fernandes, Andrew D. and Reid, Jennifer N. and Macklaim, Jean M. and McMurrough, Thomas A. and Edgell, David R. and Gloor, Gregory B.},\n"
+        "  title = {Unifying the analysis of high-throughput sequencing datasets: characterizing RNA-seq, 16S rRNA gene sequencing and selective growth experiments by compositional data analysis},\n"
+        "  journal = {Microbiome},\n"
+        "  year = {2014},\n"
+        "  volume = {2},\n"
+        "  pages = {15},\n"
+        "  doi = {10.1186/2049-2618-2-15}\n"
+        "}\n"
+    ),
+    "mallick2021maaslin2": (
+        "@article{mallick2021maaslin2,\n"
+        "  author = {Mallick, Himel and Rahnavard, Ali and McIver, Lauren J. and Ma, Siyuan and Zhang, Yancong and Nguyen, Long H. and Tickle, Timothy L. and Weingart, George and Ren, Boyu and Schwager, Emma H. and Chatterjee, Suvo and Thompson, Kelsey N. and Wilkinson, Jeremy E. and Subramanian, Ayshwarya and Lu, Yiren and Waldron, Levi and Paulson, Joseph N. and Franzosa, Eric A. and Bravo, Hector Corrada and Huttenhower, Curtis},\n"
+        "  title = {Multivariable association discovery in population-scale meta-omics studies},\n"
+        "  journal = {PLoS Computational Biology},\n"
+        "  year = {2021},\n"
+        "  volume = {17},\n"
+        "  number = {11},\n"
+        "  pages = {e1009442},\n"
+        "  doi = {10.1371/journal.pcbi.1009442}\n"
+        "}\n"
+    ),
+    "peresneto2006varpart": (
+        "@article{peresneto2006varpart,\n"
+        "  author = {Peres-Neto, Pedro R. and Legendre, Pierre and Dray, Stephane and Borcard, Daniel},\n"
+        "  title = {Variation partitioning of species data matrices: estimation and comparison of fractions},\n"
+        "  journal = {Ecology},\n"
+        "  year = {2006},\n"
+        "  volume = {87},\n"
+        "  number = {10},\n"
+        "  pages = {2614--2625},\n"
+        "  doi = {10.1890/0012-9658(2006)87[2614:VPOSDM]2.0.CO;2}\n"
+        "}\n"
+    ),
+    "peresneto2001procrustes": (
+        "@article{peresneto2001procrustes,\n"
+        "  author = {Peres-Neto, Pedro R. and Jackson, Donald A.},\n"
+        "  title = {How well do multivariate data sets match? The advantages of a Procrustean superimposition approach over the Mantel test},\n"
+        "  journal = {Oecologia},\n"
+        "  year = {2001},\n"
+        "  volume = {129},\n"
+        "  pages = {169--178},\n"
+        "  doi = {10.1007/s004420100720}\n"
+        "}\n"
+    ),
+    "chao1984chao1": (
+        "@article{chao1984chao1,\n"
+        "  author = {Chao, Anne},\n"
+        "  title = {Nonparametric estimation of the number of classes in a population},\n"
+        "  journal = {Scandinavian Journal of Statistics},\n"
+        "  year = {1984},\n"
+        "  volume = {11},\n"
+        "  number = {4},\n"
+        "  pages = {265--270}\n"
+        "}\n"
+    ),
+    "hsieh2016inext": (
+        "@article{hsieh2016inext,\n"
+        "  author = {Hsieh, T. C. and Ma, K. H. and Chao, Anne},\n"
+        "  title = {iNEXT: an R package for rarefaction and extrapolation of species diversity (Hill numbers)},\n"
+        "  journal = {Methods in Ecology and Evolution},\n"
+        "  year = {2016},\n"
+        "  volume = {7},\n"
+        "  number = {12},\n"
+        "  pages = {1451--1456},\n"
+        "  doi = {10.1111/2041-210X.12613}\n"
+        "}\n"
+    ),
+    "mcmurdie2013phyloseq": (
+        "@article{mcmurdie2013phyloseq,\n"
+        "  author = {McMurdie, Paul J. and Holmes, Susan},\n"
+        "  title = {phyloseq: an R package for reproducible interactive analysis and graphics of microbiome census data},\n"
+        "  journal = {PLoS ONE},\n"
+        "  year = {2013},\n"
+        "  volume = {8},\n"
+        "  number = {4},\n"
+        "  pages = {e61217},\n"
+        "  doi = {10.1371/journal.pone.0061217}\n"
+        "}\n"
+    ),
 }
 
 
@@ -432,6 +513,16 @@ def _encoding_format(relpath: str) -> str:
         return "application/x-bibtex"
     if low.endswith(".graphml"):
         return "application/xml"
+    if low.endswith(".svg"):
+        return "image/svg+xml"
+    if low.endswith(".png"):
+        return "image/png"
+    if low.endswith(".r"):
+        return "text/x-r"
+    if low.endswith(".qza"):
+        return "application/zip"
+    if low.endswith(".biom"):
+        return "application/octet-stream"
     if low.endswith(".nwk"):
         return "text/plain"
     return "text/plain"
@@ -514,6 +605,27 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
         keys.add("shenhav2019feast")
     if "temporal_dynamics_recorded" in event_types:
         keys.add("taylor1961aggregation")
+    if "aldex_recorded" in event_types:
+        keys.add("fernandes2014aldex2")
+        keys.add("aitchison1986compositional")
+    if "maaslin_recorded" in event_types:
+        keys.add("mallick2021maaslin2")
+    if "varpart_recorded" in event_types:
+        keys.add("peresneto2006varpart")
+        keys.add("legendre1999dbrda")
+    if "procrustes_recorded" in event_types:
+        keys.add("peresneto2001procrustes")
+    if "richness_extrap_recorded" in event_types:
+        keys.add("chao1984chao1")
+        keys.add("hsieh2016inext")
+    if {"submission_prepared", "submission_verified"} & event_types:
+        keys.add("yilmaz2011mixs")
+    if "biom_converted" in event_types:
+        keys.add("mcdonald2012biom")
+    if "qza_interop_recorded" in event_types:
+        keys.add("bolyen2019qiime2")
+    if "r_script_exported" in event_types:
+        keys.add("mcmurdie2013phyloseq")
 
     return sorted(keys)
 

@@ -177,7 +177,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         tools = await srv_a.list_tools()
         names = {t.name for t in tools}
         assert BIOINFO_TOOL_NAMES.issubset(names)
-        assert len(tools) == 67
+        assert len(tools) == 73
 
         forbidden_param_names = ("path", "file", "dir", "folder")
         opinion_words = ("recommend", "suspicious", "should ", "optimal", "best choice")

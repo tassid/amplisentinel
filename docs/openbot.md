@@ -24,7 +24,7 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (67 total, all read only, all return the source file and its sha256):
+Tools (73 total, all read only, all return the source file and its sha256):
 
 ### Core pipeline, ledger, and workspace (13 tools)
 
@@ -92,7 +92,7 @@ Tools (67 total, all read only, all return the source file and its sha256):
 | `temporal_dynamics_report(prefix?)` | time-lag decay, lag-1 turnover, perturbation resilience, Taylor power law |
 | `power_report` | bootstrap alpha and PERMANOVA power curves with Wilson 95% CI |
 
-### Differential abundance, networks, function, MAGs, ML, and operations (16 tools)
+### Differential abundance, networks, function, MAGs, ML, and operations (22 tools)
 
 | Tool | Returns |
 |---|---|
@@ -110,6 +110,12 @@ Tools (67 total, all read only, all return the source file and its sha256):
 | `ml_audit_report` | LOPO leakage counts, class balance, provenance hashes, SHAP rank stability |
 | `biomarker_eval_report(prefix?)` | out-of-fold ROC-AUC DeLong/bootstrap CI, PR-AUC, Brier, ECE, per-study audit |
 | `bio_export_report(prefix?)` | BIOM v1, phyloseq, and AnnData export alignment counts, UUIDs, and hashes |
+| `figure_report(prefix?)` | deterministic publication figure manifests (SVG/PNG paths, sha256, palette, DPI, seed) |
+| `submission_prep_report(prefix?)` | local ENA Webin / NCBI SRA & BioSample draft kit summary, MIxS checks, and FASTQ checksums |
+| `submission_verify_report(prefix?)` | verification audit of prepared submission TSVs and FASTQ MD5/SHA-256/gzip integrity |
+| `biom_convert_report(prefix?)` | BIOM JSON/HDF5 and TSV conversion provenance manifest, dimensions, and SHA-256 |
+| `qza_export_report(prefix?)` | QIIME 2 `.qza` bidirectional import/export UUID, semantic type, and SHA-256 |
+| `r_script_report(prefix?)` | reproducible R script (`phyloseq`, `mia`, `SpiecEasi`/`NetCoMi`, `vegan`) manifest |
 | `bundle_report` | RO-Crate 1.1 ZIP bundle summary (ledger verification, citations, counts) |
 | `doctor_report` | recorded preflight environment, tool, port, config, and ledger audit |
 

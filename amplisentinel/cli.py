@@ -42,8 +42,10 @@ from . import (
     doctor,
     env_gradient,
     fetch,
+    figures,
     functional,
     indval,
+    interop,
     listen,
     longitudinal,
     maaslin,
@@ -77,6 +79,7 @@ from . import (
     seq_qc,
     serve_all,
     source_track,
+    submission,
     taxonomy,
     temporal_dynamics,
     varpart,
@@ -287,6 +290,12 @@ def cmd_show(args) -> int:
         "outlier-audit": lambda: q.outlier_audit_report(ws, args.arg),
         "source-track": lambda: q.source_track_report(ws, args.arg),
         "temporal-dynamics": lambda: q.temporal_dynamics_report(ws, args.arg),
+        "figure": lambda: q.figure_report(ws, args.arg),
+        "submission-prep": lambda: q.submission_prep_report(ws, args.arg),
+        "submission-verify": lambda: q.submission_verify_report(ws, args.arg),
+        "biom-convert": lambda: q.biom_convert_report(ws, args.arg),
+        "qza-export": lambda: q.qza_export_report(ws, args.arg),
+        "export-r-script": lambda: q.r_script_report(ws, args.arg),
         "folds": lambda: q.folds(ws),
     }[args.what]
     try:
@@ -2270,6 +2279,370 @@ def cmd_train(args) -> int:
     return 0
 
 
+def _print_figure_result(res: dict) -> None:
+    arts = res.get("artifacts") or {}
+    parts = [f"{k}={v['sha256'][:12]}" for k, v in sorted(arts.items())]
+    print(
+        f"figure {res['figure_type']} ({res['prefix']}  palette={res['palette']}  "
+        f"dpi={res['dpi']}  seed={res['seed']}): {'  '.join(parts)}"
+    )
+    for k, v in sorted(arts.items()):
+        print(f"  {k}: {v['path']}  sha256={v['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+
+
+def cmd_figure_pcoa(args) -> int:
+    ws = _ws(args)
+    try:
+        res = figures.run_figure_pcoa(
+            ws,
+            dist_path=Path(args.dist) if args.dist else None,
+            pcoa_path=Path(args.pcoa) if args.pcoa else None,
+            beta_json_path=Path(args.beta_json) if args.beta_json else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            shape_col=args.shape_col,
+            axes=args.axes,
+            ellipse_level=args.ellipse_level,
+            no_ellipse=args.no_ellipse,
+            metric_label=args.metric_label,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_figure_rarefaction(args) -> int:
+    ws = _ws(args)
+    depth_markers: list[int] | None = None
+    if args.depth_markers:
+        try:
+            depth_markers = [int(x.strip()) for x in args.depth_markers.split(",") if x.strip()]
+        except ValueError:
+            print(
+                f"recusado: --depth-markers deve conter inteiros separados por vírgula: {args.depth_markers}",
+                file=sys.stderr,
+            )
+            return 2
+    try:
+        res = figures.run_figure_rarefaction(
+            ws,
+            rarefaction_path=Path(args.rarefaction) if args.rarefaction else None,
+            metric=args.metric,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            ci_mode=args.ci_mode,
+            depth_markers=depth_markers,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_figure_taxa_bar(args) -> int:
+    ws = _ws(args)
+    try:
+        res = figures.run_figure_taxa_bar(
+            ws,
+            table_path=Path(args.table),
+            taxonomy_path=Path(args.taxonomy) if args.taxonomy else None,
+            rank=args.rank,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            group_col=args.group_col,
+            group_mean=args.group_mean,
+            top_n=args.top_n,
+            samples_as_rows=args.samples_as_rows,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_figure_volcano(args) -> int:
+    ws = _ws(args)
+    try:
+        res = figures.run_figure_volcano(
+            ws,
+            results_path=Path(args.results),
+            term=args.term,
+            feature_col=args.feature_col,
+            effect_col=args.effect_col,
+            q_col=args.q_col,
+            abundance_col=args.abundance_col,
+            mode=args.mode,
+            alpha=args.alpha,
+            effect_cutoff=args.effect_cutoff,
+            label_top=args.label_top,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_figure_heatmap(args) -> int:
+    ws = _ws(args)
+    annot_cols = [c.strip() for c in args.annot_cols.split(",") if c.strip()] if args.annot_cols else None
+    feats = [f.strip() for f in args.features.split(",") if f.strip()] if args.features else None
+    try:
+        res = figures.run_figure_heatmap(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            annot_cols=annot_cols,
+            top_n=args.top_n,
+            features=feats,
+            already_transformed=args.already_transformed,
+            pseudocount=args.pseudocount,
+            scale=args.scale,
+            linkage_method=args.linkage,
+            cluster_rows=not args.no_cluster_rows,
+            cluster_cols=not args.no_cluster_cols,
+            samples_as_rows=args.samples_as_rows,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_figure_network(args) -> int:
+    ws = _ws(args)
+    try:
+        res = figures.run_figure_network(
+            ws,
+            edges_path=Path(args.edges) if args.edges else None,
+            nodes_path=Path(args.nodes) if args.nodes else None,
+            layout=args.layout,
+            max_nodes=args.max_nodes,
+            min_abs_corr=args.min_abs_corr,
+            label_top=args.label_top,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_figure_richness(args) -> int:
+    ws = _ws(args)
+    try:
+        res = figures.run_figure_richness(
+            ws,
+            hill_curve_path=Path(args.hill_curve) if args.hill_curve else None,
+            accumulation_path=Path(args.accumulation) if args.accumulation else None,
+            samples_table_path=Path(args.samples_table) if args.samples_table else None,
+            title=args.title,
+            palette=args.palette,
+            fmt=args.format,
+            width=args.width,
+            height=args.height,
+            dpi=args.dpi,
+            font_size=args.font_size,
+            seed=args.seed,
+            prefix=args.prefix,
+        )
+    except figures.FigureRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    _print_figure_result(res)
+    return 0
+
+
+def cmd_submission_prep(args) -> int:
+    ws = _ws(args)
+    try:
+        res = submission.run_submission_prep(
+            ws,
+            metadata_path=Path(args.metadata),
+            fastq_dir=Path(args.fastq_dir) if args.fastq_dir else None,
+            portal=args.portal,
+            package=args.package,
+            layout=args.layout,
+            study_accession=args.study_accession,
+            organism=args.organism,
+            platform=args.platform,
+            instrument=args.instrument,
+            library_strategy=args.library_strategy,
+            library_source=args.library_source,
+            library_selection=args.library_selection,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            prefix=args.prefix,
+        )
+    except submission.SubmissionRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    sm = res["summary"]
+    print(
+        f"submission-prep ({res['portal']}  {res['package']}  layout={res['layout']}): "
+        f"amostras={sm['samples_count']}  fastqs={sm['fastq_files_checksummed']}  "
+        f"pendências={sm['total_issues_count']}  (local apenas, não submetido)"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_submission_verify(args) -> int:
+    ws = _ws(args)
+    try:
+        res = submission.run_submission_verify(
+            ws,
+            manifest_path=Path(args.manifest) if args.manifest else None,
+            fastq_dir=Path(args.fastq_dir) if args.fastq_dir else None,
+            check_gzip=not args.no_check_gzip,
+            prefix=args.prefix,
+        )
+    except submission.SubmissionRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"submission-verify: integrity_ok={res['integrity_ok']}  "
+        f"artefatos={res['artifacts_checked']} (divergências={res['artifact_mismatches']})  "
+        f"fastqs={res['fastqs_checked']} (ausentes={res['fastqs_missing']}  "
+        f"divergências={res['fastq_checksum_mismatches']}  corrompidos={res['fastq_corrupt_count']})"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0 if res["integrity_ok"] else 1
+
+
+def cmd_biom_convert(args) -> int:
+    ws = _ws(args)
+    try:
+        res = interop.run_biom_convert(
+            ws,
+            input_path=Path(args.input),
+            to_format=args.to_format,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            taxonomy_path=Path(args.taxonomy) if args.taxonomy else None,
+            out_path=Path(args.out) if args.out else None,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except interop.InteropRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"biom-convert ({res['source_format']} -> {res['target_format']}): "
+        f"features={res['features_count']}  amostras={res['samples_count']}  nnz={res['nonzero_entries']}"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_qza_export(args) -> int:
+    ws = _ws(args)
+    try:
+        res = interop.run_qza_export(
+            ws,
+            input_path=Path(args.input),
+            direction=args.direction,
+            semantic_type=args.semantic_type,
+            artifact_uuid=args.uuid,
+            out_path=Path(args.out) if args.out else None,
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except interop.InteropRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"qza-export ({res['direction']}  {res['semantic_type']}  uuid={res['qza_uuid']})"
+    )
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_export_r_script(args) -> int:
+    ws = _ws(args)
+    try:
+        res = interop.run_export_r_script(
+            ws,
+            target=args.target,
+            table_path=Path(args.table) if args.table else None,
+            metadata_path=Path(args.metadata) if args.metadata else None,
+            taxonomy_path=Path(args.taxonomy) if args.taxonomy else None,
+            tree_path=Path(args.tree) if args.tree else None,
+            dist_path=Path(args.dist) if args.dist else None,
+            group_col=args.group_col,
+            permutations=args.permutations,
+            seed=args.seed,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            prefix=args.prefix,
+        )
+    except interop.InteropRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    tgts = ",".join(res["targets_generated"])
+    print(f"export-r-script ({tgts}  seed={res['seed']})")
+    for k, v in sorted(res["artifacts"].items()):
+        print(f"  {k}: {v['path']}  sha256={v['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
 def cmd_ui(args) -> int:
     from . import ui
 
@@ -3150,11 +3523,196 @@ def build_parser() -> argparse.ArgumentParser:
             "outlier-audit",
             "source-track",
             "temporal-dynamics",
+            "figure",
+            "submission-prep",
+            "submission-verify",
+            "biom-convert",
+            "qza-export",
+            "export-r-script",
             "folds",
         ],
     )
     s.add_argument("arg", nargs="?")
     s.set_defaults(func=cmd_show)
+
+    def _add_figure_style_args(
+        fp: argparse.ArgumentParser,
+        *,
+        default_width: float | None = 7.2,
+        default_height: float = 5.0,
+        default_font_size: float = 9.0,
+    ) -> None:
+        fp.add_argument("--title", default=None)
+        fp.add_argument("--palette", choices=list(figures.PALETTES), default="okabe_ito")
+        fp.add_argument("--format", choices=list(figures.FORMATS), default="both")
+        fp.add_argument("--width", type=float, default=default_width)
+        fp.add_argument("--height", type=float, default=default_height)
+        fp.add_argument("--dpi", type=int, default=300)
+        fp.add_argument("--font-size", type=float, default=default_font_size)
+        fp.add_argument("--seed", type=int, default=42)
+        fp.add_argument("--prefix", default=None)
+
+    sf = sub.add_parser(
+        "figure",
+        help="gera figuras determinísticas de publicação em SVG e PNG com manifesto SHA-256 e evento no ledger",
+    )
+    fsub = sf.add_subparsers(dest="figure_cmd", required=True)
+
+    fp = fsub.add_parser("pcoa", help="ordenação PCoA 2D com centroides, elipses de confiança e variância explicada")
+    fp.add_argument("--dist", default=None)
+    fp.add_argument("--pcoa", default=None)
+    fp.add_argument("--beta-json", default=None)
+    fp.add_argument("--metadata", default=None)
+    fp.add_argument("--group-col", default=None)
+    fp.add_argument("--shape-col", default=None)
+    fp.add_argument("--axes", default="1,2")
+    fp.add_argument("--ellipse-level", type=float, default=0.95)
+    fp.add_argument("--no-ellipse", action="store_true")
+    fp.add_argument("--metric-label", default=None)
+    _add_figure_style_args(fp, default_width=7.2, default_height=5.2)
+    fp.set_defaults(func=cmd_figure_pcoa)
+
+    fp = fsub.add_parser("rarefaction", help="curvas de rarefação com bandas de incerteza e marcadores de profundidade")
+    fp.add_argument("--rarefaction", default=None)
+    fp.add_argument("--metric", choices=list(figures.RAREFACTION_METRICS), default="observed")
+    fp.add_argument("--metadata", default=None)
+    fp.add_argument("--group-col", default=None)
+    fp.add_argument("--ci-mode", choices=list(figures.CI_MODES), default="ci95")
+    fp.add_argument("--depth-markers", default=None)
+    _add_figure_style_args(fp, default_width=7.4, default_height=4.8)
+    fp.set_defaults(func=cmd_figure_rarefaction)
+
+    fp = fsub.add_parser("taxa-bar", help="barras empilhadas de abundância relativa (top-N táxons + Other)")
+    fp.add_argument("--table", required=True)
+    fp.add_argument("--taxonomy", default=None)
+    fp.add_argument("--rank", choices=list(taxonomy.RANKS), default="genus")
+    fp.add_argument("--metadata", default=None)
+    fp.add_argument("--group-col", default=None)
+    fp.add_argument("--group-mean", action="store_true")
+    fp.add_argument("--top-n", type=int, default=10)
+    fp.add_argument("--samples-as-rows", action="store_true")
+    _add_figure_style_args(fp, default_width=8.4, default_height=4.8)
+    fp.set_defaults(func=cmd_figure_taxa_bar)
+
+    fp = fsub.add_parser("volcano", help="gráficos Volcano e MA a partir de resultados de diff-abund, aldex, maaslin ou da-consensus")
+    fp.add_argument("--results", required=True)
+    fp.add_argument("--term", default=None)
+    fp.add_argument("--feature-col", default=None)
+    fp.add_argument("--effect-col", default=None)
+    fp.add_argument("--q-col", default=None)
+    fp.add_argument("--abundance-col", default=None)
+    fp.add_argument("--mode", choices=list(figures.VOLCANO_MODES), default="auto")
+    fp.add_argument("--alpha", type=float, default=0.05)
+    fp.add_argument("--effect-cutoff", type=float, default=1.0)
+    fp.add_argument("--label-top", type=int, default=10)
+    _add_figure_style_args(fp, default_width=None, default_height=5.0)
+    fp.set_defaults(func=cmd_figure_volcano)
+
+    fp = fsub.add_parser("heatmap", help="heatmap hierárquico de features CLR com dendrogramas e faixas de metadados")
+    fp.add_argument("--table", required=True)
+    fp.add_argument("--metadata", default=None)
+    fp.add_argument("--annot-cols", default=None)
+    fp.add_argument("--top-n", type=int, default=30)
+    fp.add_argument("--features", default=None)
+    fp.add_argument("--already-transformed", action="store_true")
+    fp.add_argument("--pseudocount", type=float, default=0.5)
+    fp.add_argument("--scale", choices=list(figures.HEATMAP_SCALES), default="row")
+    fp.add_argument("--linkage", choices=list(figures.HEATMAP_LINKAGES), default="average")
+    fp.add_argument("--no-cluster-rows", action="store_true")
+    fp.add_argument("--no-cluster-cols", action="store_true")
+    fp.add_argument("--samples-as-rows", action="store_true")
+    _add_figure_style_args(fp, default_width=8.6, default_height=7.0, default_font_size=8.5)
+    fp.set_defaults(func=cmd_figure_heatmap)
+
+    fp = fsub.add_parser("network", help="rede de coocorrência com arestas positivas/negativas, grau e comunidades")
+    fp.add_argument("--edges", default=None)
+    fp.add_argument("--nodes", default=None)
+    fp.add_argument("--layout", choices=list(figures.NETWORK_LAYOUTS), default="spring")
+    fp.add_argument("--max-nodes", type=int, default=60)
+    fp.add_argument("--min-abs-corr", type=float, default=0.0)
+    fp.add_argument("--label-top", type=int, default=12)
+    _add_figure_style_args(fp, default_width=7.6, default_height=6.2)
+    fp.set_defaults(func=cmd_figure_network)
+
+    fp = fsub.add_parser("richness", help="curvas de interpolação/extrapolação Hill (q=0,1,2) e acumulação de espécies")
+    fp.add_argument("--hill-curve", default=None)
+    fp.add_argument("--accumulation", default=None)
+    fp.add_argument("--samples-table", default=None)
+    _add_figure_style_args(fp, default_width=None, default_height=4.8)
+    fp.set_defaults(func=cmd_figure_richness)
+
+    s = sub.add_parser(
+        "submission-prep",
+        help="prepara kit local ENA Webin / NCBI SRA com checksums MD5/SHA-256 e validação MIxS/BioSample (nunca submete)",
+    )
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--fastq-dir", default=None)
+    s.add_argument("--portal", choices=list(submission.PORTALS), default="both")
+    s.add_argument("--package", choices=list(submission.SUBMISSION_PACKAGES), default="mimarks-survey")
+    s.add_argument("--layout", choices=list(submission.LAYOUTS), default="paired")
+    s.add_argument("--study-accession", default="")
+    s.add_argument("--organism", default=None)
+    s.add_argument("--platform", default="ILLUMINA")
+    s.add_argument("--instrument", default="Illumina MiSeq")
+    s.add_argument("--library-strategy", default="AMPLICON")
+    s.add_argument("--library-source", default="METAGENOMIC")
+    s.add_argument("--library-selection", default="PCR")
+    s.add_argument("--out-dir", default=None)
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_submission_prep)
+
+    s = sub.add_parser(
+        "submission-verify",
+        help="revalida SHA-256 dos TSVs, MD5/SHA-256 e integridade gzip dos FASTQ de um kit preparado",
+    )
+    s.add_argument("--manifest", default=None)
+    s.add_argument("--fastq-dir", default=None)
+    s.add_argument("--no-check-gzip", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_submission_verify)
+
+    s = sub.add_parser(
+        "biom-convert",
+        help="converte tabelas de features entre TSV, BIOM JSON (v1) e BIOM HDF5 (v2.1) com metadados e SHA-256",
+    )
+    s.add_argument("--input", required=True)
+    s.add_argument("--to-format", choices=list(interop.BIOM_TARGETS), default="biom-hdf5")
+    s.add_argument("--metadata", default=None)
+    s.add_argument("--taxonomy", default=None)
+    s.add_argument("--out", default=None)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_biom_convert)
+
+    s = sub.add_parser(
+        "qza-export",
+        help="importa ou exporta artefatos QIIME 2 .qza (FeatureTable, Taxonomy, Phylogeny, DistanceMatrix) com proveniência",
+    )
+    s.add_argument("--input", required=True)
+    s.add_argument("--direction", choices=list(interop.QZA_DIRECTIONS), default="to-qza")
+    s.add_argument("--semantic-type", choices=list(interop.QZA_TYPES), default=None)
+    s.add_argument("--uuid", default=None)
+    s.add_argument("--out", default=None)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_qza_export)
+
+    s = sub.add_parser(
+        "export-r-script",
+        help="gera scripts R reprodutíveis (phyloseq, mia, SpiecEasi/NetCoMi, vegan) com verificação SHA-256 e seed",
+    )
+    s.add_argument("--target", choices=list(interop.R_TARGETS), default="phyloseq")
+    s.add_argument("--table", default=None)
+    s.add_argument("--metadata", default=None)
+    s.add_argument("--taxonomy", default=None)
+    s.add_argument("--tree", default=None)
+    s.add_argument("--dist", default=None)
+    s.add_argument("--group-col", default="diagnosis")
+    s.add_argument("--permutations", type=int, default=999)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--out-dir", default=None)
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_export_r_script)
 
     s = sub.add_parser("mcp", help="servidor MCP só de leitura, travado neste workspace")
     s.add_argument("--http", action="store_true", help="Streamable HTTP em vez de stdio")

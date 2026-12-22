@@ -96,6 +96,12 @@ documented here when their stage lands.
 | `outlier_audit_recorded` | `amplisentinel outlier-audit` | `prefix`, `samples_total`, `samples_active_nonzero`, `pcs_used`, `samples_exceeding_any_cutoff`, `samples_exceeding_mahalanobis`, `samples_exceeding_2x_leverage`, `json_path`, `json_sha256` |
 | `source_track_recorded` | `amplisentinel source-track` | `prefix`, `seed`, `sources_count`, `sinks_analyzed`, `all_converged`, `mean_unknown_proportion`, `json_path`, `json_sha256` |
 | `temporal_dynamics_recorded` | `amplisentinel temporal-dynamics` | `prefix`, `seed`, `metric`, `samples_analyzed`, `subjects_count`, `lag1_turnover_median`, `decay_slope`, `taylor_slope_b`, `perturbation_time`, `resilience_subjects_evaluated` (null without `--perturbation-time`), `json_path`, `json_sha256` |
+| `figure_recorded` | `amplisentinel figure <pcoa\|rarefaction\|taxa-bar\|volcano\|heatmap\|network\|richness>` | `run` (figure prefix), `figure_type`, `title`, `palette`, `format`, `dpi`, `width_in`, `height_in`, `font_size_pt`, `seed`, `summary`, `sources`, `artifacts` (SVG/PNG paths, sha256, bytes), `output` |
+| `submission_prepared` | `amplisentinel submission-prep` | `run` (prefix), `local_only`, `submitted`, `portal`, `package`, `layout`, `summary` (MIxS/FASTQ counts), `sources`, `artifacts`, `output` |
+| `submission_verified` | `amplisentinel submission-verify` | `run` (prefix), `manifest_source`, `integrity_ok`, `artifacts_checked`, `artifact_mismatches`, `fastqs_checked`, `fastqs_missing`, `fastq_checksum_mismatches`, `fastq_corrupt_count`, `prep_compliance_issues_count`, `output` |
+| `biom_converted` | `amplisentinel biom-convert` | `run` (prefix), `source_format`, `target_format`, `features_count`, `samples_count`, `nonzero_entries`, `sources`, `artifacts`, `output` |
+| `qza_interop_recorded` | `amplisentinel qza-export` | `run` (prefix), `direction`, `semantic_type`, `qza_uuid`, `details`, `sources`, `artifacts`, `output` |
+| `r_script_exported` | `amplisentinel export-r-script` | `run` (prefix), `target`, `targets_generated`, `seed`, `sources`, `artifacts`, `output` |
 
 ## Notes
 

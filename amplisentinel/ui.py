@@ -721,6 +721,201 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
             pt = _safe_float(form.get("perturbation_time", ""), "perturbation_time", lo=-1e9, hi=1e9)
             args += ["--perturbation-time", str(pt)]
         return args
+    if action in (
+        "figure-pcoa",
+        "figure-rarefaction",
+        "figure-taxa-bar",
+        "figure-volcano",
+        "figure-heatmap",
+        "figure-network",
+        "figure-richness",
+    ):
+        subcmd = action[len("figure-"):]
+        pal = (form.get("palette") or "okabe_ito").strip()
+        if pal not in ("okabe_ito", "tol_bright", "viridis", "cividis"):
+            raise UiRefused(f"palette inválida: {pal}")
+        fmt = (form.get("format") or "both").strip()
+        if fmt not in ("svg", "png", "both"):
+            raise UiRefused(f"format inválido: {fmt}")
+        dpi = _safe_int(form.get("dpi", ""), "dpi", lo=72, hi=1200, default=300)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = ["figure", subcmd, "--palette", pal, "--format", fmt, "--dpi", str(dpi), "--seed", str(seed)]
+        if (form.get("prefix") or "").strip():
+            args += ["--prefix", _safe_col(form.get("prefix", ""), "prefix")]
+        if action == "figure-pcoa":
+            if (form.get("dist") or "").strip():
+                args += ["--dist", _ws_relative_file(ws, form.get("dist", ""), "dist")]
+            elif (form.get("pcoa") or "").strip():
+                args += ["--pcoa", _ws_relative_file(ws, form.get("pcoa", ""), "pcoa")]
+            else:
+                raise UiRefused("figure-pcoa exige dist ou pcoa")
+            if (form.get("metadata") or "").strip():
+                args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+            if (form.get("group_col") or "").strip():
+                args += ["--group-col", _safe_col(form.get("group_col", ""), "group_col")]
+            return args
+        if action == "figure-rarefaction":
+            if (form.get("rarefaction") or "").strip():
+                args += ["--rarefaction", _ws_relative_file(ws, form.get("rarefaction", ""), "rarefaction")]
+            metric = (form.get("metric") or "observed").strip()
+            if metric not in ("observed", "shannon", "simpson", "coverage"):
+                raise UiRefused(f"metric inválido: {metric}")
+            args += ["--metric", metric]
+            if (form.get("metadata") or "").strip():
+                args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+            if (form.get("group_col") or "").strip():
+                args += ["--group-col", _safe_col(form.get("group_col", ""), "group_col")]
+            return args
+        if action == "figure-taxa-bar":
+            args += ["--table", _ws_relative_file(ws, form.get("table", ""), "table")]
+            top_n = _safe_int(form.get("top_n", ""), "top_n", lo=1, hi=30, default=10)
+            args += ["--top-n", str(top_n)]
+            if (form.get("taxonomy") or "").strip():
+                args += ["--taxonomy", _ws_relative_file(ws, form.get("taxonomy", ""), "taxonomy")]
+            if (form.get("metadata") or "").strip():
+                args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+            if (form.get("group_col") or "").strip():
+                args += ["--group-col", _safe_col(form.get("group_col", ""), "group_col")]
+            return args
+        if action == "figure-volcano":
+            args += ["--results", _ws_relative_file(ws, form.get("results", ""), "results")]
+            if (form.get("term") or "").strip():
+                args += ["--term", _safe_col(form.get("term", ""), "term")]
+            return args
+        if action == "figure-heatmap":
+            args += ["--table", _ws_relative_file(ws, form.get("table", ""), "table")]
+            top_n = _safe_int(form.get("top_n", ""), "top_n", lo=2, hi=100, default=30)
+            args += ["--top-n", str(top_n)]
+            if (form.get("metadata") or "").strip():
+                args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+            if (form.get("annot_cols") or "").strip():
+                acols = [_safe_col(c.strip(), "annot_cols") for c in form.get("annot_cols", "").split(",") if c.strip()]
+                args += ["--annot-cols", ",".join(acols)]
+            return args
+        if action == "figure-network":
+            if (form.get("edges") or "").strip():
+                args += ["--edges", _ws_relative_file(ws, form.get("edges", ""), "edges")]
+            if (form.get("nodes") or "").strip():
+                args += ["--nodes", _ws_relative_file(ws, form.get("nodes", ""), "nodes")]
+            layout = (form.get("layout") or "spring").strip()
+            if layout not in ("spring", "circular"):
+                raise UiRefused(f"layout inválido: {layout}")
+            args += ["--layout", layout]
+            return args
+        if action == "figure-richness":
+            if (form.get("hill_curve") or "").strip():
+                args += ["--hill-curve", _ws_relative_file(ws, form.get("hill_curve", ""), "hill_curve")]
+            if (form.get("accumulation") or "").strip():
+                args += ["--accumulation", _ws_relative_file(ws, form.get("accumulation", ""), "accumulation")]
+            return args
+    if action == "aldex":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        gcol = _safe_col(form.get("group_col", ""), "group_col", default="diagnosis")
+        denom = (form.get("denom") or "all").strip()
+        if denom not in ("all", "iqlr"):
+            raise UiRefused(f"denom inválido: {denom}")
+        mc = _safe_int(form.get("mc_samples", ""), "mc_samples", lo=16, hi=1024, default=128)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "aldex", "--table", tbl_p, "--metadata", meta_p, "--group-col", gcol,
+            "--denom", denom, "--mc-samples", str(mc), "--seed", str(seed),
+        ]
+    if action == "maaslin":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        fixed = _safe_col_list(form.get("fixed_effects", ""), "fixed_effects", default="diagnosis")
+        norm = (form.get("normalization") or "tss").strip()
+        if norm not in ("tss", "clr", "none"):
+            raise UiRefused(f"normalization inválida: {norm}")
+        transf = (form.get("transform") or "log").strip()
+        if transf not in ("log", "ast", "none"):
+            raise UiRefused(f"transform inválida: {transf}")
+        args = [
+            "maaslin", "--table", tbl_p, "--metadata", meta_p,
+            "--fixed-effects", fixed, "--normalization", norm, "--transform", transf,
+        ]
+        if (form.get("random_effect") or "").strip():
+            args += ["--random-effect", _safe_col(form.get("random_effect", ""), "random_effect")]
+        return args
+    if action == "varpart":
+        dist_p = _ws_relative_file(ws, form.get("dist", ""), "dist")
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        b1 = _safe_col_list(form.get("block1", ""), "block1", default="diagnosis")
+        b2 = _safe_col_list(form.get("block2", ""), "block2", default="study")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=9999, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "varpart", "--dist", dist_p, "--metadata", meta_p,
+            "--block", f"B1={b1}", "--block", f"B2={b2}",
+            "--permutations", str(perms), "--seed", str(seed),
+        ]
+    if action == "procrustes":
+        in_a = _ws_relative_file(ws, form.get("input_a", ""), "input_a")
+        in_b = _ws_relative_file(ws, form.get("input_b", ""), "input_b")
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=9999, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "procrustes", "--input-a", in_a, "--input-b", in_b,
+            "--permutations", str(perms), "--seed", str(seed),
+        ]
+    if action == "richness-extrap":
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        steps = _safe_int(form.get("steps", ""), "steps", lo=2, hi=100, default=10)
+        perms = _safe_int(form.get("permutations", ""), "permutations", lo=19, hi=2000, default=199)
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        return [
+            "richness-extrap", "--table", tbl_p, "--steps", str(steps),
+            "--permutations", str(perms), "--seed", str(seed),
+        ]
+    if action == "submission-prep":
+        meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
+        portal = (form.get("portal") or "both").strip()
+        if portal not in ("both", "ena", "ncbi"):
+            raise UiRefused(f"portal inválido: {portal}")
+        pkg = (form.get("package") or "mimarks-survey").strip()
+        if pkg not in ("mimarks-survey", "mimarks-soil", "mimarks-human", "mimarks-water", "mimarks-plant"):
+            raise UiRefused(f"pacote MIxS inválido: {pkg}")
+        layout = (form.get("layout") or "paired").strip()
+        if layout not in ("paired", "single"):
+            raise UiRefused(f"layout inválido: {layout}")
+        args = ["submission-prep", "--metadata", meta_p, "--portal", portal, "--package", pkg, "--layout", layout]
+        if (form.get("fastq_dir") or "").strip():
+            args += ["--fastq-dir", _ws_relative_file(ws, form.get("fastq_dir", ""), "fastq_dir")]
+        return args
+    if action == "submission-verify":
+        args = ["submission-verify"]
+        if (form.get("manifest") or "").strip():
+            args += ["--manifest", _ws_relative_file(ws, form.get("manifest", ""), "manifest")]
+        return args
+    if action == "biom-convert":
+        in_p = _ws_relative_file(ws, form.get("input", ""), "input")
+        to_fmt = (form.get("to_format") or "biom-hdf5").strip()
+        if to_fmt not in ("tsv", "biom-json", "biom-hdf5"):
+            raise UiRefused(f"to_format inválido: {to_fmt}")
+        return ["biom-convert", "--input", in_p, "--to-format", to_fmt]
+    if action == "qza-export":
+        in_p = _ws_relative_file(ws, form.get("input", ""), "input")
+        direction = (form.get("direction") or "to-qza").strip()
+        if direction not in ("to-qza", "from-qza"):
+            raise UiRefused(f"direction inválida: {direction}")
+        args = ["qza-export", "--input", in_p, "--direction", direction]
+        if (form.get("semantic_type") or "").strip():
+            st = form.get("semantic_type", "").strip()
+            if st not in ("FeatureTable[Frequency]", "FeatureData[Taxonomy]", "Phylogeny[Rooted]", "DistanceMatrix"):
+                raise UiRefused(f"semantic_type inválido: {st}")
+            args += ["--semantic-type", st]
+        return args
+    if action == "export-r-script":
+        tgt = (form.get("target") or "phyloseq").strip()
+        if tgt not in ("phyloseq", "mia", "spieceasi", "vegan", "all"):
+            raise UiRefused(f"target inválido: {tgt}")
+        tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
+        seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
+        args = ["export-r-script", "--target", tgt, "--table", tbl_p, "--seed", str(seed)]
+        if (form.get("metadata") or "").strip():
+            args += ["--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata")]
+        return args
 
     run = form.get("run", "")
     if run not in known:
@@ -1276,6 +1471,163 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
         ]
     )
 
+    pal_opts = "".join(
+        f'<option value="{p}">{p}</option>' for p in ("okabe_ito", "tol_bright", "viridis", "cividis")
+    )
+    figure_forms = "\n".join(
+        [
+            _form(
+                token,
+                "figure-pcoa",
+                "figure pcoa",
+                extra='<label>dist <input name="dist" placeholder="dist.tsv"></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="10"></label> '
+                '<label>group <input name="group_col" placeholder="opcional" size="8"></label> '
+                f'<label>palette <select name="palette">{pal_opts}</select></label> ',
+            ),
+            _form(
+                token,
+                "figure-rarefaction",
+                "figure rarefaction",
+                extra='<label>rarefaction <input name="rarefaction" placeholder="padrão workspace" size="14"></label> '
+                '<label>metric <select name="metric"><option value="observed">observed</option>'
+                '<option value="shannon">shannon</option><option value="simpson">simpson</option>'
+                '<option value="coverage">coverage</option></select></label> '
+                f'<label>palette <select name="palette">{pal_opts}</select></label> ',
+            ),
+            _form(
+                token,
+                "figure-taxa-bar",
+                "figure taxa-bar",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="10"></label> '
+                '<label>group <input name="group_col" placeholder="opcional" size="8"></label> '
+                '<label>top_n <input name="top_n" value="10" size="3"></label> ',
+            ),
+            _form(
+                token,
+                "figure-volcano",
+                "figure volcano",
+                extra='<label>results <input name="results" placeholder="da_results.tsv" required></label> '
+                '<label>term <input name="term" placeholder="opcional" size="8"></label> ',
+            ),
+            _form(
+                token,
+                "figure-heatmap",
+                "figure heatmap",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="10"></label> '
+                '<label>annot <input name="annot_cols" placeholder="opcional" size="9"></label> '
+                '<label>top_n <input name="top_n" value="30" size="3"></label> ',
+            ),
+            _form(
+                token,
+                "figure-network",
+                "figure network",
+                extra='<label>edges <input name="edges" placeholder="padrão workspace" size="14"></label> '
+                '<label>layout <select name="layout"><option value="spring">spring</option>'
+                '<option value="circular">circular</option></select></label> ',
+            ),
+            _form(
+                token,
+                "figure-richness",
+                "figure richness",
+                extra='<label>hill <input name="hill_curve" placeholder="padrão workspace" size="14"></label> '
+                '<label>accum <input name="accumulation" placeholder="padrão workspace" size="14"></label> ',
+            ),
+        ]
+    )
+
+    v2_forms = "\n".join(
+        [
+            _form(
+                token,
+                "aldex",
+                "aldex",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>group <input name="group_col" value="diagnosis" size="9"></label> '
+                '<label>denom <select name="denom"><option value="all">all</option><option value="iqlr">iqlr</option></select></label> ',
+            ),
+            _form(
+                token,
+                "maaslin",
+                "maaslin",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>fixed <input name="fixed_effects" value="diagnosis" size="12"></label> '
+                '<label>random <input name="random_effect" placeholder="opcional" size="8"></label> ',
+            ),
+            _form(
+                token,
+                "varpart",
+                "varpart",
+                extra='<label>dist <input name="dist" placeholder="dist.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>B1 <input name="block1" value="diagnosis" size="10"></label> '
+                '<label>B2 <input name="block2" value="study" size="10"></label> ',
+            ),
+            _form(
+                token,
+                "procrustes",
+                "procrustes",
+                extra='<label>input_a <input name="input_a" placeholder="dist_a.tsv" required></label> '
+                '<label>input_b <input name="input_b" placeholder="dist_b.tsv" required></label> ',
+            ),
+            _form(
+                token,
+                "richness-extrap",
+                "richness-extrap",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>steps <input name="steps" value="10" size="4"></label> ',
+            ),
+            _form(
+                token,
+                "submission-prep",
+                "submission-prep",
+                extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>portal <select name="portal"><option value="both">both</option>'
+                '<option value="ena">ena</option><option value="ncbi">ncbi</option></select></label> '
+                '<label>fastq_dir <input name="fastq_dir" placeholder="opcional" size="10"></label> ',
+            ),
+            _form(
+                token,
+                "submission-verify",
+                "submission-verify",
+                extra='<label>manifest <input name="manifest" placeholder="padrão workspace" size="14"></label> ',
+            ),
+            _form(
+                token,
+                "biom-convert",
+                "biom-convert",
+                extra='<label>input <input name="input" placeholder="counts.tsv" required></label> '
+                '<label>to <select name="to_format"><option value="biom-hdf5">biom-hdf5</option>'
+                '<option value="biom-json">biom-json</option><option value="tsv">tsv</option></select></label> ',
+            ),
+            _form(
+                token,
+                "qza-export",
+                "qza-export",
+                extra='<label>input <input name="input" placeholder="counts.tsv" required></label> '
+                '<label>dir <select name="direction"><option value="to-qza">to-qza</option>'
+                '<option value="from-qza">from-qza</option></select></label> '
+                '<label>type <select name="semantic_type"><option value="FeatureTable[Frequency]">FeatureTable[Frequency]</option>'
+                '<option value="FeatureData[Taxonomy]">FeatureData[Taxonomy]</option>'
+                '<option value="Phylogeny[Rooted]">Phylogeny[Rooted]</option>'
+                '<option value="DistanceMatrix">DistanceMatrix</option></select></label> ',
+            ),
+            _form(
+                token,
+                "export-r-script",
+                "export-r-script",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>target <select name="target"><option value="phyloseq">phyloseq</option>'
+                '<option value="mia">mia</option><option value="spieceasi">spieceasi</option>'
+                '<option value="vegan">vegan</option><option value="all">all</option></select></label> ',
+            ),
+        ]
+    )
+
     cat_rows = "".join(
         f'<tr><td><code>{_esc(a["kind"])}</code></td>'
         f'<td><a href="/bioinfo/artifact/{_esc(a["stem"])}"><code>{_esc(a["stem"])}</code></a></td>'
@@ -1299,6 +1651,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
         + f"<fieldset><legend>comandos de bioinformática do workspace</legend>{ws_btns}</fieldset>"
         + f"<fieldset><legend>inspeção FASTQ por corrida</legend>{run_forms}</fieldset>"
         + f"<fieldset><legend>análises sobre arquivos do workspace (caminhos relativos ao workspace)</legend>{file_forms}</fieldset>"
+        + f"<fieldset><legend>figuras de publicação (SVG + PNG determinísticos)</legend>{figure_forms}</fieldset>"
+        + f"<fieldset><legend>estatística avançada, submissão local e ponte QIIME 2 / BIOM / R</legend>{v2_forms}</fieldset>"
         + f"<h3>artefatos registrados ({cat['total_artifacts']})</h3>"
         + cat_tbl
         + _source(cat["source"])

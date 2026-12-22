@@ -554,6 +554,77 @@ def temporal_dynamics_report(ws: Workspace, prefix: str | None = None) -> dict:
     return {"workspace": ws.name, "prefix": pfx, "temporal_dynamics": data, "source": _source(path)}
 
 
+def figure_report(ws: Workspace, prefix: str | None = None) -> dict:
+    """Return one figure manifest (when prefix is given) or list all recorded figures."""
+    if prefix is None:
+        items: list[dict] = []
+        if ws.metrics_dir.exists():
+            for p in sorted(ws.metrics_dir.glob("figure_*.json"), key=lambda x: x.name):
+                if not p.is_file():
+                    continue
+                data = json.loads(p.read_text(encoding="utf-8"))
+                items.append(
+                    {
+                        "prefix": p.stem,
+                        "figure_type": data.get("figure_type"),
+                        "title": data.get("title"),
+                        "palette": data.get("palette"),
+                        "format": data.get("format"),
+                        "dpi": data.get("dpi"),
+                        "seed": data.get("seed"),
+                        "artifacts": data.get("artifacts"),
+                        "source": _source(p),
+                    }
+                )
+        return {
+            "workspace": ws.name,
+            "figures_count": len(items),
+            "figures": items,
+            "source": _source(ws.metrics_dir),
+        }
+
+    tok = _check_safe_token(prefix, "prefix")
+    pfx = tok if tok.startswith("figure_") else f"figure_{tok}"
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "figure": data, "source": _source(path)}
+
+
+def submission_prep_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "submission" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "submission_prep": data, "source": _source(path)}
+
+
+def submission_verify_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "submission_verify" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "submission_verify": data, "source": _source(path)}
+
+
+def biom_convert_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "biom_convert" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "biom_convert": data, "source": _source(path)}
+
+
+def qza_export_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "qza_interop" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "qza_export": data, "source": _source(path)}
+
+
+def r_script_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "r_script_phyloseq" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "r_script": data, "source": _source(path)}
+
+
 _EXACT_METRIC_KINDS: dict[str, str] = {
     "between": "between",
     "permdisp": "permdisp",
@@ -667,6 +738,18 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "source_track", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("temporal_dynamics"):
         return {"kind": "temporal_dynamics", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("figure_"):
+        return {"kind": "figure", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("submission_verify"):
+        return {"kind": "submission_verify", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("submission"):
+        return {"kind": "submission_prep", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("biom_convert"):
+        return {"kind": "biom_convert", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("qza_interop"):
+        return {"kind": "qza_export", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("r_script"):
+        return {"kind": "r_script", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("clr"):
         return {"kind": "clr", "run": None, "prefix": stem, "metric": None}
     return {"kind": "other", "run": None, "prefix": stem, "metric": None}
