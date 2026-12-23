@@ -196,7 +196,7 @@ def read_labeled_tsv(
     kwargs["keep_default_na"] = False
     kwargs["na_values"] = {name: [""] if i in labels else list(_EMPTY_CELLS) for i, name in enumerate(columns)}
     if "dtype" not in kwargs:
-        kwargs["converters"] = dict.fromkeys(labels, str)
+        kwargs["dtype"] = {columns[i]: str for i in labels}  # a converter hides empty labels in pandas 2
     df = read_tsv(path, exc_cls, sep=sep, **kwargs)
     if len(df) and not isinstance(df.index, pd.RangeIndex):
         raise exc_cls(f"o cabeçalho tem menos colunas que as linhas de dados: {path}")

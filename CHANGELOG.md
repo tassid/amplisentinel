@@ -94,6 +94,7 @@ running the command again writes the new values.
 - `mags` with the tables of nf-core/mag: CheckM2 writes `x.1`, GTDB-Tk and QUAST write `x.1.fa`, so no genome got its taxonomy or N50. The FASTA ending no longer counts. A blank classification entered as the text `nan`.
 
 ### Fixed: files and samples
+- With pandas 2 (the version that Python 3.10 installs), a row without a sample name entered as a sample with an empty name. It is now read as missing, as with pandas 3.
 - `publish` tells how many files of `results/` were not uploaded, and records the number. In a pipeline that writes no `.qza`, and without the `publish` option in `config/runs.yaml`, only the logs and the metrics were sent, the run became `PUBLISHED`, and nothing said so. `clean` never deletes `results/`.
 - A sample named `NA`, `nan`, `None` or `null` was read as an empty cell: some commands stopped with a program error, others said that the label was empty. In the label column only an empty cell is empty now. In the other columns these words still mean no value. The Python and R scripts written by `bio-export` do the same.
 - Files saved by Excel as UTF-8 start with an invisible mark. The synonym table of `taxonomy-check`, the gene sets of `pathway-enrich`, the accession lists and Newick trees were read with that mark as part of the first name: the first accession was lost without a message, and the tables were refused. The mark is skipped now.
