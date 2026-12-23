@@ -7,9 +7,24 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 ## [Unreleased]
 
 ### Added
+- `amplisentinel steps [RUN]`: the steps of the analysis in order and in plain words, next to the QIIME 2 command of each one, for amplicon (nf-core/ampliseq), metagenome (nf-core/mag) and any other pipeline. It says what each step receives and produces and which choice is the researcher's. For a run it shows what `config/runs.yaml` declares and which steps have a ledger event or a result file. It reads only. Also in the dashboard (`/steps`), in the MCP server (`analysis_steps`, 74 tools) and in `docs/etapas.md`.
+- `amplisentinel --help` groups the commands by stage of the work.
+- Own sequencing files: `samplesheet` in `config/runs.yaml` points to a TSV or CSV file with the files of a run. `fetch` reads them where they are, records and compares MD5, and finds cut `.gz` files. No command copies, moves or deletes them. `run` blocks when a file changed after `fetch`.
+- Other pipelines: `pipeline` in `config/runs.yaml` declares name, pinned release, parameters, samplesheet columns and files to publish. States, ledger, `measure`, `publish` and `clean` work for any Nextflow pipeline with `--input` and `--outdir`.
+- nf-core/ampliseq: `pipeline.params` passes the parameters declared by the researcher, such as ITS or long-read options.
+- `measure` of other pipelines: `output.*` and `multiqc.*` metrics, with free rule names in `config/rules.yaml`. Rules that match no metric are listed.
+- `merge`: `merge.classifier` and `merge.classifier_md5` accept a classifier of any database. `silva_classifier` and `silva_md5` still work.
 - `amplisentinel run`: optional `run.max_cpus` and `run.max_memory_gb` in `amplisentinel.yaml` cap what each Nextflow process requests. The limits are written to `resources.config` and recorded in the ledger.
 
+### Changed
+- `merge`, `region-compat` and `inventory --drive` leave out the runs they do not apply to and say which.
+- `clean` counts links apart from deleted files, and refuses when `fastq/` or `work/` is itself a link.
+
 ### Fixed
+- `amplisentinel run`: current Nextflow versions refuse `-with-weblog`, so every run stopped before it started. Process events now use the nf-weblog plugin (Nextflow 25.10 or later), and carry the run name.
+- The Nextflow version in the ledger was only its name, without the number.
+- `amplisentinel run`: with Nextflow versions that print log lines around the JSON of `nextflow inspect`, the ledger listed every container image on the computer as an image of the run. Only the images that the pipeline declares are recorded, and the list is empty when they cannot be read.
+- `amplisentinel measure`: `quality.fastqc_total_sequences_mean` could be in millions with the unit `reads`. It now comes only from `multiqc_fastqc.txt`, which has the count in reads.
 - `amplisentinel fetch`: a download from ENA whose connection closed early without an error was renamed to its final name and never resumed. It now stays as `<file>.part`, is recorded as interrupted with both sizes in the log, and a later `fetch` continues it.
 
 ## [0.3.0] - 2026-12-22

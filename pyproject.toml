@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "amplisentinel"
 version = "0.3.0"
-description = "Auditable experiment manager for multi-run amplicon processing. Reports data, never opinions."
+description = "Auditable experiment manager for multi-run sequencing projects. Reports data, never opinions."
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
 authors = [{ name = "Tassiane Anzolin" }]

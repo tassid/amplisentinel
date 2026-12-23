@@ -27,6 +27,12 @@ from .runs import RunConfig, load_runs
 from .state import RunState
 
 TEMPLATE_RUNS = """# One entry per sequencing run. DADA2 learns one error model per entry.
+#
+# Files of a run, one of the two:
+#   accessions: data/accessions/<RUN>_runs.txt    public data, downloaded from ENA
+#   samplesheet: data/samplesheets/<RUN>.tsv      your own files, read where they are
+#
+# Pipeline of a run: nf-core/ampliseq when `pipeline` is absent. See the README.
 runs: {}
 """
 

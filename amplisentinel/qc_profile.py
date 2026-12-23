@@ -28,7 +28,9 @@ from .primers import (
     _detect_mate,
     _discover_fastq_files,
     iter_fastq_records,
+    own_files,
 )
+from .samplesheet import resolve_path
 from .workspace import Workspace
 
 
@@ -211,8 +213,12 @@ def compute_qc_profile(
     trim_left_r: int = 0,
     max_ee_f: float = 2.0,
     max_ee_r: float = 2.0,
+    mates: dict[Path, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Compute per-mate Phred quality profiles and optional overlap scenarios."""
+    """Compute per-mate Phred quality profiles and optional overlap scenarios.
+
+    `mates` gives R1, R2 or SE per file; without it the file name decides.
+    """
     if max_reads < 1:
         raise QcProfileRefused("max_reads precisa ser >= 1")
     if amplicon_length is not None and amplicon_length < 1:
@@ -224,7 +230,7 @@ def compute_qc_profile(
     file_entries: list[dict[str, Any]] = []
 
     for path in fastq_files:
-        mate = _detect_mate(path.name)
+        mate = mates[path] if mates else _detect_mate(path.name)
         recs = list(iter_fastq_records(path, max_reads=max_reads))
         grouped_records[mate].extend(recs)
         file_entries.append(
@@ -311,12 +317,14 @@ def run_qc_profile(
     if fastq_dir is None:
         if run not in runs:
             raise QcProfileRefused(f"corrida desconhecida neste workspace: {run}")
-        target_dir = ws.root / "runs" / run / "fastq"
+        rc = runs[run]
+        target_dir = resolve_path(ws.root, rc.samplesheet) if rc.samplesheet else ws.root / "runs" / run / "fastq"
     else:
         target_dir = fastq_dir
 
     try:
-        fastq_files = _discover_fastq_files(target_dir)
+        mates = own_files(ws, runs[run]) if fastq_dir is None and runs[run].samplesheet else None
+        fastq_files = list(mates) if mates else _discover_fastq_files(target_dir)
     except PrimersRefused as exc:
         raise QcProfileRefused(str(exc)) from None
 
@@ -330,6 +338,7 @@ def run_qc_profile(
         trim_left_r=trim_left_r,
         max_ee_f=max_ee_f,
         max_ee_r=max_ee_r,
+        mates=mates,
     )
 
     cycles_lines = ["mate\tcycle\treads_reaching\tpct_reads_reaching\tq10\tq25\tq50_median\tq75\tmean_q"]

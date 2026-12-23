@@ -1,11 +1,13 @@
-"""Stage 7: project-wide QIIME 2 merge, SILVA taxonomy, and Provenance Replay.
+"""Stage 7: project-wide QIIME 2 merge, taxonomy, and Provenance Replay.
 
 `amplisentinel merge`:
-1. Requires every configured run to be in `PUBLISHED` or `CLEANED`.
+1. Requires every amplicon run to be in `PUBLISHED` or `CLEANED`. Runs of other
+   pipelines are left out and listed in the manifest.
 2. Checks `region` across `runs.yaml`. If regions differ and no human decision
    has been recorded with `amplisentinel decide merge "..."`, stops in `BLOCKED`
    and lists the regions by run.
-3. Verifies the pinned SILVA classifier MD5 against `amplisentinel.yaml`, runs
+3. Verifies the MD5 of the pinned taxonomy classifier against `amplisentinel.yaml`
+   (`merge.classifier`: SILVA, UNITE, Greengenes2 or any other `.qza`), runs
    `qiime feature-table merge`, `qiime feature-table merge-seqs`,
    `qiime feature-classifier classify-sklearn`, and
    `qiime tools replay-supplement` in the pinned QIIME 2 container.
@@ -24,14 +26,14 @@ from .run import ENGINES
 from .runs import ConfigError
 from .workspace import Workspace
 
-MERGE_KEYS = ("qiime2_image", "silva_classifier", "silva_md5")
+MERGE_KEYS = ("qiime2_image", "classifier", "classifier_md5", "silva_classifier", "silva_md5")
 
 
 class MergeRefused(Exception):
     """Merge could not start."""
 
 
-def merge_settings(ws: Workspace) -> dict[str, str]:
+def merge_settings(ws: Workspace) -> dict[str, Any]:
     """Read and validate `merge` settings from amplisentinel.yaml."""
     meta = ws.meta
     block = meta.get("merge") or {}
@@ -48,19 +50,26 @@ def merge_settings(ws: Workspace) -> dict[str, str]:
         raise MergeRefused(
             "amplisentinel.yaml: falta imagem QIIME 2 travada por digest (@sha256:...) em merge.qiime2_image ou run.qiime2_image"
         )
-    silva = block.get("silva_classifier")
-    silva_md5 = block.get("silva_md5")
-    if not isinstance(silva, str) or not silva.strip():
-        raise MergeRefused("amplisentinel.yaml: falta merge.silva_classifier")
-    if not isinstance(silva_md5, str) or not silva_md5.strip():
-        raise MergeRefused("amplisentinel.yaml: falta merge.silva_md5")
+    # silva_classifier and silva_md5 are the names used before other databases were accepted.
+    old_names = block.get("silva_classifier") is not None or block.get("silva_md5") is not None
+    if old_names and (block.get("classifier") is not None or block.get("classifier_md5") is not None):
+        raise ConfigError(
+            "amplisentinel.yaml merge: use classifier e classifier_md5, ou silva_classifier e silva_md5, não os dois pares"
+        )
+    path_key, md5_key = ("silva_classifier", "silva_md5") if old_names else ("classifier", "classifier_md5")
+    classifier, classifier_md5 = block.get(path_key), block.get(md5_key)
+    if not isinstance(classifier, str) or not classifier.strip():
+        raise MergeRefused(f"amplisentinel.yaml: falta merge.{path_key}")
+    if not isinstance(classifier_md5, str) or not classifier_md5.strip():
+        raise MergeRefused(f"amplisentinel.yaml: falta merge.{md5_key}")
     engine = meta.get("container_engine", "docker")
     if engine not in ENGINES:
         raise ConfigError(f"amplisentinel.yaml container_engine: aceitos {', '.join(ENGINES)}")
     return {
         "qiime2_image": image.strip(),
-        "silva_classifier": silva.strip(),
-        "silva_md5": silva_md5.strip().lower(),
+        "classifier": classifier.strip(),
+        "classifier_md5": classifier_md5.strip().lower(),
+        "old_names": old_names,
         "container_engine": engine,
     }
 
@@ -96,10 +105,14 @@ def _latest_merge_decision(ws: Workspace) -> str | None:
 
 
 def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str, Any]:
-    """Merge all PUBLISHED/CLEANED runs after checking regions and SILVA MD5."""
-    runs = ws.runs()
-    if not runs:
+    """Merge all PUBLISHED/CLEANED amplicon runs after checking regions and the classifier MD5."""
+    configured = ws.runs()
+    if not configured:
         raise MergeRefused("nenhuma corrida configurada em config/runs.yaml")
+    runs = {r: cfg for r, cfg in configured.items() if cfg.pipeline.is_ampliseq}
+    left_out = {r: cfg.pipeline.name for r, cfg in configured.items() if r not in runs}
+    if not runs:
+        raise MergeRefused(f"merge une só corridas de amplicon; pipelines declarados: {left_out}")
 
     not_ready = {r: ws.state.get(r) for r in sorted(runs) if ws.state.get(r) not in ("PUBLISHED", "CLEANED")}
     if not_ready:
@@ -143,31 +156,31 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
         }
 
     cfg = merge_settings(ws)
-    silva_path = Path(cfg["silva_classifier"])
-    if not silva_path.is_absolute():
-        silva_path = (ws.root / silva_path).resolve()
-    if not silva_path.exists():
+    classifier_path = Path(cfg["classifier"])
+    if not classifier_path.is_absolute():
+        classifier_path = (ws.root / classifier_path).resolve()
+    if not classifier_path.exists():
         ws.ledger.append(
             "error",
-            {"run": "merge", "stage": "merge", "reason": f"classificador SILVA não encontrado: {silva_path}"},
+            {"run": "merge", "stage": "merge", "reason": f"classificador não encontrado: {classifier_path}"},
         )
-        return {"status": "BLOCKED", "reason": f"classificador SILVA não encontrado: {silva_path}", "regions_by_run": regions_by_run}
+        return {"status": "BLOCKED", "reason": f"classificador não encontrado: {classifier_path}", "regions_by_run": regions_by_run}
 
-    got_md5 = md5_file(silva_path)
-    if got_md5 != cfg["silva_md5"]:
+    got_md5 = md5_file(classifier_path)
+    if got_md5 != cfg["classifier_md5"]:
         ws.ledger.append(
             "error",
             {
                 "run": "merge",
                 "stage": "merge",
-                "reason": "MD5 do classificador SILVA diferente do configurado",
-                "expected_md5": cfg["silva_md5"],
+                "reason": "MD5 do classificador diferente do configurado",
+                "expected_md5": cfg["classifier_md5"],
                 "obtained_md5": got_md5,
             },
         )
         return {
             "status": "BLOCKED",
-            "reason": f"MD5 do SILVA ({got_md5}) difere do esperado ({cfg['silva_md5']})",
+            "reason": f"MD5 do classificador ({got_md5}) difere do esperado ({cfg['classifier_md5']})",
             "regions_by_run": regions_by_run,
         }
 
@@ -185,7 +198,10 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
 
     engine = cfg["container_engine"]
     image = cfg["qiime2_image"]
-    base = [engine, "run", "--rm", "-v", f"{ws.root}:{ws.root}", image]
+    mounts = ["-v", f"{ws.root}:{ws.root}"]
+    if not classifier_path.is_relative_to(ws.root.resolve()):
+        mounts.extend(["-v", f"{classifier_path.parent}:{classifier_path.parent}:ro"])
+    base = [engine, "run", "--rm", *mounts, image]
 
     cmd_tables = [*base, "qiime", "feature-table", "merge"]
     for t in tables:
@@ -200,7 +216,7 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
     cmd_tax = [
         *base,
         "qiime", "feature-classifier", "classify-sklearn",
-        "--i-classifier", str(silva_path),
+        "--i-classifier", str(classifier_path),
         "--i-reads", str(merged_seqs),
         "--o-classification", str(merged_tax),
     ]
@@ -231,19 +247,19 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
         "merged_taxonomy": file_info(merged_tax),
         "replay_supplement": file_info(replay_zip),
     }
+    classifier = {"path": str(classifier_path), "md5": got_md5, "sha256": sha256_file(classifier_path)}
+    # A workspace with the old key names keeps the field its older ledger entries have.
+    classifier_fields = {"classifier": classifier, **({"silva_classifier": classifier} if cfg["old_names"] else {})}
     manifest = {
         "workspace": ws.name,
         "generated_at": utc_iso(),
         "status": "COMPLETED",
         "runs": sorted(runs),
+        "runs_left_out": left_out,
         "regions_by_run": regions_by_run,
         "strategy": strategy,
         "qiime2_image": image,
-        "silva_classifier": {
-            "path": str(silva_path),
-            "md5": got_md5,
-            "sha256": sha256_file(silva_path),
-        },
+        **classifier_fields,
         "artifacts": {k: v for k, v in artifacts.items() if v is not None},
     }
     m_sha = write_json_atomic(manifest_path, manifest)
@@ -253,10 +269,11 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
         {
             "run": "merge",
             "runs": sorted(runs),
+            "runs_left_out": left_out,
             "regions_by_run": regions_by_run,
             "strategy": strategy,
             "qiime2_image": image,
-            "silva_classifier": manifest["silva_classifier"],
+            **classifier_fields,
             "artifacts": manifest["artifacts"],
             "manifest": {"path": str(manifest_path), "sha256": m_sha},
         },
@@ -264,6 +281,7 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
     return {
         "status": "COMPLETED",
         "runs": sorted(runs),
+        "runs_left_out": left_out,
         "regions_by_run": regions_by_run,
         "strategy": strategy,
         "artifacts": manifest["artifacts"],

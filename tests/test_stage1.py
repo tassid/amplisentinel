@@ -113,7 +113,7 @@ def test_unknown_run_key_is_refused_and_lists_accepted_keys():
         parse_runs(data)
     msg = str(exc.value)
     assert "truncation" in msg
-    assert "accessions, region, primers, drive_path, metadata" in msg
+    assert "accessions, samplesheet, pipeline, region, primers, drive_path, metadata" in msg
 
 
 def test_unknown_top_level_and_primer_keys_are_refused():

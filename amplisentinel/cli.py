@@ -88,7 +88,7 @@ from . import (
 from . import inventory as inv
 from . import queries as q
 from . import run as run_worker
-from .cli_help import fill_missing_help
+from .cli_help import GroupedParser, fill_missing_help
 from .common import input_file_error_message, safe_prefix
 from .ext import ToolError
 from .runs import ConfigError
@@ -129,6 +129,32 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_steps(args) -> int:
+    from . import steps
+
+    if args.format == "md":
+        print(steps.render_markdown(), end="")
+        return 0
+    try:
+        if args.run is None and args.path:
+            maps = [steps.steps_map(args.path)]
+            data = {"run": None, "maps": maps}
+        else:
+            data = steps.steps_report(_ws(args), args.run, args.path)
+            maps = data["maps"] if args.run is None else [data]
+        found = [steps.find_step(m, args.step) for m in maps] if args.step else []
+    except q.QueryError as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps(found if args.step else data, indent=2, ensure_ascii=False, default=str))
+    elif args.step:
+        print("\n\n".join(steps.render_step(m, s) for m, s in zip(maps, found, strict=True)))
+    else:
+        print("\n\n".join(steps.render_map(m) for m in maps))
+    return 0
+
+
 def cmd_move(args) -> int:
     ws = _ws(args)
     try:
@@ -163,6 +189,8 @@ def cmd_inventory(args) -> int:
         print(f"arquivos FASTQ esperados: {rec['files']}")
         print(f"presentes no Drive: {rec['present_in_drive']}")
         print(f"MD5 iguais ao ENA: {rec['equal']}")
+        if rec["runs_with_own_data"]:
+            print(f"corridas com arquivos próprios (sem registro no ENA): {', '.join(rec['runs_with_own_data'])}")
         if rec["runs_without_drive_path"]:
             print(f"corridas sem drive_path (não consultadas): {', '.join(rec['runs_without_drive_path'])}")
         print(f"{rec['output']['path']}  sha256={rec['output']['sha256'][:16]}")
@@ -177,7 +205,14 @@ def cmd_fetch(args) -> int:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     print(f"{ws.name}/{res['run']} -> {res['state']}")
-    print(f"arquivos: {res['files']}  MD5 igual ao ENA: {res['equal']}")
+    if res["source"] == "samplesheet":
+        print(
+            f"arquivos: {res['files']}  MD5 igual ao da samplesheet: {res['equal']}  "
+            f"sem MD5 de referência: {res['without_reference_md5']}"
+        )
+        print("os arquivos foram lidos onde estão; nada foi copiado, movido ou apagado")
+    else:
+        print(f"arquivos: {res['files']}  MD5 igual ao ENA: {res['equal']}")
     for p in res["problems"]:
         where = p.get("file") or p.get("accession") or res["run"]
         log = f"  log: {p['log']['path']}" if p.get("log") else ""
@@ -200,11 +235,15 @@ def cmd_run(args) -> int:
         print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
         return 0 if res["status"] == "COMPLETED" else 1
     try:
-        res = run_worker.run_ampliseq(ws, args.run, weblog_port=args.weblog_port)
+        res = run_worker.run_pipeline(ws, args.run, weblog_port=args.weblog_port)
     except run_worker.RunRefused as exc:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     print(f"{ws.name}/{res['run']} -> {res['state']}")
+    if res.get("changed_files"):
+        for c in res["changed_files"]:
+            print(f"  {c['file']}: {c['reason']} (esperado {c['expected']}, obtido {c['obtained']})")
+        return 1
     print(f"amostras: {res['samples']}")
     print(f"samplesheet: {res['samplesheet']['path']}  sha256={res['samplesheet']['sha256'][:16]}")
     print(f"params: {res['params']['path']}  sha256={res['params']['sha256'][:16]}")
@@ -397,6 +436,8 @@ def cmd_measure(args) -> int:
     print(f"métricas: {res['metrics_count']}  violações: {len(res['violations'])}")
     for v in res["violations"]:
         print(f"  {v['metric']}: {v['value']} ({v['result']} {v['rule']})")
+    for ref in res["rules_without_metric"]:
+        print(f"  regra {ref}: nenhuma métrica com esse nome nesta corrida")
     print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
     return 0 if res["state"] == "MEASURED" else 1
 
@@ -498,6 +539,8 @@ def cmd_merge(args) -> int:
     print(f"{ws.name}/merge -> {res['status']}")
     for r, reg in sorted((res.get("regions_by_run") or {}).items()):
         print(f"  {r}: {reg}")
+    for r, name in sorted((res.get("runs_left_out") or {}).items()):
+        print(f"  {r}: fora do merge ({name})")
     if res.get("strategy"):
         print(f"estratégia: {res['strategy']}")
     if res.get("manifest"):
@@ -2663,7 +2706,7 @@ def _first_non_finite_option(args: argparse.Namespace) -> str | None:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the full ``amplisentinel`` parser (all subcommands, help filled)."""
-    p = argparse.ArgumentParser(prog="amplisentinel", description=__doc__)
+    p = GroupedParser(prog="amplisentinel", description=__doc__)
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument(
         "-w",
@@ -2671,7 +2714,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("AMPLISENTINEL_WORKSPACE", "."),
         help="pasta do projeto (padrão: AMPLISENTINEL_WORKSPACE ou a pasta atual)",
     )
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=argparse.ArgumentParser)
 
     s = sub.add_parser("new", help="cria um workspace para um projeto")
     s.add_argument("path")
@@ -2684,6 +2727,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("status", help="estado de cada corrida")
     s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("steps", help="mostra as etapas em ordem, em palavras simples, e quais já têm registro")
+    s.add_argument("run", nargs="?", help="corrida de config/runs.yaml; sem ela, mostra só o mapa")
+    s.add_argument("--step", help="detalhe de uma etapa: número ou nome (ex.: 5 ou asv)")
+    s.add_argument("--path", choices=["amplicon", "metagenome", "other"],
+                   help="mostra o mapa de um caminho sem ler nenhuma corrida")
+    s.add_argument("--format", choices=["text", "json", "md"], default="text",
+                   help="formato da saída; md gera docs/etapas.md")
+    s.set_defaults(func=cmd_steps)
 
     s = sub.add_parser("move", help="muda o estado de uma corrida")
     s.add_argument("run")
@@ -2700,7 +2752,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--drive", action="store_true", help="também cruza com o Drive (rclone, sem download)")
     s.set_defaults(func=cmd_inventory)
 
-    s = sub.add_parser("fetch", help="baixa os FASTQ de uma corrida e confere o MD5 do ENA")
+    s = sub.add_parser("fetch", help="baixa os FASTQ de uma corrida e confere o MD5 do ENA, ou confere seus arquivos no lugar (samplesheet)")
     s.add_argument("run")
     s.add_argument("--via", choices=["direct", "fetchngs"], default="direct",
                    help="direct: rclone/HTTPS (padrão); fetchngs: nf-core/fetchngs travado")
@@ -2708,23 +2760,23 @@ def build_parser() -> argparse.ArgumentParser:
                    help="auto: Drive quando o arquivo está lá, senão ENA")
     s.set_defaults(func=cmd_fetch)
 
-    s = sub.add_parser("run", help="executa nf-core/ampliseq (ou Deblur) para uma corrida")
+    s = sub.add_parser("run", help="executa o pipeline da corrida: nf-core/ampliseq (padrão), o declarado em runs.yaml, ou Deblur")
     s.add_argument("run")
     s.add_argument("--denoiser", choices=["dada2", "deblur"], default="dada2",
-                   help="dada2: nf-core/ampliseq (padrão); deblur: experimento separado no QIIME 2")
+                   help="dada2: pipeline da corrida, nf-core/ampliseq por padrão; deblur: experimento separado no QIIME 2")
     s.add_argument("--trim-length", type=int, default=None,
                    help="comprimento de corte para Deblur (ou deblur.trim_length em rules.yaml)")
     s.add_argument("--weblog-port", type=int, default=None,
-                   help="porta local de -with-weblog (padrão: amplisentinel.yaml ou 8765)")
+                   help="porta local que recebe os eventos do Nextflow (padrão: amplisentinel.yaml ou 8765)")
     s.set_defaults(func=cmd_run)
 
-    s = sub.add_parser("listen", help="escuta eventos -with-weblog do Nextflow em 127.0.0.1")
+    s = sub.add_parser("listen", help="escuta eventos de processo do Nextflow em 127.0.0.1")
     s.add_argument("--port", type=int, default=None,
                    help="porta local (padrão: run.weblog_port ou 8765)")
     s.add_argument("--run", default=None, help="nome da corrida quando não estiver nos parâmetros do evento")
     s.set_defaults(func=cmd_listen)
 
-    s = sub.add_parser("measure", help="extrai métricas do ampliseq e compara com config/rules.yaml")
+    s = sub.add_parser("measure", help="extrai métricas dos resultados e compara com config/rules.yaml")
     s.add_argument("run", nargs="?", default=None)
     s.add_argument("--dry-run", action="store_true", help="simula avaliação contra config/rules.yaml ou --rules sem alterar ledger ou estado")
     s.add_argument("--bioinfo-dry-run", action="store_true", help="avalia regras opcionais de bioinformática (permdisp/alpha/mags/functional/ml_audit) sem mutação")
@@ -2750,7 +2802,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("run")
     s.set_defaults(func=cmd_clean)
 
-    s = sub.add_parser("merge", help="une corridas PUBLISHED/CLEANED, atribui taxonomia SILVA e gera replay-supplement")
+    s = sub.add_parser("merge", help="une corridas PUBLISHED/CLEANED, atribui taxonomia com o classificador declarado e gera replay-supplement")
     s.set_defaults(func=cmd_merge)
 
     s = sub.add_parser("between", help="PERMANOVA global e sequencial estratificada entre estudos e diagnósticos")

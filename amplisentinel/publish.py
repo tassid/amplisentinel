@@ -1,7 +1,8 @@
 """Stage 6: publish verified run outputs and safely clean local raw files.
 
 `amplisentinel publish <RUN>`:
-  Uploads `.qza`, `.qzv`, metrics, logs, and the run's ledger slice to
+  Uploads `.qza`, `.qzv`, metrics, logs, the files of results/ that match
+  `pipeline.publish` in runs.yaml, and the run's ledger slice to
   `gdrive_rw:<workspace>/<RUN>/`, registers the bundle in DVC, logs the run in
   MLflow (including Git commit and ledger head hash), checks remote MD5s after
   upload, and transitions `MEASURED -> PUBLISHED`.
@@ -10,13 +11,15 @@
   Runs strictly in `PUBLISHED`, re-checks remote MD5s against the published
   manifest before touching disk, deletes `runs/<RUN>/fastq/` and
   `runs/<RUN>/work/`, records every deleted file with its hash in the ledger,
-  and transitions `PUBLISHED -> CLEANED`.
+  and transitions `PUBLISHED -> CLEANED`. Links are removed without touching the
+  file they point to, so the researcher's own files (`samplesheet`) stay.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +34,7 @@ from .common import (
 )
 from .ext import Runner, ToolError, call, subprocess_runner
 from .ledger import git_commit
-from .run import settings
+from .run import pipeline_of, settings
 from .workspace import Workspace
 
 DRIVE_RW_REMOTE = "gdrive_rw"
@@ -45,7 +48,9 @@ class CleanRefused(Exception):
     """Clean was refused. No local files were deleted."""
 
 
-def _collect_artifacts(ws: Workspace, run: str, slice_path: Path) -> list[tuple[Path, str]]:
+def _collect_artifacts(
+    ws: Workspace, run: str, slice_path: Path, patterns: tuple[str, ...] = ()
+) -> list[tuple[Path, str]]:
     run_dir = ws.root / "runs" / run
     items: list[tuple[Path, str]] = []
     seen: set[Path] = set()
@@ -64,12 +69,21 @@ def _collect_artifacts(ws: Workspace, run: str, slice_path: Path) -> list[tuple[
 
     metrics_path = ws.metrics_dir / f"{run}.json"
     add(metrics_path, f"metrics/{run}.json")
+    add(ws.metrics_dir / f"{run}_output_files.tsv", f"metrics/{run}_output_files.tsv")
 
-    ampliseq_dir = run_dir / "ampliseq"
-    if ampliseq_dir.exists():
-        for p in sorted(ampliseq_dir.rglob("*")):
-            if p.is_file():
-                add(p, f"logs/ampliseq/{p.relative_to(ampliseq_dir).as_posix()}")
+    results = run_dir / "results"
+    if patterns and results.exists():
+        for p in sorted(results.rglob("*")):
+            rel = p.relative_to(results).as_posix()
+            if p.is_file() and any(fnmatchcase(rel, pattern) for pattern in patterns):
+                add(p, f"artifacts/results/{rel}")
+
+    for folder in ("ampliseq", "pipeline"):
+        files_dir = run_dir / folder
+        if files_dir.exists():
+            for p in sorted(files_dir.rglob("*")):
+                if p.is_file():
+                    add(p, f"logs/{folder}/{p.relative_to(files_dir).as_posix()}")
 
     logs_dir = ws.home / "logs"
     if logs_dir.exists():
@@ -130,7 +144,7 @@ def publish_run(
     slice_path = publish_dir / "ledger_slice.jsonl"
     slice_sha = _write_ledger_slice(ws, run, slice_path)
 
-    items = _collect_artifacts(ws, run, slice_path)
+    items = _collect_artifacts(ws, run, slice_path, rc.pipeline.publish)
     if not items:
         raise PublishRefused(f"corrida {run}: nenhum artefato para publicar")
 
@@ -248,7 +262,7 @@ def publish_run(
             if isinstance(v, dict) and isinstance(v.get("value"), (int, float)):
                 numeric_metrics[k.replace(".", "_")] = float(v["value"])
 
-    cfg = settings(ws)
+    pipeline_name, release = pipeline_of(rc, settings(ws))
     head_entries = ws.ledger.entries()
     ledger_head = head_entries[-1]["hash"] if head_entries else ("0" * 64)
     mlflow_info = log_mlflow_run(
@@ -257,7 +271,11 @@ def publish_run(
         params={
             "run": run,
             "region": rc.region or "",
-            "ampliseq_release": cfg.ampliseq_release,
+            **(
+                {"ampliseq_release": release}
+                if rc.pipeline.is_ampliseq
+                else {"pipeline": pipeline_name, "pipeline_release": release}
+            ),
             "git_commit": git_commit(ws.root) or "unknown",
             "ledger_head": ledger_head,
             "ledger_slice_sha256": slice_sha,
@@ -347,13 +365,20 @@ def clean_run(
             f"corrida {run}: hash remoto divergente ou arquivo ausente ({len(mismatches)}); nada foi apagado"
         )
 
+    linked = [str(run_dir / f) for f in ("fastq", "work") if (run_dir / f).is_symlink()]
+    if linked:
+        raise CleanRefused(f"corrida {run}: {linked} aponta para outra pasta; nada foi apagado")
+
     deleted: list[dict[str, Any]] = []
+    links_removed = 0
     for folder_name in ("fastq", "work"):
         folder = run_dir / folder_name
         if not folder.exists():
             continue
         for p in sorted(folder.rglob("*")):
-            if p.is_file():
+            if p.is_symlink():  # the file it points to is not deleted
+                links_removed += 1
+            elif p.is_file():
                 deleted.append(
                     {
                         "path": str(p),
@@ -372,6 +397,7 @@ def clean_run(
             "generated_at": utc_iso(),
             "remote_root": remote_root,
             "deleted_files": deleted,
+            "links_removed": links_removed,
         },
     )
     ws.ledger.append(
@@ -380,6 +406,7 @@ def clean_run(
             "run": run,
             "deleted_count": len(deleted),
             "deleted_files": deleted,
+            "links_removed": links_removed,
             "manifest": {"path": str(clean_manifest_path), "sha256": cm_sha},
         },
     )

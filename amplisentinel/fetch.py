@@ -20,6 +20,11 @@
    event listing the files and the literal error logs.
 6. Writes runs/<RUN>/fetch_manifest.json and records its sha256 in the ledger.
 
+A run with `samplesheet` instead of `accessions` uses the researcher's own files.
+Nothing is downloaded or copied: each file is read where it is, its MD5 is
+recorded and compared with the one in the sample sheet when there is one, and a
+.gz file is decompressed to its end to detect a cut file.
+
 Nothing is deleted or overwritten here. A file already present is checked as
 it is; if its MD5 differs from ENA, the run is BLOCKED and the file stays.
 """
@@ -42,7 +47,8 @@ from pathlib import Path
 from . import inventory as inv
 from . import reconcile
 from .ext import Runner, ToolError, call, save_log, subprocess_runner
-from .runs import ConfigError
+from .runs import ConfigError, RunConfig
+from .samplesheet import SamplesheetError, inspect_file, read_samplesheet
 from .workspace import Workspace
 
 DEFAULT_DISK_SLACK = 1.2
@@ -233,6 +239,99 @@ def _via_fetchngs(
     return origin, problems
 
 
+def _startable_state(ws: Workspace, run: str) -> str:
+    current = ws.state.get(run)
+    if current == "BLOCKED":
+        raise FetchRefused(f"{run} está em BLOCKED; sair de BLOCKED exige `amplisentinel move {run} FETCHING -j`")
+    if current not in ("PENDING", "FETCHING"):
+        raise FetchRefused(f"{run} está em {current}; fetch só roda em PENDING ou FETCHING")
+    return current
+
+
+def _finish(ws: Workspace, run: str, manifest: dict, *, equal: int) -> dict:
+    """Write the manifest, record the result and move the run to MD5_OK or BLOCKED."""
+    entries, problems = manifest["files"], manifest["problems"]
+    to = "MD5_OK" if not problems and entries else "BLOCKED"
+    if not entries and not problems:
+        problems.append({"accession": None, "file": None, "reason": "nenhum FASTQ listado para a corrida"})
+    manifest_path = ws.root / "runs" / run / "fetch_manifest.json"
+    digest = _write_json_atomic(manifest_path, manifest)
+    completed = {"run": run, "manifest": {"path": str(manifest_path), "sha256": digest},
+                 "files": len(entries), "equal": equal, "result": to}
+    if manifest["source"] == "samplesheet":
+        completed["without_reference_md5"] = sum(e["equal"] is None for e in entries)
+    ws.ledger.append("fetch_completed", completed)
+    if to == "BLOCKED":
+        ws.ledger.append("error", {"run": run, "stage": "fetch", "files": problems})
+    ws.state.move(run, to)
+    return {
+        "run": run,
+        "state": to,
+        "source": manifest["source"],
+        "files": len(entries),
+        "equal": equal,
+        "without_reference_md5": completed.get("without_reference_md5", 0),
+        "problems": problems,
+        "manifest": {"path": str(manifest_path), "sha256": digest},
+    }
+
+
+def _fetch_own_files(ws: Workspace, run: str, rc: RunConfig) -> dict:
+    """Check the researcher's own files where they are."""
+    try:
+        data = read_samplesheet(ws.root, rc.samplesheet or "")
+    except SamplesheetError as exc:
+        raise FetchRefused(f"corrida {run}: {exc}") from None
+    current = _startable_state(ws, run)
+    if current == "PENDING":
+        ws.state.move(run, "FETCHING")
+    sheet = {"path": str(data.path), "sha256": data.sha256}
+    ws.ledger.append(
+        "fetch_started",
+        {"run": run, "via": "direct", "source": "samplesheet", "files": len(data.files),
+         "samplesheet": sheet, "resumed": current == "FETCHING"},
+    )
+    entries: list[dict] = []
+    problems: list[dict] = []
+    checked: dict[Path, dict] = {}
+    for f in data.files:
+        if f.path not in checked:
+            checked[f.path] = inspect_file(f.path)
+        got = checked[f.path]
+        entry = {
+            "file": f.path.name,
+            "sample": f.sample,
+            "column": f.column,
+            "source": "samplesheet",
+            "location": str(f.path),
+            "bytes": got["bytes"],
+            "md5_expected": f.md5,
+            "md5_obtained": got["md5"],
+            "equal": None if f.md5 is None or got["md5"] is None else got["md5"] == f.md5,
+        }
+        entries.append(entry)
+        if got["md5"] is not None:
+            ws.ledger.append("file_verified", {"run": run, **{k: entry[k] for k in (
+                "file", "sample", "location", "source", "bytes", "md5_expected", "md5_obtained", "equal")}})
+        where = {"accession": None, "sample": f.sample, "file": str(f.path)}
+        if got["problem"]:
+            problems.append({**where, "reason": got["problem"]})
+        if entry["equal"] is False:
+            problems.append({**where, "reason": "MD5 local diferente do MD5 da samplesheet"})
+    manifest = {
+        "run": run,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "via": "direct",
+        "source": "samplesheet",
+        "samplesheet": sheet,
+        "file_columns": list(data.file_columns),
+        "rows": list(data.rows),
+        "files": entries,
+        "problems": problems,
+    }
+    return _finish(ws, run, manifest, equal=sum(e["equal"] is True for e in entries))
+
+
 def run_fetch(
     ws: Workspace,
     run: str,
@@ -253,8 +352,14 @@ def run_fetch(
     if run not in runs:
         raise FetchRefused(f"corrida desconhecida neste workspace: {run}")
     rc = runs[run]
+    if rc.samplesheet:
+        if via != "direct" or source != "auto":
+            raise FetchRefused(f"corrida {run}: --via e --source valem só para dados públicos (accessions)")
+        return _fetch_own_files(ws, run, rc)
     if not rc.accessions:
-        raise FetchRefused(f"corrida {run}: falta 'accessions' em config/runs.yaml")
+        raise FetchRefused(
+            f"corrida {run}: falta 'accessions' (dados públicos) ou 'samplesheet' (seus arquivos) em config/runs.yaml"
+        )
     acc_path = ws.root / rc.accessions
     if not acc_path.exists():
         raise FetchRefused(f"arquivo de accessions não encontrado para {run}: {acc_path}")
@@ -264,11 +369,7 @@ def run_fetch(
     if via == "fetchngs" and not cfg.fetchngs_release:
         raise FetchRefused("--via fetchngs exige fetch.fetchngs_release em amplisentinel.yaml (release travada)")
 
-    current = ws.state.get(run)
-    if current == "BLOCKED":
-        raise FetchRefused(f"{run} está em BLOCKED; sair de BLOCKED exige `amplisentinel move {run} FETCHING -j`")
-    if current not in ("PENDING", "FETCHING"):
-        raise FetchRefused(f"{run} está em {current}; fetch só roda em PENDING ou FETCHING")
+    current = _startable_state(ws, run)
 
     accessions = inv.read_accessions(acc_path)
     try:
@@ -379,10 +480,6 @@ def run_fetch(
         elif not any(p.get("file") == f.name for p in problems):
             problems.append({"accession": f.accession, "file": f.name, "reason": "arquivo não obtido"})
 
-    to = "MD5_OK" if not problems and entries else "BLOCKED"
-    if not entries and not problems:
-        problems.append({"accession": None, "file": None, "reason": "nenhum FASTQ listado para a corrida"})
-    manifest_path = ws.root / "runs" / run / "fetch_manifest.json"
     manifest = {
         "run": run,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -391,20 +488,4 @@ def run_fetch(
         "files": entries,
         "problems": problems,
     }
-    digest = _write_json_atomic(manifest_path, manifest)
-    ws.ledger.append(
-        "fetch_completed",
-        {"run": run, "manifest": {"path": str(manifest_path), "sha256": digest},
-         "files": len(entries), "equal": sum(e["equal"] for e in entries), "result": to},
-    )
-    if to == "BLOCKED":
-        ws.ledger.append("error", {"run": run, "stage": "fetch", "files": problems})
-    ws.state.move(run, to)
-    return {
-        "run": run,
-        "state": to,
-        "files": len(entries),
-        "equal": sum(e["equal"] for e in entries),
-        "problems": problems,
-        "manifest": {"path": str(manifest_path), "sha256": digest},
-    }
+    return _finish(ws, run, manifest, equal=sum(e["equal"] for e in entries))

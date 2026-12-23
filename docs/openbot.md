@@ -24,15 +24,16 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (73 total, all read only, all return the source file and its sha256):
+Tools (74 total, all read only, all return the source file and its sha256):
 
-### Core pipeline, ledger, and workspace (13 tools)
+### Core pipeline, ledger, and workspace (14 tools)
 
 | Tool | Returns |
 |---|---|
 | `workspace` | name, title, configured runs |
 | `status` | state of every run, counts by state |
 | `run_detail(run)` | state and full ledger history of one run |
+| `analysis_steps(run?)` | ordered steps in plain words; with a run, what is declared and on record |
 | `run_metrics(run)` | recorded metrics and the researcher's rules file |
 | `inventory(study?)` | accessions, ENA layout, instruments, reads, GB per study |
 | `ledger_tail(n)` | last n ledger entries |

@@ -2,7 +2,7 @@
 
 # AmpliSentinel
 
-**Auditable experiment manager for multi-run amplicon processing.**
+**Auditable experiment manager for multi-run sequencing projects.**
 AmpliSentinel watches every step, records everything, and reports data. It never gives opinions.
 
 Python package: `amplisentinel` · Command: `amplisentinel` · License: BSD-3-Clause
@@ -11,15 +11,18 @@ Python package: `amplisentinel` · Command: `amplisentinel` · License: BSD-3-Cl
 
 ## Why
 
-Processing ~100 GB of public 16S data from many studies on one laptop means running in parts:
-download one sequencing run, process it, check it, publish the results, delete the raw files,
-move to the next. AmpliSentinel makes that loop reproducible and auditable:
+Processing ~100 GB of sequencing data on one laptop means running in parts: get one
+sequencing run, process it, check it, publish the results, delete the temporary files, move to
+the next. AmpliSentinel makes that loop reproducible and auditable, for public data or for the
+files of your own laboratory, with nf-core/ampliseq (default) or another pipeline that you choose:
 
 1. **Hash-chained ledger.** Every event is one JSON line carrying the hash of the line before it.
    Editing or deleting any past line is detected by `amplisentinel verify`.
 2. **State machine per sequencing run.** `PENDING → FETCHING → MD5_OK → PROCESSING → MEASURED → PUBLISHED → CLEANED`,
    with `BLOCKED` reachable from the risky steps. Leaving `BLOCKED` requires a justification typed by the researcher.
-3. **Official checksums.** Raw data identity is checked against the MD5 published by ENA.
+3. **Official checksums.** Raw data identity is checked against the MD5 published by ENA, or
+   against the MD5 your sequencing centre gave you. Your own files are read where they are:
+   never copied, moved, renamed or deleted.
 4. **Data, not opinions.** Values are compared only against thresholds the researcher writes in
    `config/rules.yaml`. With an empty file, AmpliSentinel reports raw numbers only.
 5. **Human decisions are marked as human.** The ledger separates `actor: amplisentinel` from `actor: human`.
@@ -36,9 +39,10 @@ move to the next. AmpliSentinel makes that loop reproducible and auditable:
                               └──┬───────┬──────┬────┬──┘
                                  │       │      │    │
                               fetch     run  measure publish/clean
-                       (rclone / ENA) (Nextflow  (metrics)  (Drive, DVC)
-                                      + nf-core/ampliseq
-                                      + QIIME 2 in Colima)
+                       (rclone / ENA  (Nextflow  (metrics)  (Drive, DVC)
+                        / own files)   + nf-core/ampliseq
+                                       or another pipeline,
+                                       in Colima)
 ```
 
 ## Status
@@ -52,13 +56,16 @@ move to the next. AmpliSentinel makes that loop reproducible and auditable:
 | Drive reconciliation (ENA MD5 × rclone listing, no download) | working |
 | External tool layer (`amplisentinel/ext/`, logs every call) | working |
 | fetch (Drive via rclone, ENA HTTPS with resume, optional nf-core/fetchngs, MD5) | working |
+| fetch of your own files (`samplesheet`: MD5 and gzip check in place) | working |
 | run (Nextflow + nf-core/ampliseq 3.1.0 per run) | working |
+| run of another pipeline (`pipeline` in `runs.yaml`: name, release, parameters, samplesheet columns) | working |
 | measure (DADA2 stats, cutadapt, depth, MultiQC, rules) | working |
+| measure of another pipeline (output files, MultiQC general statistics, rules) | working |
 | publish / clean (Drive, DVC, MLflow) | working |
-| merge (QIIME 2 merge, SILVA by MD5, replay-supplement) | working |
+| merge (QIIME 2 merge of amplicon runs, taxonomy classifier by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 73 tools, serve-all, launchd) | working |
+| MCP server (read only, 74 tools, serve-all, launchd) | working |
 | Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, publication figures, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
@@ -75,7 +82,8 @@ workspaces/cervical-cancer/
   amplisentinel.yaml       name, title, tool versions and image digests
   config/runs.yaml         sequencing runs
   config/rules.yaml        thresholds written by the researcher
-  data/accessions/         <STUDY>_runs.txt
+  data/accessions/         <STUDY>_runs.txt (public data)
+  data/samplesheets/       <RUN>.tsv (your own files; not committed)
   .amplisentinel/          ledger, state, inventory, metrics (not committed)
 ```
 
@@ -179,12 +187,14 @@ Before `fetch` and `run` work, the researcher fills in:
 
 | Where | What | Needed by |
 |---|---|---|
-| `config/runs.yaml` | `region`, `primers.forward`, `primers.reverse` of each run | `run` |
+| `config/runs.yaml` | `accessions` (public data) or `samplesheet` (your own files) of each run | `fetch` |
+| `config/runs.yaml` | `region`, `primers.forward`, `primers.reverse` of each amplicon run | `run` with nf-core/ampliseq |
+| `config/runs.yaml` | `pipeline` (optional; see [Any sequencing project](#any-sequencing-project)) | `run` with another pipeline or extra parameters |
 | `config/runs.yaml` | `drive_path` of each run | `inventory --drive`, `fetch` from Drive |
 | `config/rules.yaml` | thresholds (optional; empty means raw numbers only) | `measure` |
 | `amplisentinel.yaml` | `run.max_cpus`, `run.max_memory_gb` (optional; caps what each Nextflow process requests, for machines smaller than the pipeline defaults) | `run` |
 | `amplisentinel.yaml` | `run.qiime2_image` pinned by digest (`...@sha256:...`) | `run --denoiser deblur`, `merge` |
-| `amplisentinel.yaml` | `merge.silva_classifier` and `merge.silva_md5` | `merge` |
+| `amplisentinel.yaml` | `merge.classifier` and `merge.classifier_md5`: a QIIME 2 classifier `.qza` of SILVA, UNITE, Greengenes2 or another database (the older names `silva_classifier` and `silva_md5` still work) | `merge` |
 
 Every command refuses, without changing any state, while something it needs is missing,
 and prints what is missing.
@@ -218,15 +228,97 @@ No Colima needed.
 Nextflow does not run natively on Windows. Use WSL2 with Ubuntu and Docker Desktop
 (WSL integration on), then follow the Linux steps inside Ubuntu. Not tested yet.
 
+## Any sequencing project
+
+The ledger, the states, the checks and the blocks are the same for every run. Two optional
+keys of a run in `config/runs.yaml` open it to other data and other analyses.
+
+**Your own files.** Use `samplesheet` instead of `accessions`:
+
+```yaml
+runs:
+  P1:
+    samplesheet: data/samplesheets/P1.tsv
+    region: V4
+    primers: {forward: GTGYCAGCMGCCGCGGTAA, reverse: GGACTACNVGGGTWTCTAAT}
+```
+
+The sample sheet is a TSV or CSV file with one row per sample:
+
+| Column | Content |
+|---|---|
+| `sample` | sample name (required) |
+| `fastq_1`, `fastq_2` | FASTQ files; leave `fastq_2` out for single-end data |
+| `file_<name>` | any other input file of the pipeline, such as `file_long_reads` |
+| `md5_1`, `md5_2`, `md5_<name>` | MD5 given by the sequencing centre (optional) |
+| any other name | free text that `pipeline.columns` can use |
+
+- A relative path starts at the folder of the sample sheet.
+- `fetch` downloads nothing. It reads every file to the end, records its MD5, and moves the run
+  to `BLOCKED` when a file is missing, empty, cut, or different from the MD5 in the sheet.
+- `run` computes the MD5 again. A file that changed after `fetch` moves the run to `BLOCKED`.
+- No command copies, moves, renames or deletes your files. `clean` removes only what
+  AmpliSentinel created in `runs/<RUN>/`.
+- The containers see only the folders that Colima shares, by default your home folder. Files on an
+  external disk need that disk in the `mounts` of the Colima configuration.
+- `data/samplesheets/` is not committed, because sample names and paths can be private.
+
+**Another pipeline.** Use `pipeline`. This example is for RNA-seq:
+
+```yaml
+runs:
+  RNA1:
+    samplesheet: data/samplesheets/RNA1.tsv
+    pipeline:
+      name: nf-core/rnaseq
+      release: "3.28.0"
+      params:
+        fasta: "{workspace}/data/reference/genome.fa.gz"
+        gtf: "{workspace}/data/reference/genes.gtf.gz"
+      columns:
+        sample: "{sample}"
+        fastq_1: "{fastq_1}"
+        fastq_2: "{fastq_2}"
+        strandedness: "{strandedness}"
+```
+
+| Key | Content |
+|---|---|
+| `name` | `<organisation>/<pipeline>`, any Nextflow pipeline that takes `--input` and `--outdir` |
+| `release` | version number or full commit, between quotes; branch names are refused |
+| `params` | parameters of the pipeline, written as they are; `{workspace}` becomes the workspace folder |
+| `columns` | columns of the samplesheet the pipeline expects; `{name}` is replaced by that column of your sheet, `{run}` by the run name |
+| `format` | `csv` (default) or `tsv` |
+| `publish` | which files of `results/` `publish` uploads, such as `["multiqc/*", "salmon/*.tsv"]`; `*` also crosses folders |
+
+- The values come from the documentation of the pipeline and from you. AmpliSentinel suggests none.
+- With nf-core/ampliseq only `release`, `params` and `publish` apply, for example `cut_its: its1` or
+  `sequencing_type: pacbio`. Primers are optional when `skip_cutadapt: true` is declared.
+- `measure` records the number and size of the output files (`output.files`, `output.bytes`) and the
+  minimum, median and maximum of every numeric column of the MultiQC general statistics
+  (`multiqc.<column>_min`, `_median`, `_max`). `amplisentinel show metrics <RUN>` lists the names.
+  Numbers keep the scale of the MultiQC file, which can count reads in millions (4,000 reads are `0.004`).
+  Rules use them in `config/rules.yaml`:
+
+  ```yaml
+  multiqc:
+    <column>_min: <your threshold>
+  ```
+
+  A rule whose metric does not exist in the run is reported by `measure`; it does not block.
+- Primers, region, Deblur, `merge` and the microbiome statistics below are for amplicon data.
+
 ## Commands
 
 ```bash
 export AMPLISENTINEL_WORKSPACE=workspaces/cervical-cancer   # or: amplisentinel -w <path> ...
+amplisentinel steps           # the steps in order, in plain words, next to the QIIME 2 command of each one
+amplisentinel steps P1        # the same steps, with what is on record for run P1 (--step asv shows one step)
 amplisentinel init            # registers runs from config/runs.yaml
 amplisentinel inventory       # data/accessions/*_runs.txt × ENA → .amplisentinel/inventory/
 amplisentinel inventory --drive   # also × Google Drive (rclone lsjson, nothing downloaded)
-amplisentinel fetch P1        # FASTQ of one run → runs/P1/fastq/, MD5 checked against ENA
-amplisentinel run P1          # nf-core/ampliseq 3.1.0 via Nextflow for one run
+amplisentinel fetch P1        # public FASTQ → runs/P1/fastq/ with the ENA MD5, or check of your own files in place
+amplisentinel run P1          # pipeline of the run via Nextflow (default nf-core/ampliseq 3.1.0)
 amplisentinel measure P1      # DADA2/cutadapt/depth/MultiQC metrics vs config/rules.yaml
 amplisentinel publish P1      # upload artifacts to Drive, DVC, MLflow and verify MD5s
 amplisentinel clean P1        # remove local FASTQ and work/ only after PUBLISHED check
@@ -269,7 +361,8 @@ amplisentinel -w workspaces/cervical-cancer ui      # opens http://127.0.0.1:880
 
 - Runs on the same computer as the pipeline (macOS, Linux or Windows). Listens on
   127.0.0.1 only and refuses any other Host header.
-- Pages: runs and states, one page per run (state, Nextflow process events,
+- Pages: runs and states, the steps in order in plain words (`/steps`, and per run with what is
+  on record), one page per run (state, Nextflow process events,
   metrics with the rules in use, errors, ledger events), ledger with `verify`,
   commands started, and the HTML report.
 - Buttons run the same `amplisentinel` commands as the terminal, one at a time, in a
@@ -309,7 +402,7 @@ studies, 1,042 runs in total. Raw FASTQ files are never committed.
 
 ## Open source stack
 
-See [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
+See [docs/etapas.md](docs/etapas.md) (the steps in order, in Portuguese), [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 

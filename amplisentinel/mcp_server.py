@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import queries as q
+from . import steps
 from .workspace import Workspace
 
 INSTRUCTIONS = """You are the AmpliSentinel interface for ONE research project: {name}.
@@ -58,6 +59,11 @@ def build_server(ws: Workspace):
     @server.tool(annotations=ro, description="State and full ledger history of one sequencing run (for example P14).")
     def run_detail(run: str) -> dict[str, Any]:
         return guarded(q.run_detail, run)
+
+    @server.tool(annotations=ro, description="Ordered steps of the analysis in plain words (what each one does, receives, produces, "
+                 "and which choice is the researcher's). With a run, also what is declared and on record for it.")
+    def analysis_steps(run: str | None = None) -> dict[str, Any]:
+        return guarded(steps.steps_report, run)
 
     @server.tool(annotations=ro, description="Recorded metrics of one sequencing run, with the researcher's rules file.")
     def run_metrics(run: str) -> dict[str, Any]:

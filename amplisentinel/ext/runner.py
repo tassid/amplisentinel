@@ -113,12 +113,21 @@ def _sha256(data: bytes) -> str:
 
 
 def tool_version(version_argv: list[str], runner: Runner) -> str | None:
-    """First line of the tool's version output, or None if it does not answer."""
+    """First line of the tool's version output, or None if it does not answer.
+
+    Nextflow prints its name alone in the first line; the line with the number is added.
+    """
     res = runner(version_argv)
     if res.returncode != 0:
         return None
-    lines = res.stdout.decode("utf-8", errors="replace").splitlines()
-    return lines[0].strip() if lines else None
+    lines = [ln.strip() for ln in res.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    if not any(c.isdigit() for c in lines[0]):
+        numbered = next((ln for ln in lines[1:] if any(c.isdigit() for c in ln)), None)
+        if numbered is not None:
+            return f"{lines[0]} {numbered}"
+    return lines[0]
 
 
 def call(

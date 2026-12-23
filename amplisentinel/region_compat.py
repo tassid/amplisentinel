@@ -134,7 +134,9 @@ def run_region_compat(
             raise RegionCompatRefused(f"corridas desconhecidas em config/runs.yaml: {missing}")
         selected = run_names
     else:
-        selected = sorted(all_runs.keys())
+        selected = sorted(r for r, cfg in all_runs.items() if cfg.pipeline.is_ampliseq)
+        if not selected:
+            raise RegionCompatRefused("nenhuma corrida de amplicon em config/runs.yaml")
 
     run_profiles: list[dict[str, Any]] = []
     for rname in selected:

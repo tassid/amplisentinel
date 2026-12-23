@@ -38,9 +38,9 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import __version__, listen, report
+from . import __version__, listen, report, steps
 from . import queries as q
 from .common import utc_iso
 from .state import TRANSITIONS
@@ -72,7 +72,7 @@ BIOINFO_WS_ACTIONS: dict[str, tuple[str, list[str]]] = {
 # Run level buttons: label, argv with {run} replaced by the run name.
 RUN_ACTIONS: dict[str, tuple[str, list[str]]] = {
     "fetch": ("fetch", ["fetch", "{run}"]),
-    "run": ("run (DADA2, ampliseq)", ["run", "{run}"]),
+    "run": ("run (pipeline da corrida)", ["run", "{run}"]),
     "run-deblur": ("run --denoiser deblur", ["run", "{run}", "--denoiser", "deblur"]),
     "measure": ("measure", ["measure", "{run}"]),
     "decontam": ("decontam", ["decontam", "{run}"]),
@@ -980,6 +980,13 @@ button.warn{background:#a33}
 .msg{background:#fff4d6;border:1px solid #e6c97a;padding:8px 12px;margin-bottom:16px}
 fieldset{background:#fff;border:1px solid #dde1e8;margin-bottom:12px}
 textarea{width:100%;min-height:60px}
+section.phase{background:#fff;border:1px solid #dde1e8;border-left:4px solid #2f5bd3;border-radius:4px;padding:10px 16px;margin-bottom:14px}
+section.phase h3{margin:4px 0}section.phase>p{margin:4px 0 10px;font-size:14px;color:#5a6475}
+details.step{border-top:1px solid #eef1f5}details.step summary{cursor:pointer;padding:9px 2px}
+details.step .tag{float:right;font-size:12px;padding:2px 8px;border-radius:10px;background:#eef1f5}
+details.step .tag.rec{background:#d9e4fb}details.step .choice{color:#5a6475;font-size:13px;margin-left:22px;display:block}
+details.step dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:4px 0 14px 22px;font-size:14px}
+details.step dt{color:#5a6475}details.step dd{margin:0;overflow-wrap:anywhere}
 """
 
 
@@ -991,7 +998,7 @@ def _page(ws: Workspace, title: str, body: str, refresh: bool = False) -> str:
         "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
         f"{meta}{icon}<title>{_esc(title)} | AmpliSentinel {_esc(ws.name)}</title><style>{CSS}</style></head><body>"
         f"<header>{logo}<b>AmpliSentinel</b><span>{_esc(ws.name)}</span>"
-        '<a href="/">corridas</a><a href="/bioinfo">bioinfo</a><a href="/ledger">ledger</a>'
+        '<a href="/">corridas</a><a href="/steps">etapas</a><a href="/bioinfo">bioinfo</a><a href="/ledger">ledger</a>'
         '<a href="/jobs">comandos</a><a href="/report">relatório</a>'
         f'<span style="margin-left:auto;font-size:12px">v{_esc(__version__)} 127.0.0.1</span></header>'
         f"<main><h2>{_esc(title)}</h2>{body}</main></body></html>"
@@ -1094,7 +1101,8 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
     )
     body = (
         _running_note(jobs)
-        + f'<p>estado: <span class="state {_esc(state)}">{_esc(state)}</span></p>'
+        + f'<p>estado: <span class="state {_esc(state)}">{_esc(state)}</span> '
+        f'<a href="/steps/{_esc(quote(run, safe=""))}">ver as etapas desta corrida</a></p>'
         + f"<fieldset><legend>comandos</legend>{''.join(buttons)}</fieldset>"
         + f"<fieldset><legend>ações da pesquisadora</legend>{move}{decide}</fieldset>"
         + f"<h3>processos do Nextflow (weblog, últimos {len(procs)})</h3>"
@@ -1114,6 +1122,77 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
         + _source(detail["source"])
     )
     return _page(ws, f"Corrida {run}", body, refresh=jobs.running() is not None)
+
+
+def _step_details(item: dict, run: str | None) -> str:
+    def codes(values: list[str]) -> str:
+        return "<br>".join(f"<code>{_esc(v.replace('<CORRIDA>', run) if run else v)}</code>" for v in values)
+
+    rows = [
+        ("o que faz", _esc(item["does"])),
+        ("recebe", _esc(item["receives"])),
+        ("entrega", _esc(item["produces"].replace("<CORRIDA>", run) if run else item["produces"])),
+        ("escolha sua", _esc(item["researcher_choice"])),
+        ("onde confunde", _esc(item["note"])),
+        ("comandos avulsos" if item["phase"] == "pipeline" else "comandos", codes(item["amplisentinel_commands"])),
+        ("no QIIME 2", codes(item["qiime2_commands"])),
+    ]
+    tag = ""
+    if run:
+        rows.append(("em runs.yaml", "<br>".join(
+            f"<code>{_esc(k)}</code>: {_esc(steps.value_text(v))}" for k, v in item["declared"].items()
+        )))
+        rows.append(("registro", "<br>".join(_esc(steps.record_text(r)) for r in item["records"])))
+        klass = {steps.RECORDED: " rec", steps.BLOCKED: " BLOCKED"}.get(item["status"], "")
+        tag = f'<span class="tag{klass}">{_esc(item["status"])}</span>'
+    choice = item["researcher_choice"]
+    choice_line = f'<span class="choice">escolha sua: {_esc(choice)}</span>' if choice else ""
+    body = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in rows if value)
+    return (
+        f'<details class="step"><summary>{tag}<b>{item["number"]}. {_esc(item["title"])}</b>{choice_line}</summary>'
+        f"<dl>{body}</dl></details>"
+    )
+
+
+def _steps_sections(data: dict, run: str | None) -> str:
+    out = []
+    for phase in data["phases"]:
+        items = "".join(_step_details(s, run) for s in data["steps"] if s["phase"] == phase["id"])
+        command = phase["command"]
+        if command and run:
+            command = command.replace("<CORRIDA>", run)
+        text = phase["text"].replace("As escolhas marcadas com *", "As linhas \"escolha sua\"")
+        out.append(
+            f'<section class="phase"><h3>{_esc(phase["title"])}</h3><p>{_esc(text)}'
+            + (f"<br>comando: <code>{_esc(command)}</code>" if command else "")
+            + f"</p>{items}</section>"
+        )
+    return "".join(out)
+
+
+def page_steps(ws: Workspace, run: str | None = None) -> str:
+    """The ordered steps in plain words. For a run, also what is on record. Runs nothing."""
+    data = steps.steps_report(ws, run)
+    runs = " ".join(f'<a href="/steps/{_esc(quote(r, safe=""))}">{_esc(r)}</a>' for r in sorted(ws.runs()))
+    chooser = f"<p>ver por corrida: {runs}</p>" if runs else ""
+    if run is None:
+        body = chooser + "".join(
+            f"<h3>{_esc(m['title'])}</h3>{_steps_sections(m, None)}" for m in data["maps"]
+        ) + _source(data["source"])
+        return _page(ws, "Etapas", body)
+    last = data["pipeline_run"]
+    body = (
+        chooser
+        + f'<p>estado: <span class="state {_esc(data["state"])}">{_esc(data["state"])}</span> '
+        + f'{_esc(data["state_meaning"])} <a href="/run/{_esc(quote(run, safe=""))}">abrir a corrida</a></p>'
+        + f"<p>caminho: {_esc(data['title'])}</p>"
+        + (f"<p>última execução do pipeline: {_esc(steps.record_text(last))}</p>" if last else "")
+        + _steps_sections(data, run)
+        + '<p class="src">com registro = existe evento no ledger ou arquivo em results/. '
+        "Não diz se o resultado serve.</p>"
+        + "".join(_source(s) for s in data["sources"])
+    )
+    return _page(ws, f"Etapas da corrida {run}", body)
 
 
 def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> str:
@@ -1794,6 +1873,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 self._send(200, page_home(ws, srv.token, srv.jobs))
+            elif path == "/steps":
+                self._send(200, page_steps(ws))
+            elif path.startswith("/steps/"):
+                self._send(200, page_steps(ws, path[len("/steps/"):]))
             elif path == "/bioinfo":
                 self._send(200, page_bioinfo(ws, srv.token, srv.jobs))
             elif path.startswith("/bioinfo/artifact/"):

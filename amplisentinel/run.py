@@ -1,16 +1,21 @@
-"""Run worker: execute nf-core/ampliseq for one verified sequencing run.
+"""Run worker: execute one Nextflow pipeline for one verified sequencing run.
 
 `amplisentinel run <RUN>`:
 
 1. Reads `runs.yaml` and `runs/<RUN>/fetch_manifest.json`. Refuses before
    changing state if the run is not in `MD5_OK` or `PROCESSING`, if `region`
    or `primers` are missing, or if any FASTQ listed in the manifest is absent
-   or unverified.
+   or unverified. `region` and `primers` are required only by ampliseq.
+   The researcher's own files (`samplesheet`) have their MD5 computed again; a
+   file that changed since `fetch` moves the run to `BLOCKED`.
 2. Generates the nf-core/ampliseq 3.1.0 samplesheet (`samplesheet.tsv`) and
    parameter file (`params.yaml`) from `runs.yaml`. No scientific parameters
    (such as truncation or quality cutoffs) are suggested or filled in.
    When `run.max_cpus` / `run.max_memory_gb` are declared in amplisentinel.yaml,
    also writes `resources.config` (Nextflow `resourceLimits` and `executor`).
+   A run with `pipeline` in runs.yaml uses the pipeline, release, parameters and
+   samplesheet columns declared there, and its files go to `runs/<RUN>/pipeline/`
+   (`runs/<RUN>/ampliseq/` for ampliseq).
 3. Transitions `MD5_OK -> PROCESSING` (or resumes `PROCESSING`).
 4. Captures the execution environment through `amplisentinel/ext/` and appends an
    `environment` event to the ledger before running Nextflow: Nextflow version,
@@ -19,7 +24,8 @@
    `conda env export --no-builds`.
 5. Executes Nextflow with `-r <release>`, `-profile <docker|podman>`, `-resume`,
    `-with-trace`, `-with-report`, `-with-timeline`, and
-   `-with-weblog http://127.0.0.1:<port>/events`.
+   process events sent to `http://127.0.0.1:<port>/events?run=<RUN>`, through the
+   nf-weblog plugin (Nextflow 25.10 or later) or `-with-weblog` (older versions).
 6. Success keeps the run in `PROCESSING` until `amplisentinel measure` (Stage 5).
    Any Nextflow or required-tool failure transitions `PROCESSING -> BLOCKED`
    with the literal stderr saved and referenced in the ledger.
@@ -27,7 +33,9 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -35,17 +43,22 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote
 
 import yaml
 
 from . import inventory as inv
 from .common import log_mlflow_run
 from .ext import Runner, ToolError, call, make_subprocess_runner, subprocess_runner
-from .runs import ConfigError, RunConfig
+from .runs import AMPLISEQ, ConfigError, PipelineConfig, RunConfig
+from .samplesheet import changed_since_fetch
 from .workspace import Workspace
 
 DEFAULT_AMPLISEQ_RELEASE = "3.1.0"
 DEFAULT_WEBLOG_PORT = 8765
+WEBLOG_PLUGIN = "nf-weblog@1.3.0"
+WEBLOG_PLUGIN_NEXTFLOW = (25, 10)  # oldest Nextflow that the plugin accepts
 RUN_SETTINGS_KEYS = (
     "ampliseq_release",
     "weblog_port",
@@ -58,6 +71,7 @@ ENGINES = ("docker", "podman")
 SAMPLE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]+$")
 PAIR1_RE = re.compile(r"_1\.f(ast)?q\.gz$")
 PAIR2_RE = re.compile(r"_2\.f(ast)?q\.gz$")
+PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
 
 
 class RunRefused(Exception):
@@ -127,6 +141,30 @@ def render_resources_config(cfg: RunSettings) -> str | None:
     )
 
 
+def weblog_setup(
+    nextflow_version: str | None, url: str, config_path: Path, environ: Mapping[str, str]
+) -> tuple[list[str], dict[str, str]]:
+    """Nextflow arguments and environment variables that send process events to `url`.
+
+    Current Nextflow versions refuse `-with-weblog` and need the nf-weblog plugin.
+    The plugin is added with NXF_PLUGINS_DEFAULT, because a `plugins` block in a
+    `-c` file replaces the plugins, and their versions, that the pipeline declares.
+    Without internet, or with default plugins turned off, no event is sent: a
+    missing plugin must not stop the analysis.
+    """
+    found = re.search(r"(\d+)\.(\d+)", nextflow_version or "")
+    if found and (int(found[1]), int(found[2])) < WEBLOG_PLUGIN_NEXTFLOW:
+        return ["-with-weblog", url], {}
+    declared = environ.get("NXF_PLUGINS_DEFAULT", "").strip()
+    if declared.lower() == "false" or environ.get("NXF_OFFLINE", "").strip().lower() == "true":
+        return [], {}
+    plugins = [p.strip() for p in declared.split(",") if p.strip() and p.strip().lower() != "true"]
+    if not any(p.split("@")[0] == "nf-weblog" for p in plugins):
+        plugins.append(WEBLOG_PLUGIN)
+    _write_text_atomic(config_path, f"weblog {{\n    enabled = true\n    url = '{url}'\n}}\n")
+    return ["-c", str(config_path)], {"NXF_PLUGINS_DEFAULT": ",".join(plugins)}
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -163,7 +201,7 @@ def _pick_pair(acc: str, paths: list[Path]) -> tuple[Path, Path | None]:
     raise RunRefused(f"accession {acc}: {len(paths)} arquivos FASTQ sem par _1/_2 único")
 
 
-def _load_samplesheet_rows(ws: Workspace, run: str, rc: RunConfig) -> tuple[list[dict[str, str]], bool]:
+def _load_manifest(ws: Workspace, run: str) -> dict[str, Any]:
     manifest_path = ws.root / "runs" / run / "fetch_manifest.json"
     if not manifest_path.exists():
         raise RunRefused(f"corrida {run}: falta {manifest_path}; execute `amplisentinel fetch {run}` antes")
@@ -171,14 +209,32 @@ def _load_samplesheet_rows(ws: Workspace, run: str, rc: RunConfig) -> tuple[list
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RunRefused(f"corrida {run}: fetch_manifest.json inválido ({exc})") from None
-
     entries = manifest.get("files") or []
     if not isinstance(entries, list) or not entries:
         raise RunRefused(f"corrida {run}: fetch_manifest.json sem arquivos")
+    return manifest
 
+
+def _own_rows(ws: Workspace, run: str) -> list[dict[str, str]]:
+    """Rows of the researcher's sample sheet, as checked by `fetch`."""
+    manifest = _load_manifest(ws, run)
+    if manifest.get("source") != "samplesheet" or not manifest.get("rows"):
+        raise RunRefused(
+            f"corrida {run}: runs.yaml declara samplesheet, mas o último fetch não leu uma samplesheet"
+        )
+    if manifest.get("problems"):
+        raise RunRefused(f"corrida {run}: o último fetch terminou com problemas em fetch_manifest.json")
+    return [{**row, "run": run} for row in manifest["rows"]]
+
+
+def _accession_rows(ws: Workspace, run: str, rc: RunConfig) -> list[dict[str, str]]:
+    """One row per accession, with the files that `fetch` checked against ENA."""
+    manifest = _load_manifest(ws, run)
+    if manifest.get("source") == "samplesheet":
+        raise RunRefused(f"corrida {run}: runs.yaml declara accessions, mas o último fetch leu uma samplesheet")
     fastq_dir = ws.root / "runs" / run / "fastq"
     by_acc: dict[str, list[Path]] = {}
-    for entry in entries:
+    for entry in manifest["files"]:
         acc = entry.get("accession")
         name = entry.get("file")
         if not acc or not name:
@@ -198,23 +254,76 @@ def _load_samplesheet_rows(ws: Workspace, run: str, rc: RunConfig) -> tuple[list
             acc_order.append(acc)
 
     rows: list[dict[str, str]] = []
-    layouts: set[bool] = set()
     for acc in acc_order:
-        if not SAMPLE_RE.match(acc):
-            raise RunRefused(
-                f"accession {acc} não atende ao padrão de sample do ampliseq (^[a-zA-Z][a-zA-Z0-9_]+$)"
-            )
         r1, r2 = _pick_pair(acc, by_acc[acc])
-        is_paired = r2 is not None
-        layouts.add(is_paired)
         row = {"sample": acc, "fastq_1": str(r1), "run": run}
         if r2 is not None:
             row["fastq_2"] = str(r2)
         rows.append(row)
+    return rows
 
+
+def input_rows(ws: Workspace, run: str, rc: RunConfig) -> list[dict[str, str]]:
+    return _own_rows(ws, run) if rc.samplesheet else _accession_rows(ws, run, rc)
+
+
+def _load_samplesheet_rows(ws: Workspace, run: str, rc: RunConfig) -> tuple[list[dict[str, str]], bool]:
+    """Rows for ampliseq and Deblur: valid sample names, one row per sample, one layout."""
+    rows: list[dict[str, str]] = []
+    layouts: set[bool] = set()
+    seen: set[str] = set()
+    what = "sample" if rc.samplesheet else "accession"
+    for row in input_rows(ws, run, rc):
+        sample = row["sample"]
+        if not SAMPLE_RE.match(sample):
+            raise RunRefused(
+                f"{what} {sample} não atende ao padrão de sample do ampliseq (^[a-zA-Z][a-zA-Z0-9_]+$)"
+            )
+        if sample in seen:
+            raise RunRefused(f"corrida {run}: sample {sample} repetido; o ampliseq aceita uma linha por amostra")
+        seen.add(sample)
+        if not row.get("fastq_1"):
+            raise RunRefused(f"corrida {run}: sample {sample} sem fastq_1")
+        paired = bool(row.get("fastq_2"))
+        layouts.add(paired)
+        rows.append({k: row[k] for k in ("sample", "fastq_1", "fastq_2", "run") if row.get(k)})
     if len(layouts) != 1:
         raise RunRefused(f"corrida {run}: mistura arquivos single-end e paired-end no mesmo samplesheet")
     return rows, next(iter(layouts))
+
+
+def render_columns(rows: list[dict[str, str]], pipeline: PipelineConfig) -> str:
+    """Samplesheet of any pipeline, from the `columns` declared in runs.yaml.
+
+    `{sample}`, `{fastq_1}`, `{fastq_2}`, `{run}` and `{<column>}` of the
+    researcher's sample sheet are replaced; the rest is written as declared.
+    """
+    known = {"sample", "fastq_1", "fastq_2", "run"}.union(*(r.keys() for r in rows))
+    wanted = {name for text in pipeline.columns.values() for name in PLACEHOLDER_RE.findall(text)}
+    unknown = sorted(wanted - known)
+    if unknown:
+        raise RunRefused(
+            f"pipeline.columns: campo desconhecido {unknown}; disponíveis: {', '.join(sorted(known))}"
+        )
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter="," if pipeline.sheet_format == "csv" else "\t", lineterminator="\n")
+    writer.writerow(pipeline.columns)
+    for row in rows:
+        writer.writerow(
+            [PLACEHOLDER_RE.sub(lambda m, r=row: r.get(m.group(1), ""), text) for text in pipeline.columns.values()]
+        )
+    return out.getvalue()
+
+
+def _with_workspace(value: Any, root: Path) -> Any:
+    """Replace `{workspace}` in the text values of the declared parameters."""
+    if isinstance(value, str):
+        return value.replace("{workspace}", str(root))
+    if isinstance(value, list):
+        return [_with_workspace(v, root) for v in value]
+    if isinstance(value, dict):
+        return {k: _with_workspace(v, root) for k, v in value.items()}
+    return value
 
 
 def render_samplesheet(rows: list[dict[str, str]], paired: bool) -> str:
@@ -232,17 +341,18 @@ def render_params(
     rc: RunConfig,
     paired: bool,
     metadata_path: Path | None,
-) -> dict[str, str]:
-    """Parameters written to params.yaml for nf-core/ampliseq 3.1.0."""
-    data: dict[str, str] = {
-        "input": str(samplesheet_path),
-        "outdir": str(outdir),
-        "primer_fwd": rc.primers.forward or "",
-        "primer_rev": rc.primers.reverse or "",
-    }
+) -> dict[str, Any]:
+    """Parameters written to params.yaml for nf-core/ampliseq 3.1.0.
+
+    The parameters declared in `pipeline.params` are added as they are.
+    """
+    data: dict[str, Any] = {"input": str(samplesheet_path), "outdir": str(outdir)}
+    if rc.primers.forward and rc.primers.reverse:
+        data["primer_fwd"] = rc.primers.forward
+        data["primer_rev"] = rc.primers.reverse
     if metadata_path is not None:
         data["metadata"] = str(metadata_path)
-    if not paired:
+    if not paired and "sequencing_type" not in rc.pipeline.params:
         data["sequencing_type"] = "illumina_se"
     return data
 
@@ -307,11 +417,13 @@ def parse_colima_vm(stdout: bytes) -> dict | None:
 
 def parse_inspect_images(stdout: bytes) -> list[str]:
     """Return unique container image URIs declared by `nextflow inspect -format json`."""
-    text = stdout.decode("utf-8", errors="replace").strip()
-    if not text:
+    text = stdout.decode("utf-8", errors="replace")
+    # Nextflow can print log lines before and after the JSON document.
+    start = re.search(r"^\s*\{", text, re.MULTILINE)
+    if start is None:
         return []
     try:
-        data = json.loads(text)
+        data, _ = json.JSONDecoder().raw_decode(text, start.end() - 1)
     except json.JSONDecodeError:
         return []
     processes = data.get("processes") if isinstance(data, dict) else None
@@ -345,9 +457,11 @@ def parse_image_digests(stdout: bytes) -> dict[str, str]:
 
 
 def resolve_images(inspected: list[str], local_digests: dict[str, str]) -> list[dict]:
-    """Pair pipeline container references with their local digests."""
-    if not inspected:
-        return [{"image": img, "digest": dig} for img, dig in sorted(local_digests.items())]
+    """Pair pipeline container references with their local digests.
+
+    Without references from the pipeline the list is empty: the other images on
+    the computer say nothing about this run.
+    """
     resolved: list[dict] = []
     for image in inspected:
         digest: str | None = None
@@ -382,6 +496,7 @@ def collect_environment(
     ws: Workspace,
     run: str,
     cfg: RunSettings,
+    pipeline: tuple[str, str],
     params_path: Path,
     samplesheet_info: dict,
     params_info: dict,
@@ -438,9 +553,9 @@ def collect_environment(
         [
             "nextflow",
             "inspect",
-            "nf-core/ampliseq",
+            pipeline[0],
             "-r",
-            cfg.ampliseq_release,
+            pipeline[1],
             "-profile",
             engine,
             "-params-file",
@@ -486,7 +601,7 @@ def collect_environment(
 
     env_data = {
         "run": run,
-        "ampliseq_release": cfg.ampliseq_release,
+        **pipeline_info(*pipeline),
         "nextflow_version": nf_version,
         "container_engine": engine,
         "container_engine_version": eng_version,
@@ -503,13 +618,59 @@ def collect_environment(
     return env_data
 
 
+def pipeline_info(name: str, release: str) -> dict[str, Any]:
+    """`ampliseq_release` stays for readers of older ledgers; it is null for other pipelines."""
+    return {
+        "pipeline": {"name": name, "release": release},
+        "ampliseq_release": release if name == AMPLISEQ else None,
+    }
+
+
+def pipeline_of(rc: RunConfig, cfg: RunSettings) -> tuple[str, str]:
+    """Pipeline name and pinned release of one run."""
+    return rc.pipeline.name, rc.pipeline.release or cfg.ampliseq_release
+
+
+def _refuse_other_pipeline(run: str, manifest_path: Path, name: str) -> None:
+    """Outputs of two pipelines in the same results/ could not be told apart."""
+    if not manifest_path.is_file():
+        return
+    previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+    before = (previous.get("pipeline") or {}).get("name") or AMPLISEQ
+    if before != name:
+        raise RunRefused(
+            f"corrida {run}: results/ já tem saídas de {before}; para usar {name}, "
+            "crie outra corrida em config/runs.yaml"
+        )
+
+
+def _block_changed_files(ws: Workspace, run: str, current: str, problems: list[dict[str, Any]]) -> dict:
+    """The researcher's own files changed after `fetch`: record it and block the run."""
+    if current == "MD5_OK":
+        ws.state.move(run, "PROCESSING")
+    ws.ledger.append("error", {"run": run, "stage": "run", "reason": "arquivos mudaram depois do fetch",
+                               "files": problems})
+    ws.state.move(run, "BLOCKED")
+    return {"run": run, "state": "BLOCKED", "changed_files": problems}
+
+
+def require_amplicon_fields(run: str, rc: RunConfig) -> None:
+    """ampliseq needs the region, and the primers unless `skip_cutadapt` is declared."""
+    if not rc.region:
+        raise RunRefused(f"corrida {run}: falta 'region' em config/runs.yaml")
+    if rc.pipeline.params.get("skip_cutadapt") is True and not (rc.primers.forward or rc.primers.reverse):
+        return
+    if not rc.primers.forward or not rc.primers.reverse:
+        raise RunRefused(f"corrida {run}: faltam 'primers.forward' e 'primers.reverse' em config/runs.yaml")
+
+
 def _file_info(path: Path) -> dict | None:
     if not path.exists():
         return None
     return {"path": str(path), "sha256": _sha256_file(path)}
 
 
-def run_ampliseq(
+def run_pipeline(
     ws: Workspace,
     run: str,
     *,
@@ -517,7 +678,7 @@ def run_ampliseq(
     runner: Runner = subprocess_runner,
     environ: Mapping[str, str] | None = None,
 ) -> dict:
-    """Generate ampliseq inputs, record environment, and run Nextflow for one run."""
+    """Generate the pipeline inputs, record the environment, and run Nextflow for one run."""
     runs = ws.runs()
     if run not in runs:
         raise RunRefused(f"corrida desconhecida neste workspace: {run}")
@@ -530,39 +691,56 @@ def run_ampliseq(
     if current not in ("MD5_OK", "PROCESSING"):
         raise RunRefused(f"{run} está em {current}; run só roda em MD5_OK ou PROCESSING")
 
-    if not rc.region:
-        raise RunRefused(f"corrida {run}: falta 'region' em config/runs.yaml")
-    if not rc.primers.forward or not rc.primers.reverse:
-        raise RunRefused(f"corrida {run}: faltam 'primers.forward' e 'primers.reverse' em config/runs.yaml")
+    pipeline = rc.pipeline
+    name, release = pipeline_of(rc, cfg)
+    if pipeline.is_ampliseq:
+        require_amplicon_fields(run, rc)
 
     metadata_path: Path | None = None
-    if rc.metadata:
+    if rc.metadata and pipeline.is_ampliseq:
         metadata_path = (ws.root / rc.metadata).resolve()
         if not metadata_path.exists():
             raise RunRefused(f"corrida {run}: arquivo metadata não encontrado: {metadata_path}")
 
-    rows, paired = _load_samplesheet_rows(ws, run, rc)
+    if pipeline.is_ampliseq:
+        rows, paired = _load_samplesheet_rows(ws, run, rc)
+        sheet_name, sheet_text = "samplesheet.tsv", render_samplesheet(rows, paired)
+    else:
+        rows = input_rows(ws, run, rc)
+        sheet_name, sheet_text = f"samplesheet.{pipeline.sheet_format}", render_columns(rows, pipeline)
 
+    if rc.samplesheet:
+        changed = changed_since_fetch(ws.root, rc.samplesheet, _load_manifest(ws, run))
+        if changed:
+            return _block_changed_files(ws, run, current, changed)
+
+    samples = len({row["sample"] for row in rows})
     run_dir = ws.root / "runs" / run
-    ampliseq_dir = run_dir / "ampliseq"
-    info_dir = ampliseq_dir / "pipeline_info"
+    _refuse_other_pipeline(run, run_dir / "run_manifest.json", name)
+    files_dir = run_dir / ("ampliseq" if pipeline.is_ampliseq else "pipeline")
+    info_dir = files_dir / "pipeline_info"
     outdir = run_dir / "results"
     work_dir = run_dir / "work"
     info_dir.mkdir(parents=True, exist_ok=True)
     outdir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    samplesheet_path = ampliseq_dir / "samplesheet.tsv"
-    ss_sha = _write_text_atomic(samplesheet_path, render_samplesheet(rows, paired))
+    samplesheet_path = files_dir / sheet_name
+    ss_sha = _write_text_atomic(samplesheet_path, sheet_text)
     samplesheet_info = {"path": str(samplesheet_path), "sha256": ss_sha}
 
-    params_path = ampliseq_dir / "params.yaml"
-    params_obj = render_params(samplesheet_path, outdir, rc, paired, metadata_path)
+    params_path = files_dir / "params.yaml"
+    params_obj: dict[str, Any] = (
+        render_params(samplesheet_path, outdir, rc, paired, metadata_path)
+        if pipeline.is_ampliseq
+        else {"input": str(samplesheet_path), "outdir": str(outdir)}
+    )
+    params_obj.update(_with_workspace(pipeline.params, ws.root))
     params_sha = _write_text_atomic(params_path, yaml.safe_dump(params_obj, sort_keys=False))
     params_info = {"path": str(params_path), "sha256": params_sha}
 
     resources_info: dict | None = None
-    resources_path = ampliseq_dir / "resources.config"
+    resources_path = files_dir / "resources.config"
     resources_text = render_resources_config(cfg)
     if resources_text is not None:
         resources_info = {
@@ -582,7 +760,7 @@ def run_ampliseq(
         else runner
     )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    nf_log = ampliseq_dir / f"nextflow-{stamp}.log"
+    nf_log = files_dir / f"nextflow-{stamp}.log"
     trace_path = info_dir / f"trace-{stamp}.txt"
     report_path = info_dir / f"report-{stamp}.html"
     timeline_path = info_dir / f"timeline-{stamp}.html"
@@ -594,6 +772,7 @@ def run_ampliseq(
             ws,
             run,
             cfg,
+            (name, release),
             params_path,
             samplesheet_info,
             params_info,
@@ -601,14 +780,24 @@ def run_ampliseq(
             env_map,
             resources_info,
         )
+        weblog_argv, weblog_env = weblog_setup(
+            env_data["nextflow_version"],
+            f"http://127.0.0.1:{cfg.weblog_port}/events?run={quote(run)}",
+            files_dir / "weblog.config",
+            env_map,
+        )
+        if weblog_env and runner is subprocess_runner:
+            nextflow_runner = make_subprocess_runner({**env_map, **weblog_env})
+        else:
+            nextflow_runner = effective_runner
         argv = [
             "nextflow",
             "-log",
             str(nf_log),
             "run",
-            "nf-core/ampliseq",
+            name,
             "-r",
-            cfg.ampliseq_release,
+            release,
             "-profile",
             cfg.container_engine,
             "-params-file",
@@ -623,15 +812,14 @@ def run_ampliseq(
             str(report_path),
             "-with-timeline",
             str(timeline_path),
-            "-with-weblog",
-            f"http://127.0.0.1:{cfg.weblog_port}/events",
+            *weblog_argv,
         ]
-        call(ws, argv, version_argv=["nextflow", "-version"], runner=effective_runner, context={"run": run})
+        call(ws, argv, version_argv=["nextflow", "-version"], runner=nextflow_runner, context={"run": run})
     except ToolError as exc:
         manifest = {
             "run": run,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "ampliseq_release": cfg.ampliseq_release,
+            **pipeline_info(name, release),
             "result": "BLOCKED",
             "samplesheet": samplesheet_info,
             "params": params_info,
@@ -653,7 +841,7 @@ def run_ampliseq(
         return {
             "run": run,
             "state": "BLOCKED",
-            "samples": len(rows),
+            "samples": samples,
             "samplesheet": samplesheet_info,
             "params": params_info,
             "manifest": {"path": str(manifest_path), "sha256": m_sha},
@@ -674,10 +862,11 @@ def run_ampliseq(
     manifest = {
         "run": run,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "ampliseq_release": cfg.ampliseq_release,
+        **pipeline_info(name, release),
         "container_engine": cfg.container_engine,
         "result": "PROCESSING",
         "command": argv,
+        "nextflow_env": weblog_env,
         "samplesheet": samplesheet_info,
         "params": params_info,
         "resources": resources_info,
@@ -685,19 +874,25 @@ def run_ampliseq(
         "images": final_images,
         "artifacts": {k: v for k, v in artifacts.items() if v is not None},
     }
-    mlflow_info = log_mlflow_run(
-        ws,
-        run_name=f"{run}-dada2-{stamp}",
-        params={
+    if pipeline.is_ampliseq:
+        label, tags = "dada2", {"run": run, "denoiser": "dada2"}
+        mlflow_params = {
             "denoiser": "dada2",
-            "ampliseq_release": cfg.ampliseq_release,
+            "ampliseq_release": release,
             "container_engine": cfg.container_engine,
             "region": rc.region or "",
             "primer_fwd": rc.primers.forward or "",
             "primer_rev": rc.primers.reverse or "",
-        },
-        metrics={"samples": float(len(rows))},
-        tags={"run": run, "denoiser": "dada2"},
+        }
+    else:
+        label, tags = name.rsplit("/", 1)[-1], {"run": run, "pipeline": name}
+        mlflow_params = {"pipeline": name, "pipeline_release": release, "container_engine": cfg.container_engine}
+    mlflow_info = log_mlflow_run(
+        ws,
+        run_name=f"{run}-{label}-{stamp}",
+        params=mlflow_params,
+        metrics={"samples": float(samples)},
+        tags=tags,
         artifacts=[samplesheet_path, params_path],
     )
     if mlflow_info is not None:
@@ -717,9 +912,12 @@ def run_ampliseq(
     return {
         "run": run,
         "state": "PROCESSING",
-        "samples": len(rows),
+        "samples": samples,
         "samplesheet": samplesheet_info,
         "params": params_info,
         "manifest": {"path": str(manifest_path), "sha256": m_sha},
         "error_log": None,
     }
+
+
+run_ampliseq = run_pipeline  # name used before other pipelines were accepted

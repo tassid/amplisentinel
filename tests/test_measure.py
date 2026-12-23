@@ -136,3 +136,20 @@ def test_cli_measure_exit_codes(tmp_path):
     ws_bad = _setup_ws(tmp_path / "bad", rules_yaml="dada2:\n  merged_pct_min: 99\n")
     assert main(["-w", str(ws_bad.root), "measure", "P14"]) == 1
     assert main(["-w", str(ws_bad.root), "measure", "NOPE"]) == 2
+
+
+def test_read_count_comes_from_the_table_in_reads_not_in_millions(tmp_path):
+    from amplisentinel.measure import _parse_multiqc
+
+    (tmp_path / "multiqc_general_stats.txt").write_text(
+        "Sample\tfastqc-percent_gc\tfastqc-total_sequences\na_1\t50.0\t0.004\n", encoding="utf-8"
+    )
+    out, _ = _parse_multiqc(tmp_path)
+    assert out["quality.fastqc_percent_gc"][0] == 50.0
+    assert "quality.fastqc_total_sequences_mean" not in out
+
+    (tmp_path / "multiqc_fastqc.txt").write_text("Sample\tTotal Sequences\t%GC\na_1\t4000.0\t50.0\n", encoding="utf-8")
+    out, _ = _parse_multiqc(tmp_path)
+    value, unit, source = out["quality.fastqc_total_sequences_mean"]
+    assert (value, unit) == (4000.0, "reads")
+    assert source["path"].endswith("multiqc_fastqc.txt")

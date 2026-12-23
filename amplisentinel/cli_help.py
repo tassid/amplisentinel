@@ -13,6 +13,64 @@ and ``tests/test_cli_help_docs.py`` fails, so new options must be described.
 from __future__ import annotations
 
 import argparse
+import shutil
+import textwrap
+
+# Order and grouping of `amplisentinel --help`. Groups follow the order of the work.
+# tests/test_steps.py fails when a command is missing here or listed twice.
+COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Onde estou", ("steps", "status", "ui", "report", "show", "verify", "doctor")),
+    ("1. Antes de rodar: projeto, planilha e arquivos",
+     ("new", "init", "inventory", "validate-metadata", "metadata-reconcile", "confounders", "power", "fetch",
+      "qc-profile", "primers", "region-compat", "refdb")),
+    ("2. Rodar o pipeline", ("run", "listen")),
+    ("3. Depois de rodar: medir, decidir e guardar",
+     ("measure", "decontam", "decide", "move", "publish", "clean", "merge")),
+    ("4. Conferir tabela, sequências e nomes",
+     ("seq-qc", "asv-search", "taxonomy-check", "collapse-taxa", "decontam-py", "outlier-audit", "batch-audit")),
+    ("5. Diversidade",
+     ("rarefaction-curve", "richness-extrap", "alpha", "alpha-lmm", "beta", "phylo", "between", "permdisp",
+      "core-microbiome", "community-types", "niche-audit", "assembly")),
+    ("6. Diferenças entre grupos",
+     ("clr", "diff-abund", "aldex", "maaslin", "da-consensus", "indval", "meta-effect", "sensitivity")),
+    ("7. Ambiente, tempo e redes",
+     ("db-rda", "varpart", "procrustes", "mantel", "env-gradient", "longitudinal", "temporal-dynamics",
+      "source-track", "cooccurrence", "cooccurrence-compare")),
+    ("8. Função, genomas e aprendizado de máquina",
+     ("functional", "pathway-enrich", "mags", "folds", "train", "ml-audit", "biomarker-eval")),
+    ("9. Figuras, exportação e submissão",
+     ("figure", "export", "bio-export", "biom-convert", "qza-export", "export-r-script", "mixs-export",
+      "submission-prep", "submission-verify", "bundle")),
+    ("Servidores e outros projetos", ("mcp", "serve-all", "launchd", "workspace-compare")),
+)
+
+
+class GroupedParser(argparse.ArgumentParser):
+    """Main parser whose help lists the commands by stage of the work, not in one flat list."""
+
+    def format_help(self) -> str:
+        sub = next((a for a in self._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if sub is None:
+            return super().format_help()
+        texts = {a.dest: (a.help or "") % {"prog": self.prog} for a in sub._choices_actions}
+        width = max(60, min(shutil.get_terminal_size((100, 24)).columns, 120))
+        pad = 2 + max(len(n) for n in texts) + 2
+        out = [f"uso: {self.prog} [-w PASTA] <comando> [opções]", ""]
+        for action in self._actions:
+            if action.option_strings:
+                names = ", ".join(action.option_strings)
+                out.append(textwrap.fill(action.help or "", width, initial_indent=f"  {names}".ljust(pad + 6),
+                                         subsequent_indent=" " * (pad + 6)))
+        out += ["", "As etapas em ordem, com o que já foi feito: amplisentinel steps [CORRIDA]",
+                "Opções de um comando: amplisentinel <comando> --help"]
+        for title, names in COMMAND_GROUPS:
+            out += ["", title]
+            out += [textwrap.fill(texts[n], width, initial_indent=f"  {n}".ljust(pad), subsequent_indent=" " * pad)
+                    for n in names if n in texts]
+        listed = {n for _, names in COMMAND_GROUPS for n in names}
+        out += [f"  {n}" for n in texts if n not in listed]
+        return "\n".join(out) + "\n"
+
 
 OPTION_HELP: dict[str, str] = {
     # Inputs shared by many commands
