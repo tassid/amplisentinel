@@ -22,8 +22,9 @@ import pandas as pd
 
 from .between import _is_missing_series
 from .common import (
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -82,7 +83,7 @@ def run_indval(
     except CompositionalRefused as exc:
         raise IndValRefused(str(exc)) from None
 
-    meta_df = read_tsv(metadata_path, IndValRefused)
+    meta_df = read_metadata(metadata_path, IndValRefused)
     if meta_df.empty:
         raise IndValRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta_df.columns), meta_df.columns[0])
@@ -168,8 +169,8 @@ def run_indval(
                 "indval": round(float(max_iv[i]), 6),
                 "specificity_A": round(float(best_A[i]), 6),
                 "fidelity_B": round(float(best_B[i]), 6),
-                "p_value": round(pvals[i], 6),
-                "q_value": round(qvals[i], 6),
+                "p_value": round_p(pvals[i], 6),
+                "q_value": round_p(qvals[i], 6),
                 "below_alpha": qvals[i] <= alpha,
             }
         )

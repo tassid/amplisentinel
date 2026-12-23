@@ -140,6 +140,37 @@ def test_da_consensus_direction_conflict_and_cli_show(tmp_path, capsys):
     assert main(["-w", str(ws.root), "verify"]) == 0
 
 
+def test_da_consensus_needs_one_row_per_feature(tmp_path):
+    """MaAsLin has a row per covariate; keeping the first one mixed the age test with the diagnosis test."""
+    many = tmp_path / "maaslin.tsv"
+    many.write_text(
+        "feature\tmetadata\tvalue\tcoef\tqval\n"
+        "TaxA\tage\tage\t-0.4\t0.0001\nTaxA\tdx\tCIN1\t1.2\t0.30\nTaxB\tdx\tCIN1\t0.9\t0.01\n",
+        encoding="utf-8",
+    )
+    one = tmp_path / "aldex.tsv"
+    one.write_text("taxon\tdiff\tfdr\nTaxA\t1.8\t0.003\nTaxB\t0\t0.004\n", encoding="utf-8")
+    bare = tmp_path / "bare.tsv"
+    bare.write_text("taxon\tfdr\nTaxA\t0.003\n", encoding="utf-8")
+    ws = Workspace.create(tmp_path / "ws_rows", name="bio")
+    tables = {"maaslin": many, "aldex": one}
+    with pytest.raises(da_consensus.ConsensusRefused, match="metadata: age, dx"):
+        da_consensus.run_da_consensus(ws, method_tables=tables)
+    with pytest.raises(da_consensus.ConsensusRefused, match=r"metadata=sex \(valores: age, dx\)"):
+        da_consensus.run_da_consensus(ws, method_tables=tables, rows={"maaslin": [("metadata", "sex")]})
+    with pytest.raises(da_consensus.ConsensusRefused, match="direção"):
+        da_consensus.run_da_consensus(ws, method_tables={"aldex": one, "bare": bare})
+
+    assert main([
+        "-w", str(ws.root), "da-consensus", "--method", f"maaslin={many}", "--method", f"aldex={one}",
+        "--rows", "maaslin:metadata=dx", "--rows", "maaslin:value=CIN1",
+    ]) == 0
+    res = json.loads((ws.metrics_dir / "da_consensus.json").read_text(encoding="utf-8"))
+    assert res["per_method_below_alpha"] == {"aldex": 2, "maaslin": 1}
+    # TaxB is below alpha in both, but one of them has effect 0: no direction to agree on.
+    assert res["all_methods_agree_features"] == []
+
+
 def test_diff_abund_and_consensus_refusals(tmp_path):
     table, meta = _write_da_inputs(tmp_path)
     ws = Workspace.create(tmp_path / "ws_err", name="bio")
@@ -147,3 +178,53 @@ def test_diff_abund_and_consensus_refusals(tmp_path):
         diff_abund.run_diff_abund(ws, table_path=table, metadata_path=meta, reference="nonexistent")
     with pytest.raises(da_consensus.ConsensusRefused):
         da_consensus.run_da_consensus(ws, method_tables={"only_one": table})
+
+
+def test_ancombc_numeric_covariate_enters_as_a_number(tmp_path):
+    from skbio.stats.composition import ancombc
+
+    table, meta = _write_da_inputs(tmp_path)
+    frame = pd.read_csv(meta, sep="\t")
+    frame["age at-visit"] = [31.5, 44.0, 52.25, 39.0, 61.0, 47.5, 35.0, 58.0, 41.0, 66.5, 50.0, 29.0]
+    frame["batch"] = [1, 2, 3] * 4
+    frame["same"] = "x"
+    frame["arm"] = frame["diagnosis"].str.upper()
+    frame.to_csv(meta, sep="\t", index=False)
+    ws = Workspace.create(tmp_path / "ws_num", name="bio")
+    args = {
+        "table_path": table, "metadata_path": meta, "group_col": "diagnosis",
+        "reference": "control", "target_level": "case",
+    }
+
+    res = diff_abund.run_diff_abund(ws, covariates=["age at-visit"], **args)
+    assert res["formula"] == "diagnosis + age at-visit"
+    assert res["covariate_types"] == {"age at-visit": "numeric"}
+    got = pd.read_csv(res["results_table"]["path"], sep="\t", index_col=0).sort_index()
+
+    # The same model written by hand (scikit-bio, which agrees with the R package ANCOMBC 2.12)
+    design = pd.DataFrame(
+        {
+            "g": pd.Categorical(frame["diagnosis"], categories=["control", "case"]),
+            "age": frame["age at-visit"],
+        }
+    ).set_index(frame["sample"])
+    counts = pd.read_csv(table, sep="\t", index_col=0).T
+    ref = ancombc(counts + 1.0, design, formula="g + age", p_adjust="bh").result.xs("g[T.case]", level="Covariate")
+    for mine, theirs in (("effect_size", "Log(FC)"), ("se", "SE"), ("p_value", "pvalue")):
+        assert got[mine].to_numpy() == pytest.approx(ref.sort_index()[theirs].to_numpy(), rel=1e-9)
+
+    # Codes 1, 2, 3 are numbers unless declared as categories
+    assert diff_abund.run_diff_abund(ws, covariates=["batch"], **args)["covariate_types"] == {"batch": "numeric"}
+    as_cat = diff_abund.run_diff_abund(ws, covariates=["batch"], categorical_covariates=["batch"], **args)
+    assert as_cat["covariate_types"] == {"batch": "categorical"}
+
+    for bad, message in (
+        ({"covariates": ["same"]}, "um só valor"),
+        ({"covariates": ["arm"]}, "colinearidade exata"),
+        ({"covariates": ["diagnosis"]}, "em group_col e em covariates"),
+        ({"covariates": ["age at-visit"], "categorical_covariates": ["age at-visit"]}, "colinearidade|graus de liberdade"),
+        ({"covariates": ["study"], "categorical_covariates": ["batch"]}, "fora de covariates"),
+        ({"covariates": ["study"], "method": "clr_mw"}, "não ajusta por covariáveis"),
+    ):
+        with pytest.raises(diff_abund.DiffAbundRefused, match=message):
+            diff_abund.run_diff_abund(ws, **args, **bad)

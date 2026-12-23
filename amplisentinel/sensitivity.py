@@ -28,8 +28,10 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
+from .choices import SENSITIVITY_DA_METHODS as DA_METHODS
 from .common import (
     require_finite,
+    round_p,
     safe_prefix,
     utc_iso,
     write_json_atomic,
@@ -40,8 +42,6 @@ from .decontam_py import _load_metadata_sha as _load_metadata
 from .diversity import _alpha_metrics_once, _rarefy_matrix, _validate_integer_counts
 from .ordination import _permute_indices
 from .workspace import Workspace
-
-DA_METHODS = ("clr_mw", "clr_welch")
 
 
 class SensitivityRefused(Exception):
@@ -95,21 +95,19 @@ def _one_factor_permanova(
     r2_obs = ss_b_obs / ss_total
     df1 = k - 1
     df2 = n - k
-    f_obs = (ss_b_obs / df1) / (ss_w_obs / df2) if ss_w_obs > 1e-15 else 0.0
+    # No difference inside the groups at all: F has no finite value, R2 is 1.
+    f_obs = (ss_b_obs / df1) / (ss_w_obs / df2) if ss_w_obs > 1e-12 * ss_total else None
 
-    exceed = 0
-    for _ in range(permutations):
-        perm = _permute_indices(n, strata, rng)
-        ss_w_p = _ss_within(inv[perm])
-        ss_b_p = max(0.0, ss_total - ss_w_p)
-        f_p = (ss_b_p / df1) / (ss_w_p / df2) if ss_w_p > 1e-15 else 0.0
-        if f_p >= f_obs - 1e-12:
-            exceed += 1
+    # F grows exactly as the sum inside the groups shrinks, so the permutations compare that sum.
+    limit = ss_w_obs + 1e-12 * ss_total
+    exceed = sum(
+        _ss_within(inv[_permute_indices(n, strata, rng)]) <= limit for _ in range(permutations)
+    )
     p_val = float((exceed + 1) / (permutations + 1))
     return {
         "R2": round(float(r2_obs), 6),
-        "F": round(float(f_obs), 6),
-        "p_value": round(p_val, 6),
+        "F": round(float(f_obs), 6) if f_obs is not None else None,
+        "p_value": round_p(p_val, 6),
         "permutations": int(permutations),
     }
 
@@ -483,7 +481,7 @@ def run_sensitivity(
                     _, sha_p = stats.mannwhitneyu(sha_by_g[0], sha_by_g[1], alternative="two-sided")
                 else:
                     _, sha_p = stats.kruskal(*sha_by_g)
-                sha_p_val = round(float(sha_p), 6) if np.isfinite(sha_p) else 1.0
+                sha_p_val = round_p(float(sha_p), 6) if np.isfinite(sha_p) else 1.0
             except ValueError:
                 sha_p_val = 1.0
 
@@ -559,6 +557,7 @@ def run_sensitivity(
         "table": table_meta,
         "metadata": {"path": str(metadata_path.resolve()), "sha256": meta_sha},
         "samples_analyzed": len(active_samples),
+        "samples_without_reads": [s for s, tot in zip(kept_samples, sample_totals) if tot <= 0.0],
         "features_total": int(n_taxa_total),
         "group_counts": group_counts,
         "compositional_grid": compositional_grid,

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -235,9 +237,12 @@ def test_export_r_script_all_targets_deterministic_and_pinned(tmp_path: Path) ->
         code = Path(r1["artifacts"][tgt]["path"]).read_text(encoding="utf-8")
         assert "SEED <- 77L" in code
         assert "verify_sha256" in code
+        assert "SHA-256 not checked for %s" in code  # without the R package digest, the script says so
         assert tbl_sha in code
         assert "sessionInfo()" in code
         assert_no_opinion(code, OPINION_WORDS)
+    phyloseq = Path(r1["artifacts"]["phyloseq"]["path"]).read_text(encoding="utf-8")
+    assert "rownames(alpha_df) <- phyloseq::sample_names(ps)" in phyloseq  # keeps sample 001 as 001
     assert ws.ledger.verify().ok
 
 
@@ -329,3 +334,43 @@ def test_interop_cli_mcp_and_refusals(tmp_path: Path, capsys: pytest.CaptureFixt
         interop.run_export_r_script(ws, target="phyloseq", metadata_path=meta_p)
 
     assert ws.ledger.verify().ok
+
+
+def test_exported_qza_follows_the_rules_of_the_qiime2_archive(tmp_path: Path) -> None:
+    """QIIME 2 refuses an archive without a version 4 UUID and reads the MD5 of every file in it."""
+    ws = _ws(tmp_path, "ws_qza_rules")
+    src = _sample_inputs(tmp_path)[0]
+    hashes = set()
+    for name in ("first", "second"):
+        res = interop.run_qza_export(
+            ws, input_path=src, direction="to-qza", semantic_type="FeatureTable[Frequency]", prefix=name
+        )
+        hashes.add(res["artifacts"]["qza"]["sha256"])
+    assert len(hashes) == 1
+    root = res["qza_uuid"]
+    assert uuid.UUID(root).version == 4
+    with zipfile.ZipFile(res["artifacts"]["qza"]["path"]) as zf:
+        listed = dict(line.split("  ", 1)[::-1] for line in zf.read(f"{root}/checksums.md5").decode().splitlines())
+        inside = {n.removeprefix(f"{root}/") for n in zf.namelist()} - {"checksums.md5"}
+        assert set(listed) == inside
+        for name, md5 in listed.items():
+            assert hashlib.md5(zf.read(f"{root}/{name}")).hexdigest() == md5
+
+    given = "0b0c8d0e-1f0a-4b3c-8d2e-9f0a1b2c3d4e"
+    res = interop.run_qza_export(
+        ws, input_path=src, direction="to-qza", semantic_type="FeatureTable[Frequency]", artifact_uuid=given
+    )
+    assert res["qza_uuid"] == given
+    with pytest.raises(interop.InteropRefused, match="versão 4"):
+        interop.run_qza_export(
+            ws, input_path=src, direction="to-qza", semantic_type="FeatureTable[Frequency]",
+            artifact_uuid="80683c0f-1658-56a2-9893-b977ab4a02e1",
+        )
+
+
+def test_network_script_says_why_netcomi_was_not_run(tmp_path):
+    """An installed NetCoMi with a broken dependency was skipped in silence."""
+    text = interop._render_r_spieceasi(ws_name="w", seed=1, pinned={"table": {"path": "/t.tsv", "sha256": "0" * 64}})
+    assert "requireNamespace('NetCoMi'" not in text
+    assert "NetCoMi part not run:" in text
+    assert "print(net_nc$edgelist1)" in text

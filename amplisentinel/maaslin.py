@@ -5,11 +5,13 @@ microbiome abundance tables:
 - Filtering BEFORE normalization/transform: prevalence (`>= min_prevalence` above
   `min_abundance`) and post-transform variance (`> min_variance`).
 - Normalizations: `tss` (Total Sum Scaling), `clr` (Centered Log-Ratio), `none`.
-- Transformations: `log` (base-2 log with half-minimum positive floor for zeros),
+- Transformations: `log` (base-2 log; a zero becomes half of the lowest positive value,
+  of the whole table with `--log-zero-floor table`, of the same feature with `feature`,
+  which is what MaAsLin2 does),
   `ast` (arcsine square-root for proportions in [0, 1]), `none`.
 - Models: vectorized exact OLS (`lm`) when `--random-effect` is omitted, or
-  REML random-intercept linear mixed model (`statsmodels` `MixedLM`) when
-  `--random-effect` is provided, with explicit per-feature OLS fallback tracking
+  REML random-intercept linear mixed model (`mixed_model.py`, t test with
+  Satterthwaite degrees of freedom, as `lmerTest`) when `--random-effect` is provided, with explicit per-feature OLS fallback tracking
   (`model_used`: `lmm_reml` vs `ols_fallback`, `converged`, `icc`).
 - Multiple testing: global Benjamini-Hochberg FDR across all tested
   `(feature, term)` associations (`q_value`) plus per-term BH (`q_value_per_term`).
@@ -26,14 +28,18 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, stats
+from scipy import stats
 
 from .aldex import _bh_adjust_array
 from .between import _is_missing_series
+from .choices import MAASLIN_LOG_ZERO_FLOORS as LOG_ZERO_FLOORS
+from .choices import MAASLIN_NORMALIZATIONS as NORMALIZATIONS
+from .choices import MAASLIN_TRANSFORMS as TRANSFORMS
 from .common import (
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
     require_finite,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -41,10 +47,8 @@ from .common import (
     write_text_atomic,
 )
 from .compositional import CompositionalRefused, load_feature_table
+from .mixed_model import fit_random_intercept
 from .workspace import Workspace
-
-NORMALIZATIONS = ("tss", "clr", "none")
-TRANSFORMS = ("log", "ast", "none")
 
 
 class MaaslinRefused(Exception):
@@ -166,6 +170,7 @@ def _normalize_and_transform(
     normalization: str,
     transform: str,
     pseudocount: float,
+    log_zero_floor: str = "table",
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Apply declared normalization followed by transformation on (features x samples)."""
     meta: dict[str, Any] = {
@@ -195,8 +200,12 @@ def _normalize_and_transform(
         pos = norm_mat[norm_mat > 0.0]
         if pos.size == 0:
             raise MaaslinRefused("nenhum valor positivo disponível após normalização para transformação log")
-        zero_floor = 0.5 * float(np.min(pos))
-        meta["log_zero_floor"] = float(zero_floor)
+        if log_zero_floor == "feature":
+            zero_floor = 0.5 * np.min(np.where(norm_mat > 0.0, norm_mat, np.inf), axis=1, keepdims=True)
+            zero_floor[~np.isfinite(zero_floor)] = 1.0  # feature with no positive value: constant, left out below
+        else:
+            zero_floor = 0.5 * float(np.min(pos))
+            meta["log_zero_floor"] = zero_floor
         out = np.log2(np.where(norm_mat > 0.0, norm_mat, zero_floor))
     elif transform == "ast":
         if np.any(norm_mat < -1e-12) or np.any(norm_mat > 1.0 + 1e-12):
@@ -242,111 +251,6 @@ def _fit_ols_batch(
     return betas, se, t_stats, p_vals
 
 
-def _fit_single_lmm_reml(
-    xtx: np.ndarray,
-    xg: np.ndarray,
-    n_g: np.ndarray,
-    xty: np.ndarray,
-    yg: np.ndarray,
-    yty: float,
-    n_samples: int,
-    n_params: int,
-) -> dict[str, Any]:
-    """Fit exact REML random-intercept LMM via 1D Woodbury profile log-likelihood.
-
-    Models ``y = X beta + Z u + eps`` with ``u ~ N(0, sigma_u^2 I_G)`` and
-    ``eps ~ N(0, sigma_e^2 I_n)``, parametrized by ``lam = sigma_u^2 / sigma_e^2 >= 0``.
-    Uses the block-diagonal inverse ``V(lam)^{-1} = I - Z diag(lam / (1 + lam n_g)) Z^T``
-    so each REML evaluation is O(G p^2 + p^3) instead of O(n^3). Matches
-    ``statsmodels.regression.mixed_linear_model.MixedLM(..., reml=True)`` to ~1e-5.
-    """
-    df_reml = n_samples - n_params
-    if df_reml < 1:
-        raise ValueError("insufficient REML degrees of freedom")
-
-    def _eval(lam: float) -> tuple[float, np.ndarray, np.ndarray, float, float]:
-        if lam <= 0.0:
-            a_mat = xtx
-            b_vec = xty
-            y_v_y = yty
-            logdet_v = 0.0
-        else:
-            w = lam / (1.0 + lam * n_g)
-            a_mat = xtx - (xg.T * w) @ xg
-            b_vec = xty - xg.T @ (w * yg)
-            y_v_y = yty - float(np.sum(w * yg * yg))
-            logdet_v = float(np.sum(np.log1p(lam * n_g)))
-
-        chol = np.linalg.cholesky(a_mat)
-        logdet_a = 2.0 * float(np.sum(np.log(np.diag(chol))))
-        y_tmp = np.linalg.solve(chol, b_vec)
-        beta = np.linalg.solve(chol.T, y_tmp)
-        quad = y_v_y - float(y_tmp @ y_tmp)
-        if not np.isfinite(quad) or quad <= 1e-30:
-            return 1e30, beta, chol, 0.0, logdet_a
-        nll = 0.5 * (logdet_v + logdet_a + float(df_reml) * float(np.log(quad / float(df_reml))))
-        return nll, beta, chol, quad, logdet_a
-
-    def _neg_reml(log_lam: float) -> float:
-        lam = float(np.exp(log_lam))
-        try:
-            val, _, _, _, _ = _eval(lam)
-        except np.linalg.LinAlgError:
-            return 1e30
-        return val if np.isfinite(val) else 1e30
-
-    val0, _, _, _, _ = _eval(0.0)
-    res = optimize.minimize_scalar(
-        _neg_reml,
-        bounds=(-20.0, 12.0),
-        method="bounded",
-        options={"xatol": 1e-6},
-    )
-    best_lam = float(np.exp(res.x)) if (res.success and res.fun < val0 - 1e-12) else 0.0
-    if best_lam > 0.0 and res.x > 11.5:
-        res_hi = optimize.minimize_scalar(
-            _neg_reml,
-            bounds=(10.0, 22.0),
-            method="bounded",
-            options={"xatol": 1e-6},
-        )
-        if res_hi.success and res_hi.fun < res.fun:
-            best_lam = float(np.exp(res_hi.x))
-
-    nll, fe, chol, quad, _ = _eval(best_lam)
-    if not np.isfinite(nll) or quad <= 1e-30:
-        raise ValueError("singular or degenerate REML fit")
-
-    res_var = quad / float(df_reml)
-    re_var = best_lam * res_var
-    chol_inv = np.linalg.solve(chol, np.eye(n_params, dtype=float))
-    a_inv_diag = np.sum(chol_inv * chol_inv, axis=0)
-    bse = np.sqrt(np.maximum(res_var * a_inv_diag, 0.0))
-    if not (
-        np.all(np.isfinite(fe))
-        and np.all(np.isfinite(bse))
-        and np.all(bse > 0.0)
-        and np.isfinite(re_var)
-        and np.isfinite(res_var)
-    ):
-        raise ValueError("non-finite REML estimates")
-
-    zvals = fe / bse
-    pvals = np.clip(2.0 * stats.norm.sf(np.abs(zvals)), 0.0, 1.0)
-    denom = max(re_var, 0.0) + max(res_var, 0.0)
-    icc = (max(re_var, 0.0) / denom) if denom > 1e-15 else 0.0
-    return {
-        "model_used": "lmm_reml",
-        "converged": True,
-        "betas": fe,
-        "se": bse,
-        "stats": zvals,
-        "pvals": pvals,
-        "random_intercept_var": max(re_var, 0.0),
-        "icc": icc,
-    }
-
-
 def _fit_single_lmm_or_fallback(
     xtx: np.ndarray,
     xg: np.ndarray,
@@ -354,8 +258,6 @@ def _fit_single_lmm_or_fallback(
     xty: np.ndarray,
     yg: np.ndarray,
     yty: float,
-    n_samples: int,
-    n_params: int,
     ols_beta: np.ndarray,
     ols_se: np.ndarray,
     ols_t: np.ndarray,
@@ -363,7 +265,8 @@ def _fit_single_lmm_or_fallback(
 ) -> dict[str, Any]:
     """Fit REML random-intercept LMM for one feature; fall back to OLS explicitly on failure."""
     try:
-        return _fit_single_lmm_reml(xtx, xg, n_g, xty, yg, yty, n_samples, n_params)
+        fit = fit_random_intercept(xtx, xg, n_g, xty, yg, yty, reml=True)
+        return {"model_used": "lmm_reml", "converged": True, **fit}
     except Exception:  # noqa: BLE001 (explicitly recorded fallback to OLS)
         return {
             "model_used": "ols_fallback",
@@ -371,6 +274,7 @@ def _fit_single_lmm_or_fallback(
             "betas": ols_beta,
             "se": ols_se,
             "stats": ols_t,
+            "df": np.full(len(ols_beta), float(np.sum(n_g)) - len(ols_beta)),
             "pvals": ols_p,
             "random_intercept_var": None,
             "icc": None,
@@ -387,6 +291,7 @@ def run_maaslin(
     normalization: str = "tss",
     transform: str = "log",
     pseudocount: float = 0.5,
+    log_zero_floor: str = "table",
     min_prevalence: float = 0.1,
     min_abundance: float = 0.0,
     min_variance: float = 0.0,
@@ -417,6 +322,8 @@ def run_maaslin(
         raise MaaslinRefused(
             f"transform inválido: {transform}; aceitos: {', '.join(TRANSFORMS)}"
         )
+    if log_zero_floor not in LOG_ZERO_FLOORS:
+        raise MaaslinRefused(f"log_zero_floor inválido: {log_zero_floor}; aceitos: {', '.join(LOG_ZERO_FLOORS)}")
     if pseudocount <= 0.0:
         raise MaaslinRefused("pseudocount precisa ser > 0")
     if not (0.0 <= min_prevalence <= 1.0):
@@ -451,7 +358,7 @@ def run_maaslin(
     except CompositionalRefused as exc:
         raise MaaslinRefused(str(exc)) from None
 
-    meta_df = read_tsv(metadata_path, MaaslinRefused)
+    meta_df = read_metadata(metadata_path, MaaslinRefused)
     if meta_df.empty:
         raise MaaslinRefused("metadados vazios")
     id_col = next(
@@ -519,6 +426,7 @@ def run_maaslin(
         normalization=normalization,
         transform=transform,
         pseudocount=pseudocount,
+        log_zero_floor=log_zero_floor,
     )
 
     # Variance filter on transformed values
@@ -573,6 +481,7 @@ def run_maaslin(
             se_vec = ols_se[:, j]
             st_vec = ols_t[:, j]
             p_vec = ols_p[:, j]
+            df_vec = np.full(n_params, float(n_samples - n_params))
             re_var = None
             icc = None
             models_ols += 1
@@ -593,8 +502,6 @@ def run_maaslin(
                 lmm_xty[:, j],
                 lmm_yg[:, j],
                 float(lmm_yty[j]),
-                n_samples,
-                n_params,
                 ols_betas[:, j],
                 ols_se[:, j],
                 ols_t[:, j],
@@ -606,6 +513,7 @@ def run_maaslin(
             se_vec = fit_res["se"]
             st_vec = fit_res["stats"]
             p_vec = fit_res["pvals"]
+            df_vec = fit_res["df"]
             re_var = fit_res["random_intercept_var"]
             icc = fit_res["icc"]
             if model_used == "lmm_reml":
@@ -634,7 +542,8 @@ def run_maaslin(
                     "effect_size": round(coef, 6),
                     "se": round(se_v, 6),
                     "statistic": round(stat_v, 6),
-                    "p_value": round(pv, 8),
+                    "df": round(float(df_vec[ci]), 4),
+                    "p_value": round_p(pv, 8),
                     "direction": _direction(coef),
                     "random_intercept_var": round(float(re_var), 6) if re_var is not None else "",
                     "icc": round(float(icc), 6) if icc is not None else "",
@@ -644,14 +553,14 @@ def run_maaslin(
     res_df = pd.DataFrame(rows)
     # Global BH across all tested (feature, term) associations
     global_q = _bh_adjust_array(res_df["p_value"].to_numpy(dtype=float))
-    res_df["q_value"] = np.round(global_q, 8)
+    res_df["q_value"] = round_p(global_q, 8)
 
     # Per-term BH within each (metadata, value) pair
     q_per_term = np.empty(len(res_df), dtype=float)
     for (_, _), grp in res_df.groupby(["metadata", "value"], sort=False):
         idx = grp.index.to_numpy()
         q_per_term[idx] = _bh_adjust_array(grp["p_value"].to_numpy(dtype=float))
-    res_df["q_value_per_term"] = np.round(q_per_term, 8)
+    res_df["q_value_per_term"] = round_p(q_per_term, 8)
     res_df["below_alpha"] = res_df["q_value"] <= float(alpha)
 
     col_order = [
@@ -666,6 +575,7 @@ def run_maaslin(
         "effect_size",
         "se",
         "statistic",
+        "df",
         "p_value",
         "q_value",
         "q_value_per_term",
@@ -708,6 +618,7 @@ def run_maaslin(
         "transform": transform,
         "pseudocount": float(pseudocount) if normalization == "clr" else None,
         "log_zero_floor": prep_meta["log_zero_floor"],
+        "log_zero_floor_mode": log_zero_floor if transform == "log" else None,
         "min_prevalence": float(min_prevalence),
         "prevalence_operator": ">=",
         "min_abundance": float(min_abundance),

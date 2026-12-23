@@ -11,13 +11,28 @@ lat_lon, ENVO ontology prefix), and FASTQ matching counts with SHA-256 digests.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    column_separator,
+    read_labeled_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .fastq_names import SampleFiles, match_samples
+from .mixs_checks import (
+    GEO_LOC_RE,
+    ONTOLOGY_RE,
+    cell_text,
+    is_declared_missing,
+    one_line,
+    parse_lat_lon,
+    validate_iso_date,
+)
+from .submission import sample_id_column
 from .workspace import Workspace
 
 MIXS_PACKAGES: dict[str, dict[str, list[str]]] = {
@@ -66,45 +81,22 @@ MIXS_PACKAGES: dict[str, dict[str, list[str]]] = {
     },
 }
 
-_ISO_DATE_RE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
-_LAT_LON_RE = re.compile(r"^-?\d+(\.\d+)?\s+[NS]\s+-?\d+(\.\d+)?\s+[EW]$|^-?\d+(\.\d+)?\s+-?\d+(\.\d+)?$")
-_ENVO_RE = re.compile(r"ENVO:\d{7,8}")
-_NA_TOKENS = {"", "na", "n/a", "nan", "none", "null", "missing", "not applicable", "not collected"}
-
 
 class MixsExportRefused(Exception):
     pass
 
 
-def _is_empty(val: Any) -> bool:
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+def _valid_format(field: str, value: str) -> bool:
+    """Whether the cell is written in the form the field asks for. Declared missing terms always are."""
+    if is_declared_missing(value):
         return True
-    return str(val).strip().lower() in _NA_TOKENS
-
-
-def _clean_str(val: Any) -> str:
-    if _is_empty(val):
-        return ""
-    return str(val).strip()
-
-
-def _discover_sample_fastqs(fastq_dir: Path, sample_ids: list[str]) -> dict[str, tuple[str, str]]:
-    if not fastq_dir.is_dir():
-        raise MixsExportRefused(f"pasta FASTQ não encontrada: {fastq_dir}")
-    files = sorted(
-        p.name
-        for p in fastq_dir.iterdir()
-        if p.is_file() and (p.name.endswith(".fastq.gz") or p.name.endswith(".fq.gz") or p.name.endswith(".fastq"))
-    )
-    matched: dict[str, tuple[str, str]] = {}
-    for sid in sample_ids:
-        cand = [f for f in files if f.startswith((f"{sid}_", f"{sid}."))]
-        r1 = next((f for f in cand if re.search(r"(?:_R1(?:_001)?|_1)\.(?:fastq|fq)(?:\.gz)?$", f)), None)
-        r2 = next((f for f in cand if re.search(r"(?:_R2(?:_001)?|_2)\.(?:fastq|fq)(?:\.gz)?$", f)), None)
-        if r1 is None and len(cand) == 1:
-            r1 = cand[0]
-        matched[sid] = (r1 or "", r2 or "")
-    return matched
+    if field == "collection_date":
+        return validate_iso_date(value)
+    if field == "lat_lon":
+        return parse_lat_lon(value)[0]
+    if field in ("env_broad_scale", "env_local_scale", "env_medium"):
+        return bool(ONTOLOGY_RE.search(value))
+    return field != "geo_loc_name" or bool(GEO_LOC_RE.match(value))
 
 
 def run_mixs_export(
@@ -130,16 +122,19 @@ def run_mixs_export(
     if not metadata_path.is_file():
         raise MixsExportRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
-    sep = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(metadata_path, MixsExportRefused, sep=sep, dtype=str, keep_default_na=True)
+    sep = column_separator(metadata_path)
+    df = read_labeled_tsv(metadata_path, MixsExportRefused, sep=sep, dtype=str, keep_default_na=True)
     if df.empty or len(df.columns) < 1:
         raise MixsExportRefused(f"metadados vazios: {metadata_path}")
 
-    id_col = df.columns[0]
-    df = df.loc[~df[id_col].astype(str).str.strip().str.startswith("#q2:")].copy()
+    df.columns = [one_line(str(c)) for c in df.columns]
+    id_col = sample_id_column(list(df.columns))
+    df = df.loc[~df[df.columns[0]].astype(str).str.strip().str.startswith("#q2:")].copy()
     if df.empty:
         raise MixsExportRefused("metadados sem linhas de amostras após remover diretiva #q2:")
-    df[id_col] = df[id_col].astype(str).str.strip()
+    df[id_col] = df[id_col].fillna("").astype(str).str.strip()
+    if (df[id_col] == "").any():
+        raise MixsExportRefused(f"há linhas sem nome de amostra na coluna {id_col!r}")
     if df[id_col].duplicated().any():
         raise MixsExportRefused("IDs de amostra duplicados nos metadados")
 
@@ -168,17 +163,23 @@ def run_mixs_export(
                 rec[col] = sid
             elif col == "organism":
                 src_col = cols_lower.get("organism")
-                val = _clean_str(row[src_col]) if src_col else ""
+                val = cell_text(row[src_col]) if src_col else ""
                 rec[col] = val or (organism.strip() if organism else "")
             else:
                 src_col = cols_lower.get(col.lower())
-                rec[col] = _clean_str(row[src_col]) if src_col else ""
+                rec[col] = cell_text(row[src_col]) if src_col else ""
         bs_rows.append(rec)
 
     # Match FASTQs if fastq_dir supplied
-    fq_map: dict[str, tuple[str, str]] = {}
+    fq_map: dict[str, SampleFiles] = {}
+    orphans: list[str] = []
     if fastq_dir is not None:
-        fq_map = _discover_sample_fastqs(fastq_dir, sample_ids)
+        if not fastq_dir.is_dir():
+            raise MixsExportRefused(f"pasta FASTQ não encontrada: {fastq_dir}")
+        fq_map, orphans = match_samples(
+            (p.name for p in fastq_dir.iterdir() if p.is_file()), sample_ids, single=layout == "single"
+        )
+    several_files: dict[str, list[str]] = {}
 
     # Build SRA metadata rows
     sra_cols = [
@@ -203,12 +204,15 @@ def run_mixs_export(
 
     for rec in bs_rows:
         sid = rec["sample_name"]
-        r1, r2 = fq_map.get(sid, ("", ""))
+        files = fq_map.get(sid, SampleFiles())
+        wanted = [files.r1, files.r2 if layout == "paired" else []]
+        for names in wanted:
+            if len(names) > 1:
+                several_files.setdefault(sid, []).extend(names)
+        r1, r2 = (names[0] if len(names) == 1 else "" for names in wanted)
         if fastq_dir is not None:
-            if not r1:
-                samples_missing_r1 += 1
-            if layout == "paired" and not r2:
-                samples_missing_r2 += 1
+            samples_missing_r1 += not files.r1
+            samples_missing_r2 += layout == "paired" and not files.r2
         for fn in (r1, r2):
             if fn:
                 seen_files[fn] = seen_files.get(fn, 0) + 1
@@ -226,7 +230,7 @@ def run_mixs_export(
                 "design_description": "",
                 "filetype": "fastq",
                 "filename": r1,
-                "filename2": r2 if layout == "paired" else "",
+                "filename2": r2,
             }
         )
 
@@ -237,15 +241,10 @@ def run_mixs_export(
     total_missing_required = 0
     for field in biosample_cols:
         is_req = field in req_fields
-        filled = 0
-        invalid_fmt = 0
-        for rec in bs_rows:
-            v = rec.get(field, "")
-            if not v:
-                continue
-            filled += 1
-            if field == "collection_date" and not _ISO_DATE_RE.match(v) or field == "lat_lon" and not _LAT_LON_RE.match(v) or field in ("env_broad_scale", "env_local_scale", "env_medium") and not _ENVO_RE.search(v):
-                invalid_fmt += 1
+        cells = [v for rec in bs_rows if (v := rec.get(field, ""))]
+        filled = len(cells)
+        declared = sum(is_declared_missing(v) for v in cells)
+        invalid_fmt = sum(not _valid_format(field, v) for v in cells)
         missing = n_samples - filled
         if is_req:
             total_missing_required += missing
@@ -255,6 +254,7 @@ def run_mixs_export(
                 "required_by_package": is_req,
                 "filled_count": filled,
                 "missing_count": missing,
+                "declared_missing_count": declared,
                 "invalid_format_count": invalid_fmt,
                 "completeness_pct": round(100.0 * filled / n_samples, 2),
             }
@@ -275,7 +275,7 @@ def run_mixs_export(
     sra_path = target_dir / "sra_metadata.tsv"
     sra_sha = write_text_atomic(sra_path, "\n".join(sra_lines) + "\n")
 
-    chk_cols = ["field", "required_by_package", "filled_count", "missing_count", "invalid_format_count", "completeness_pct"]
+    chk_cols = ["field", "required_by_package", "filled_count", "missing_count", "declared_missing_count", "invalid_format_count", "completeness_pct"]
     chk_lines = ["\t".join(chk_cols)] + [
         "\t".join(str(r[c]) for c in chk_cols) for r in checklist_rows
     ]
@@ -291,13 +291,21 @@ def run_mixs_export(
         "package": package,
         "layout": layout,
         "platform": platform,
+        "instrument": instrument.strip(),
+        "library_strategy": library_strategy,
+        "library_source": library_source,
+        "library_selection": library_selection,
         "samples_count": n_samples,
         "required_fields_count": len(req_fields),
         "required_missing_cells_total": total_missing_required,
         "fastq_checked": fastq_dir is not None,
         "samples_missing_r1": samples_missing_r1 if fastq_dir is not None else None,
         "samples_missing_r2": samples_missing_r2 if (fastq_dir is not None and layout == "paired") else None,
+        "samples_with_several_files": several_files,
+        "fastq_names_with_other_text": sorted(n for f in fq_map.values() for n in f.extra_text),
+        "fastq_files_without_sample": orphans,
         "duplicate_fastq_filenames": dup_filenames,
+        "id_column": str(id_col),
         "checklist": checklist_rows,
         "source": source,
         "artifacts": {

@@ -25,8 +25,9 @@ import pandas as pd
 from .between import _is_missing_series
 from .common import (
     load_distance_matrix,
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -92,6 +93,7 @@ def _partial_perm_test(
         GUz = G @ Uz
         G_res = G - Uz @ GUz.T - GUz @ Uz.T + Uz @ ((Uz.T @ GUz) @ Uz.T)
     else:
+        Uz = np.zeros((n, 0), dtype=float)
         df_z = 0
         X_adj = X_target
         G_res = G
@@ -120,11 +122,15 @@ def _partial_perm_test(
 
     ge_count = 0
     W = np.empty_like(Ux)
+    Wz = np.empty_like(Uz)
     for pidx in perm_list:
         # tr(Ux^T G_res[pidx, pidx] Ux) == tr(W^T G_res W) where W[pidx] = Ux
         W[pidx] = Ux
         ss_p = float(np.sum(W * (G_res @ W)))
-        ss_rp = tr_gres - ss_p
+        # Freedman-Lane: shuffled residuals carry a share of Z again, and Z is fitted again. With that share
+        # left in the residual sum, p came out too small.
+        Wz[pidx] = Uz
+        ss_rp = tr_gres - float(np.sum(Wz * (G_res @ Wz))) - ss_p
         f_p = (ss_p / float(df_x)) / (ss_rp / float(df_resid)) if ss_rp > 1e-12 else float("inf")
         if f_p >= f_obs - 1e-12:
             ge_count += 1
@@ -136,7 +142,7 @@ def _partial_perm_test(
         "df_resid": df_resid,
         "inertia": round(ss_obs, 6),
         "f_statistic": round(float(f_obs), 6) if np.isfinite(f_obs) else None,
-        "p_value": round(p_val, 6),
+        "p_value": round_p(p_val, 6),
     }
 
 
@@ -197,7 +203,7 @@ def run_varpart(
                 all_var_cols.append(c)
 
     dist_df = load_distance_matrix(dist_path, VarpartRefused)
-    meta_df = read_tsv(metadata_path, VarpartRefused)
+    meta_df = read_metadata(metadata_path, VarpartRefused)
     if meta_df.empty:
         raise VarpartRefused("metadados vazios")
     id_col = next(

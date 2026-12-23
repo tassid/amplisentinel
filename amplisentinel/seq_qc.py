@@ -14,6 +14,7 @@ from __future__ import annotations
 import gzip
 import math
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -87,8 +88,11 @@ def _load_fasta_records(path: Path) -> tuple[list[tuple[str, str]], str | None]:
             raise SeqQcRefused(f".qza corrompido ou inválido: {path}") from None
         lines = text.splitlines()
     elif path.suffix.lower() == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        try:
+            with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except (gzip.BadGzipFile, zlib.error, EOFError):
+            raise SeqQcRefused(f"arquivo .gz corrompido ou incompleto: {path}") from None
     else:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
 

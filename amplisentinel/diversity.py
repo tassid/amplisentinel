@@ -10,6 +10,9 @@
   (Euclidean on CLR) distance matrices plus PCoA coordinates and variance
   explained. The saved distance matrix TSV feeds directly into `between` and
   `permdisp`.
+  With `--depth 0`, Bray-Curtis reads the table values as given (no rarefaction
+  and no conversion to proportions); `sample_total_min` and `sample_total_max`
+  record the range of sample totals in the table.
 
 Numbers and hashes only; never chooses rarefaction depth for the researcher.
 """
@@ -22,12 +25,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .choices import DIVERSITY_BETA_METRICS as BETA_METRICS
 from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .compositional import CompositionalRefused, load_feature_table
 from .workspace import Workspace
 
 ALPHA_METRICS = ("observed_features", "shannon", "simpson", "pielou_evenness", "chao1")
-BETA_METRICS = ("braycurtis", "jaccard", "sorensen", "aitchison")
 
 
 class DiversityRefused(Exception):
@@ -379,6 +382,8 @@ def run_beta(
         "samples_kept": len(kept_names),
         "samples_dropped": len(dropped),
         "dropped_samples": dropped,
+        "sample_total_min": float(raw_depths.min()),
+        "sample_total_max": float(raw_depths.max()),
         "distance_summary": dist_summary,
         "pcoa_axes": len(prop_explained),
         "pcoa_proportion_explained": prop_explained,

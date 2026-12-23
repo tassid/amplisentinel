@@ -15,15 +15,17 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import inventory as inv
 from .ext import CallRecord, Runner, ToolError, call, subprocess_runner
+from .ledger import replacing
 from .workspace import Workspace, WorkspaceError
 
-DRIVE_REMOTE = "gdrive_ro"
+DRIVE_REMOTE = "gdrive_ro"  # used when `drive_path` does not name the rclone remote
+_WITH_REMOTE = re.compile(r"[\w.+@-]+:")
 COLUMNS = [
     "run",
     "accession",
@@ -88,11 +90,16 @@ def parse_listing(stdout: bytes) -> list[DriveFile]:
     return files
 
 
+def drive_folder(drive_path: str) -> str:
+    """The folder as rclone reads it. `gdrive:Studies/P1` names its remote, `Studies/P1` does not."""
+    return drive_path if _WITH_REMOTE.match(drive_path) else f"{DRIVE_REMOTE}:{drive_path}"
+
+
 def list_drive(
     ws: Workspace, drive_path: str, runner: Runner, context: dict | None = None
 ) -> tuple[list[DriveFile], CallRecord]:
     """List a Drive folder with hashes. Nothing is downloaded."""
-    argv = ["rclone", "lsjson", "--hash", "--recursive", f"{DRIVE_REMOTE}:{drive_path}"]
+    argv = ["rclone", "lsjson", "--hash", "--recursive", drive_folder(drive_path)]
     record = call(ws, argv, version_argv=["rclone", "version"], runner=runner, context=context)
     try:
         files = parse_listing(record.stdout)
@@ -173,13 +180,10 @@ def build(
                 rows.append(compare(row, drive_files))
 
     out_path = ws.inventory_dir / "reconciliation.tsv"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".tmp")
-    with tmp.open("w", newline="", encoding="utf-8") as fh:
+    with replacing(out_path) as tmp, tmp.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=COLUMNS, delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
-    os.replace(tmp, out_path)
 
     digest = _sha256_file(out_path)
     summary = {

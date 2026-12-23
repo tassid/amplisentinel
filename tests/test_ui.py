@@ -107,6 +107,18 @@ def test_host_token_and_origin_checks(server):
     assert not [e for e in server.ws.ledger.entries() if e["event"].startswith("ui_command")]
 
 
+def test_own_buttons_carry_an_origin_that_is_accepted(server):
+    """A browser writes the real origin in a form only when the page's referrer policy allows it."""
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    conn.request("GET", "/", headers={"Host": f"127.0.0.1:{server.port}"})
+    assert conn.getresponse().getheader("Referrer-Policy") == "same-origin"
+    conn.close()
+    body = urlencode({"token": server.token, "run": "P99"})
+    own = {"Origin": f"http://127.0.0.1:{server.port}"}
+    assert _req(server, "POST", "/action/fetch", body, headers=own)[0] == 409  # accepted, then refused for the run
+    assert _req(server, "POST", "/action/fetch", body, headers={"Origin": "null"})[0] == 403
+
+
 def test_action_runs_cli_and_is_recorded(server):
     body = urlencode({"token": server.token})
     status, location, _ = _req(
@@ -143,6 +155,21 @@ def test_one_command_at_a_time(tmp_path):
     assert jobs.start(["verify"]).status == "running"
     gate.set()
     jobs.wait_all()
+
+
+def test_job_page_in_portuguese_with_quoted_text(tmp_path):
+    ws = _ws(tmp_path)
+
+    class Done:
+        def wait(self):
+            return 0
+
+    jobs = ui.JobManager(ws, launcher=lambda argv, log: Done())
+    job = jobs.start(["move", "P1", "PENDING", "-j", "duas palavras"])
+    jobs.wait_all()
+    for page in (ui.page_jobs(ws, jobs), ui.page_job(ws, job)):
+        assert "terminou" in page and "<td>finished<" not in page
+        assert "&#x27;duas palavras&#x27;" in page
 
 
 def test_port_in_use_is_refused(tmp_path):

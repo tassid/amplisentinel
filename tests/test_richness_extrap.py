@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -115,6 +116,42 @@ def test_hill_curve_and_accumulation_invariants() -> None:
         assert row["ci95_low"] <= row["perm_mean"] <= row["ci95_high"]
         # Permutation mean tracks Mao Tau closely
         assert abs(row["perm_mean"] - row["mao_tau_mean"]) < 1.5
+
+
+def test_hill_curve_matches_inext_reference_values() -> None:
+    # Values from the functions TD.m.est and Chat.Ind of iNEXT 3.0.2.
+    x = np.array([1] * 300 + [2] + [400, 5000])
+    curve = {r["size_m"]: r for r in richness_extrap.compute_hill_ie_curve(x, steps=4, extrap_factor=2.5)}
+    reference = {
+        1426: (0.9471239, 77.46397, 1.985601, 1.292028),
+        4277: (0.9472993, 227.96388, 2.104801, 1.292204),
+        5702: (0.9473869, 303.0, 2.137039, 1.292226),
+        9978: (0.9476494, 527.41203, 2.216407, 1.292255),
+        14255: (0.9479105, 750.75683, 2.286105, 1.292266),
+    }
+    for size, values in reference.items():
+        got = [curve[size][k] for k in ("coverage", "hill_q0", "hill_q1", "hill_q2")]
+        assert got == pytest.approx(values, rel=1e-6)
+
+
+def test_hill_q1_does_not_jump_between_subsample_sizes() -> None:
+    rng = np.random.default_rng(3)
+    x = rng.multinomial(60_000, rng.dirichlet(np.full(1000, 0.05)))
+    curve = [r["hill_q1"] for r in richness_extrap.compute_hill_ie_curve(x, steps=5)]
+    observed = curve[5]
+    assert curve[1] > 0.95 * observed  # 12 000 reads already carry most of the Shannon diversity
+    assert all(b >= a for a, b in pairwise(curve))
+    # 200 random draws of 12 000 reads agree with the exact expectation.
+    draws = rng.multivariate_hypergeometric(x, 12_001, size=200)
+    p = draws / 12_001
+    entropy = -np.where(draws > 0, p * np.log(np.where(draws > 0, p, 1.0)), 0.0).sum(axis=1)
+    assert np.log(curve[1]) == pytest.approx(entropy.mean(), abs=4 * entropy.std() / np.sqrt(200))
+
+
+def test_ichao1_without_quadrupletons() -> None:
+    est = richness_extrap.compute_sample_estimators(np.array([1] * 6 + [2] * 2 + [3] * 2 + [9]))
+    # Chao1 = 11 + 36/4 = 20; f4 = 0 uses 1: + 2/4 * max(6 - 2*2/2, 0) = 22
+    assert est["ichao1"] == pytest.approx(22.0)
 
 
 # ---------------------------------------------------------------------------

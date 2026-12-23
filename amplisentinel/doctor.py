@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import __version__
@@ -39,7 +40,7 @@ PYTHON_PACKAGES = (
 
 EXTERNAL_TOOLS: tuple[tuple[str, list[str]], ...] = (
     ("java", ["java", "-version"]),
-    ("nextflow", ["nextflow", "-version"]),
+    ("nextflow", ["nextflow", "-v"]),
     ("docker", ["docker", "--version"]),
     ("podman", ["podman", "--version"]),
     ("colima", ["colima", "version"]),
@@ -49,7 +50,7 @@ EXTERNAL_TOOLS: tuple[tuple[str, list[str]], ...] = (
 )
 
 
-def _default_runner(cmd: list[str], timeout: float = 5.0) -> tuple[int, str]:
+def _default_runner(cmd: list[str], timeout: float = 20.0) -> tuple[int, str]:
     try:
         proc = subprocess.run(
             cmd,
@@ -61,7 +62,9 @@ def _default_runner(cmd: list[str], timeout: float = 5.0) -> tuple[int, str]:
         combined = (proc.stdout or "").strip() or (proc.stderr or "").strip()
         first_line = combined.splitlines()[0].strip() if combined else ""
         return int(proc.returncode), first_line
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        return -1, f"sem resposta em {timeout:g} s"
+    except OSError as exc:
         return -1, str(exc)
 
 
@@ -87,31 +90,17 @@ def _check_external_tools(
     which_fn: Callable[[str], str | None],
     runner: Callable[[list[str]], tuple[int, str]],
 ) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for name, cmd in EXTERNAL_TOOLS:
+    def check(tool: tuple[str, list[str]]) -> dict[str, Any]:
+        name, cmd = tool
         resolved = which_fn(name)
         if not resolved:
-            rows.append(
-                {
-                    "tool": name,
-                    "found": False,
-                    "path": None,
-                    "exit_code": None,
-                    "version_line": None,
-                }
-            )
-            continue
+            return {"tool": name, "found": False, "path": None, "exit_code": None, "version_line": None}
         rc, line = runner([resolved, *cmd[1:]])
-        rows.append(
-            {
-                "tool": name,
-                "found": True,
-                "path": resolved,
-                "exit_code": rc,
-                "version_line": line,
-            }
-        )
-    return rows
+        return {"tool": name, "found": True, "path": resolved, "exit_code": rc, "version_line": line}
+
+    # Each check only asks a program for its version; the rows keep the order of EXTERNAL_TOOLS.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(check, EXTERNAL_TOOLS))
 
 
 def _check_workspace(ws: Workspace) -> dict[str, Any]:

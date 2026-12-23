@@ -27,8 +27,10 @@ from scipy import stats
 
 from .between import _is_missing_series
 from .common import (
-    read_tsv,
+    read_labeled_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -104,7 +106,7 @@ def run_longitudinal(
     if len(set(clean_order)) != len(clean_order):
         raise LongitudinalRefused(f"--time-order contém valores duplicados: {clean_order}")
 
-    meta_df = read_tsv(metadata_path, LongitudinalRefused)
+    meta_df = read_metadata(metadata_path, LongitudinalRefused)
     if meta_df.empty:
         raise LongitudinalRefused("metadados vazios")
     id_col = next(
@@ -119,6 +121,8 @@ def run_longitudinal(
     for col in req_cols:
         if col not in meta_df.columns:
             raise LongitudinalRefused(f"coluna '{col}' ausente em {metadata_path}")
+    if len(set(req_cols)) < len(req_cols):
+        raise LongitudinalRefused(f"a mesma coluna foi indicada em dois papéis: {', '.join(req_cols)}")
 
     sub_meta = meta_df[req_cols].copy()
     bad_mask = np.zeros(len(sub_meta), dtype=bool)
@@ -134,14 +138,6 @@ def run_longitudinal(
     if sub_meta.empty:
         raise LongitudinalRefused("nenhuma amostra corresponde aos pontos em --time-order")
 
-    # Refuse duplicate (subject, timepoint) measurements to guarantee unambiguous pairing
-    dup_pairs = sub_meta.duplicated(subset=[subject_col, time_col], keep=False)
-    if dup_pairs.any():
-        bad_subjs = sorted(sub_meta.loc[dup_pairs, subject_col].unique().tolist())
-        raise LongitudinalRefused(
-            f"amostras duplicadas para o mesmo (sujeito, tempo): {bad_subjs[:5]}"
-        )
-
     sources: dict[str, dict[str, str]] = {
         "metadata": {"path": str(metadata_path), "sha256": sha256_file(metadata_path)}
     }
@@ -153,7 +149,7 @@ def run_longitudinal(
         if not metrics_path.is_file():
             raise LongitudinalRefused(f"tabela de métricas não encontrada: {metrics_path}")
         sources["metrics_tsv"] = {"path": str(metrics_path), "sha256": sha256_file(metrics_path)}
-        mdf = read_tsv(metrics_path, LongitudinalRefused)
+        mdf = read_labeled_tsv(metrics_path, LongitudinalRefused)
         if mdf.empty:
             raise LongitudinalRefused("tabela de métricas vazia")
         m_id = next(
@@ -209,6 +205,16 @@ def run_longitudinal(
             avail_samples &= set(dist_df.index)
 
     active_meta = sub_meta.loc[[s for s in sub_meta.index if s in avail_samples]].copy()
+
+    # Refuse duplicate (subject, timepoint) measurements to guarantee unambiguous pairing.
+    # A repeated sample that is not in the data (for example, one that was sequenced again) does not count
+    dup_pairs = active_meta.duplicated(subset=[subject_col, time_col], keep=False)
+    if dup_pairs.any():
+        bad_subjs = sorted(active_meta.loc[dup_pairs, subject_col].unique().tolist())
+        raise LongitudinalRefused(
+            f"amostras duplicadas para o mesmo (sujeito, tempo): {bad_subjs[:5]}"
+        )
+
     subj_map: dict[str, dict[str, str]] = {}
     subj_group: dict[str, str] = {}
     for sid, row in active_meta.iterrows():
@@ -274,9 +280,9 @@ def run_longitudinal(
                     "delta_iqr": round(float(np.percentile(deltas, 75) - np.percentile(deltas, 25)), 6),
                     "rank_biserial": round(rb, 6),
                     "statistic": round(w_stat, 6),
-                    "p_value": round(w_p, 6),
+                    "p_value": round_p(w_p, 6),
                     "paired_t_statistic": round(t_stat, 6),
-                    "paired_t_p_value": round(t_p, 6),
+                    "paired_t_p_value": round_p(t_p, 6),
                 }
                 for subj, dval in zip(complete_subjects, deltas):
                     delta_rows.append(
@@ -291,7 +297,7 @@ def run_longitudinal(
                     gtest, gstat, gp = _compare_groups(deltas, grp_arr)
                     rec["delta_group_test"] = gtest
                     rec["delta_group_statistic"] = round(gstat, 6)
-                    rec["delta_group_p_value"] = round(gp, 6)
+                    rec["delta_group_p_value"] = round_p(gp, 6)
                     pvals_grp.append(gp)
                 pvals_primary.append(w_p)
                 results_rows.append(rec)
@@ -316,7 +322,7 @@ def run_longitudinal(
                     "n_timepoints": len(clean_order),
                     "statistic": round(f_stat, 6),
                     "kendall_w": round(float(kendall_w), 6),
-                    "p_value": round(f_p, 6),
+                    "p_value": round_p(f_p, 6),
                     "slope_median": round(float(np.median(slopes)), 6),
                     "volatility_median": round(float(np.median(vols)), 6),
                 }
@@ -334,20 +340,20 @@ def run_longitudinal(
                     gtest, gstat, gp = _compare_groups(slopes, grp_arr)
                     rec["slope_group_test"] = gtest
                     rec["slope_group_statistic"] = round(gstat, 6)
-                    rec["slope_group_p_value"] = round(gp, 6)
+                    rec["slope_group_p_value"] = round_p(gp, 6)
                     pvals_grp.append(gp)
                 pvals_primary.append(f_p)
                 results_rows.append(rec)
 
         q_primary = _bh_adjust(pvals_primary)
         for rec, qv in zip(results_rows, q_primary):
-            rec["q_value"] = round(float(qv), 6)
+            rec["q_value"] = round_p(float(qv), 6)
             rec["below_alpha"] = bool(qv <= alpha)
         if grp_arr is not None and pvals_grp:
             q_grp = _bh_adjust(pvals_grp)
             q_col = "delta_group_q_value" if is_paired else "slope_group_q_value"
             for rec, qg in zip(results_rows, q_grp):
-                rec[q_col] = round(float(qg), 6)
+                rec[q_col] = round_p(float(qg), 6)
 
         res_df = pd.DataFrame(results_rows).sort_values(
             by=["q_value", "p_value", "target"], ascending=[True, True, True]
@@ -409,7 +415,7 @@ def run_longitudinal(
             beta_vol_summary["group_comparison"] = {
                 "test": gtest,
                 "statistic": round(gstat, 6),
-                "p_value": round(gp, 6),
+                "p_value": round_p(gp, 6),
             }
 
     out_path = ws.metrics_dir / "longitudinal.json"

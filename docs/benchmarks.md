@@ -81,7 +81,7 @@ figures). Measured on 2026-12-22 (arm64, Python 3.13.18, amplisentinel 0.3.0).
 
 | Module | Before optimization | After optimization |
 |---|---|---|
-| `aldex` (128 MC draws, IQLR) | 17.3 s | 3.3 s |
+| `aldex` (128 MC draws, IQLR) | 17.3 s | 3.3 s (see note) |
 | `maaslin_ols` | 0.14 s | 0.13 s |
 | `maaslin_lmm` (50 subjects, REML) | 110.9 s | 1.2 s |
 | `varpart_2block` | 0.15 s | 0.13 s |
@@ -100,9 +100,13 @@ figures). Measured on 2026-12-22 (arm64, Python 3.13.18, amplisentinel 0.3.0).
 | `qza_export` (`FeatureTable[Frequency]`) | 0.28 s | 0.30 s |
 | `export_r_script` (`--target all`) | 0.03 s | 0.04 s |
 
+Note on `aldex`: on 2026-12-23 the effect sizes were changed to follow ALDEx2 1.46.
+On the same machine, busy with other work, the version before the change took 7.0 and
+7.2 s and the version after it 11.2 and 11.7 s.
+
 ### What changed in v2 hotspots
 
-- `maaslin` (`_fit_single_lmm_reml`): for a random-intercept LMM with scalar
+- `maaslin` (`mixed_model.py`): for a random-intercept LMM with scalar
   variance ratio `lam = sigma_u^2 / sigma_e^2`, group sufficient statistics
   (`X^T X`, `X_g`, `n_g`, `X^T Y`, `Y_g`, `Y^T Y`) are computed once for all
   features and each REML profile log-likelihood evaluation uses the exact
@@ -116,6 +120,53 @@ figures). Measured on 2026-12-22 (arm64, Python 3.13.18, amplisentinel 0.3.0).
   threads with fixed-index reductions (`0..mc_samples-1`).
   `tests/test_aldex.py` verifies bit-for-bit identical TSV SHA-256 between 1
   and 4 workers.
+
+## Error rate on data without a difference
+
+`benchmarks/calibrate_pvalues.py` makes tables in which nothing differs between the
+groups, runs the command on each one and counts the p-values at or below 0.05. A test
+that keeps its nominal error rate gives a share near 5%.
+
+```bash
+PYTHONPATH=. python benchmarks/calibrate_pvalues.py --repeats 200 --workers 4
+```
+
+Measured on 2026-12-23. "p-values" is how many were counted. With 200 p-values, a true
+rate of 5% gives between 2% and 8% in about 95 of 100 runs. The 6000 p-values of the
+feature tests come from 200 tables, and those of one table are not independent.
+
+| Command | Tested | p-values | At or below 0.05 |
+|---|---|---|---|
+| `diff-abund` ANCOM-BC, 8 samples | group | 6000 | 15.7% |
+| `diff-abund` ANCOM-BC, 20 samples | group | 6000 | 9.5% |
+| `diff-abund` ANCOM-BC, 20 samples, 4 covariates | group | 6000 | 15.3% |
+| `diff-abund` ANCOM-BC, 60 samples | group | 6000 | 6.5% |
+| `diff-abund` CLR + Mann-Whitney, 20 samples | group | 6000 | 4.1% |
+| `diff-abund` CLR + Welch, 20 samples | group | 6000 | 4.8% |
+| `maaslin`, 8 samples | group | 6000 | 5.1% |
+| `maaslin`, 20 samples, 4 covariates | group | 6000 | 4.5% |
+| `permdisp`, 5 and 13 samples | dispersion | 200 | 9.0% |
+| `permdisp --bias-adjust`, 5 and 13 samples | dispersion | 200 | 2.5% |
+| `indval` with strata, 5 and 11 samples | features | 6000 | 4.8% |
+| `procrustes` with strata, 20 samples | PROTEST | 200 | 5.0% |
+| `batch-audit`, 20 samples, uneven batches | target, batch ignored | 200 | 42.5% |
+| `batch-audit`, 20 samples, uneven batches | target, shuffled inside each batch | 200 | 4.5% |
+| `alpha-lmm`, 5 groups of 8 | predictors | 400 | 5.2% |
+| `env-gradient`, 20 samples, 4 variables | single variables | 800 | 6.5% |
+| `env-gradient`, 20 samples, 4 variables | best pair, `p_value` | 200 | 18.5% |
+| `env-gradient`, 20 samples, 4 variables | best pair, `p_value_with_search` | 200 | 7.0% |
+| `varpart`, 16 samples, 6 covariates | pure fractions | 400 | 3.0% |
+| `temporal-dynamics`, 6 subjects, 6 days | time decay | 200 | 4.0% |
+
+- ANCOM-BC takes its p-values from the normal distribution, as the R package ANCOMBC
+  2.12.0 does, with no correction for few samples. The share in the table falls as the
+  number of samples grows.
+- `permdisp` compares distances to a center estimated from the same samples.
+  `--bias-adjust` corrects for the size of each group.
+- `batch-audit` gives both p-values. The first ignores the batches; the second shuffles
+  only inside each batch.
+- `env-gradient` gives both p-values for the best subset. `p_value` treats the subset as
+  if it had been chosen before; `p_value_with_search` counts the search.
 
 ## Test suite runtime profile (Session 8)
 

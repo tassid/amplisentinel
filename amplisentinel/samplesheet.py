@@ -183,6 +183,23 @@ def inspect_file(path: Path) -> dict[str, Any]:
     return out
 
 
+def rows_now(root: Path, value: str, manifest: dict[str, Any]) -> list[dict[str, str]]:
+    """Rows checked by `fetch`, with the paths of today: the project folder may have a new name or place."""
+    data = _same_sheet(root, value, manifest)
+    return list(data.rows) if data else list(manifest.get("rows") or [])
+
+
+def _same_sheet(root: Path, value: str, manifest: dict[str, Any]) -> OwnData | None:
+    """The sample sheet read again, when its content is still the one `fetch` checked."""
+    try:
+        data = read_samplesheet(root, value)
+    except SamplesheetError:
+        return None
+    recorded = (manifest.get("samplesheet") or {}).get("sha256")
+    same = data.sha256 == recorded and len(data.files) == len(manifest.get("files") or [])
+    return data if same else None
+
+
 def changed_since_fetch(root: Path, value: str, manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """Differences between the files checked by `fetch` and the files as they are now."""
     sheet = resolve_path(root, value)
@@ -193,8 +210,9 @@ def changed_since_fetch(root: Path, value: str, manifest: dict[str, Any]) -> lis
                  "expected": recorded, "obtained": now}]
     problems: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for entry in manifest.get("files") or []:
-        location = entry["location"]
+    data = _same_sheet(root, value, manifest)
+    for i, entry in enumerate(manifest.get("files") or []):
+        location = str(data.files[i].path) if data else entry["location"]
         if location in seen:
             continue
         seen.add(location)

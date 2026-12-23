@@ -17,7 +17,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .common import sha256_file, utc_iso, write_text_atomic
+from .choices import TAXONOMY_RANKS
+from .common import own_file, sha256_file, utc_iso, write_text_atomic
 from .queries import classify_metric_stem
 from .workspace import Workspace
 
@@ -32,6 +33,8 @@ _PALETTE = [
 
 
 def _esc(value: Any) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
     return html.escape("" if value is None else str(value), quote=True)
 
 
@@ -50,6 +53,28 @@ def _source_line(ws: Workspace, path: Path, digest: str) -> str:
     return f"<p>Source: {_code(_rel(ws, path))} (sha256 {_code(digest)})</p>"
 
 
+def _recorded_table(ws: Workspace, info: Any) -> tuple[Path | None, str]:
+    """The table an analysis recorded, and a line for the report when its plot cannot be drawn from it.
+
+    A project folder that was moved or copied has its own copy of the file; the one in the old place
+    belongs to another project. A file whose sha256 changed is not the one the analysis wrote.
+    """
+    if not isinstance(info, dict) or not info.get("path"):
+        return None, ""
+    path = own_file(ws, Path(info["path"]))
+    if not path.is_file():
+        return None, f"<p>Plot not drawn, file not found: {_code(_rel(ws, path))}</p>"
+    if info.get("sha256") and sha256_file(path) != info["sha256"]:
+        return None, f"<p>Plot not drawn, sha256 differs from the recorded one: {_code(_rel(ws, path))}</p>"
+    return path, ""
+
+
+def _shown(rows: list[Any], limit: int, total: Any = None) -> str:
+    """How many rows a table shows when it does not show all. `total` when the source itself lists only the first."""
+    every = total if isinstance(total, int) else len(rows)
+    return f"<p>Rows shown: {limit} of {every}</p>" if every > limit else ""
+
+
 def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
     """Deterministic inline SVG volcano plot (effect / LFC vs -log10(q_value))."""
     if not tsv_path.is_file():
@@ -59,10 +84,11 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
         with tsv_path.open("r", encoding="utf-8", newline="") as fh:
             reader = csv.DictReader(fh, delimiter="\t")
             cols = list(reader.fieldnames or [])
-            xcol = next((c for c in ("lfc", "effect", "log2fc", "clr_diff") if c in cols), None)
+            xcol = next((c for c in ("effect_size", "lfc", "effect", "log2fc", "clr_diff") if c in cols), None)
             qcol = next((c for c in ("q_value", "qval", "padj", "p_value") if c in cols), None)
             if not xcol or not qcol:
                 return ""
+            y_name = "p" if qcol == "p_value" else "q"
             for row in reader:
                 try:
                     xv = float(row[xcol])
@@ -70,7 +96,7 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
                 except (TypeError, ValueError):
                     continue
                 if math.isfinite(xv) and math.isfinite(qv) and qv >= 0.0:
-                    yv = min(15.0, -math.log10(max(qv, 1e-15)))
+                    yv = -math.log10(max(qv, 1e-300))
                     pts.append((xv, yv, qv))
     except OSError:
         return ""
@@ -81,7 +107,7 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
     pad_l, pad_r, pad_t, pad_b = 54, 24, 32, 38
     pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
     max_abs_x = max((abs(p[0]) for p in pts), default=1.0) * 1.1 or 1.0
-    max_y = max(max((p[1] for p in pts), default=2.0), -math.log10(max(alpha, 1e-15)) + 0.5) * 1.1
+    max_y = max(max((p[1] for p in pts), default=2.0), -math.log10(max(alpha, 1e-300)) + 0.5) * 1.1
 
     def sx(x: float) -> float:
         return pad_l + (x + max_abs_x) / (2.0 * max_abs_x) * pw
@@ -89,7 +115,7 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
     def sy(y: float) -> float:
         return pad_t + (1.0 - max(0.0, min(max_y, y)) / max_y) * ph
 
-    y_alpha = sy(-math.log10(max(alpha, 1e-15)))
+    y_alpha = sy(-math.log10(max(alpha, 1e-300)))
     x_zero = sx(0.0)
     out = [
         (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
@@ -101,7 +127,7 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
         f'<line x1="{x_zero:.1f}" y1="{pad_t}" x2="{x_zero:.1f}" y2="{pad_t + ph}" stroke="#cbd5e0" stroke-dasharray="3,3"/>',
         f'<line x1="{pad_l}" y1="{y_alpha:.1f}" x2="{pad_l + pw}" y2="{y_alpha:.1f}" stroke="#c05621" stroke-dasharray="4,3"/>',
     ]
-    for xv, yv, qv in pts[:500]:
+    for xv, yv, qv in pts:
         col = "#718096" if qv >= alpha else ("#c05621" if xv >= 0 else "#2b6cb0")
         out.append(f'<circle cx="{sx(xv):.1f}" cy="{sy(yv):.1f}" r="3.0" fill="{col}" fill-opacity="0.8"/>')
     out.append(
@@ -110,7 +136,7 @@ def _svg_volcano_plot(title: str, tsv_path: Path, alpha: float) -> str:
     )
     out.append(
         f'<text x="14" y="{pad_t + ph / 2:.1f}" text-anchor="middle" font-size="11" fill="#2d3748" '
-        f'transform="rotate(-90 14 {pad_t + ph / 2:.1f})">-log10(q)</text>'
+        f'transform="rotate(-90 14 {pad_t + ph / 2:.1f})">-log10({y_name}) [0 .. {max_y:.1f}]</text>'
     )
     out.append("</svg>")
     return "\n".join(out)
@@ -128,6 +154,8 @@ def _svg_stacked_taxa_barplot(title: str, rel_tsv_path: Path, *, max_samples: in
     if len(rows) < 2 or len(rows[0]) < 2:
         return ""
     samples = rows[0][1 : 1 + max_samples]
+    if len(rows[0]) - 1 > max_samples:
+        title += f", first {max_samples} of {len(rows[0]) - 1} samples"
     taxa_vals: list[tuple[str, list[float]]] = []
     for r in rows[1:]:
         if len(r) < 2:
@@ -860,11 +888,9 @@ def _collect_qzv(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def _read_qc_cycles_svg(ws: Workspace, run: str, qdata: dict[str, Any]) -> str:
-    cycles_info = qdata.get("cycles_table") or {}
-    cpath_str = cycles_info.get("path")
-    cpath = Path(cpath_str) if cpath_str else (ws.metrics_dir / f"qc_profile_{run}_cycles.tsv")
-    if not cpath.is_file():
-        return ""
+    cpath, note = _recorded_table(ws, qdata.get("cycles_table"))
+    if cpath is None:
+        return note
     by_mate_med: dict[str, list[tuple[float, float]]] = {}
     by_mate_q25: dict[str, list[tuple[float, float]]] = {}
     with cpath.open(encoding="utf-8") as fh:
@@ -890,17 +916,15 @@ def _read_qc_cycles_svg(ws: Workspace, run: str, qdata: dict[str, Any]) -> str:
         x_label="Cycle position",
         y_label="Phred Q",
         y_min=0.0,
-        y_max=42.0,
+        y_max=max([42.0, *(y for pts in by_mate_med.values() for _, y in pts)]),
         ref_lines=[(20.0, "Q20"), (30.0, "Q30")],
     )
 
 
 def _read_pcoa_svg(ws: Workspace, metric: str, bdata: dict[str, Any]) -> str:
-    pcoa_info = bdata.get("pcoa_table") or {}
-    ppath_str = pcoa_info.get("path")
-    ppath = Path(ppath_str) if ppath_str else (ws.metrics_dir / f"beta_{metric}_pcoa.tsv")
-    if not ppath.is_file():
-        return ""
+    ppath, note = _recorded_table(ws, bdata.get("pcoa_table"))
+    if ppath is None:
+        return note
     points: list[tuple[str, float, float]] = []
     with ppath.open(encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
@@ -948,7 +972,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<td>{_esc(c.get('pct'))}%</td></tr>"
             for c in (pdata.get("catalog_summary") or [])[:15]
         )
-        cat_tbl = (
+        cat_tbl = _shown(pdata.get("catalog_summary") or [], 15) + (
             "<table><thead><tr><th>Catalog primer</th><th>Hits</th><th>Percent</th></tr></thead>"
             f"<tbody>{cat_rows}</tbody></table>"
             if cat_rows
@@ -976,9 +1000,9 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         or_rows = "".join(
             f"<tr><td>{_code(mate)}</td><td>{_esc(st.get('reads_checked'))}</td>"
             f"<td>{_esc(st.get('length_median'))}</td>"
-            f"<td>{_esc(st.get('q30_drop_cycle'))}</td>"
-            f"<td>{_esc(st.get('q25_drop_cycle'))}</td>"
-            f"<td>{_esc(st.get('q20_drop_cycle'))}</td></tr>"
+            f"<td>{_esc(st.get('first_cycle_median_below_q30'))}</td>"
+            f"<td>{_esc(st.get('first_cycle_median_below_q25'))}</td>"
+            f"<td>{_esc(st.get('first_cycle_median_below_q20'))}</td></tr>"
             for mate, st in sorted((qdata.get("orientations") or {}).items())
         )
         ov_rows = "".join(
@@ -1001,7 +1025,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"{_source_line(ws, qpath, qsha)}\n"
             f"{svg}\n"
             "<table><thead><tr><th>Mate</th><th>Reads</th><th>Median length</th>"
-            "<th>Q30 drop</th><th>Q25 drop</th><th>Q20 drop</th></tr></thead>"
+            "<th>First cycle with median below Q30</th><th>Below Q25</th><th>Below Q20</th></tr></thead>"
             f"<tbody>{or_rows}</tbody></table>\n{ov_tbl}"
         )
 
@@ -1043,7 +1067,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         cat_rows = "".join(
             f"<tr><td>{_code(c.get('batch_col'))}</td><td>{_esc(c.get('sample_size'))}</td>"
             f"<td>{_esc(c.get('cramers_v'))}</td><td>{_esc(c.get('cramers_v_bias_corrected'))}</td>"
-            f"<td>{_esc(c.get('theils_u'))}</td><td>{_esc(c.get('nmi'))}</td>"
+            f"<td>{_esc(c.get('theils_u_target_given_batch'))}</td><td>{_esc(c.get('normalized_mutual_info'))}</td>"
             f"<td>{_esc(c.get('chi2_p_value'))}</td>"
             f"<td>{_esc(c.get('lopo_evaluable_batches_count'))}</td></tr>"
             for c in cat_list
@@ -1077,7 +1101,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         sha = sha256_file(rpath)
         pair_rows = "".join(
             f"<tr><td>{_code(p.get('run_a'))}</td><td>{_code(p.get('run_b'))}</td>"
-            f"<td>{_esc(p.get('overlap_bp'))}</td><td>{_esc(p.get('jaccard'))}</td>"
+            f"<td>{_esc(p.get('overlap_bp'))}</td><td>{_esc(p.get('jaccard_span'))}</td>"
             f"<td>{_code(p.get('compatibility_class'))}</td></tr>"
             for p in (d.get("pairs") or [])
         )
@@ -1130,7 +1154,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         d = json.loads(tpath.read_text(encoding="utf-8"))
         sha = sha256_file(tpath)
         rs = d.get("rank_summary") or {}
-        rank_order = ["Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species"]
+        rank_order = list(TAXONOMY_RANKS)
         ranks_present = [r for r in rank_order if r in rs] + [
             r for r in sorted(rs) if r not in rank_order
         ]
@@ -1174,8 +1198,8 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<td>{_code(d.get('zero_method'))}</td>"
             f"<td>{_esc(d.get('min_prevalence'))}</td>"
             f"<td>{_esc(d.get('taxa_before'))}</td>"
-            f"<td>{_esc(d.get('taxa_kept'))}</td>"
-            f"<td>{_esc(d.get('samples'))}</td>"
+            f"<td>{_esc(d.get('taxa_after'))}</td>"
+            f"<td>{_esc(d.get('samples_count'))}</td>"
             "</tr></tbody></table>"
         )
 
@@ -1320,7 +1344,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         pw_rows = "".join(
             f"<tr><td>{_code(pw.get('group_a'))}</td><td>{_code(pw.get('group_b'))}</td>"
             f"<td>{_esc(pw.get('diff_mean_distance'))}</td>"
-            f"<td>{_esc(pw.get('p_value'))}</td><td>{_esc(pw.get('q_value_bh'))}</td></tr>"
+            f"<td>{_esc(pw.get('p_value'))}</td><td>{_esc(pw.get('p_adj_bh'))}</td></tr>"
             for pw in (d.get("pairwise") or [])
         )
         pw_tbl = (
@@ -1373,13 +1397,10 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             if mg_rows
             else ""
         )
-        volcano_svg = ""
-        res_tsv_info = (d.get("artifacts") or {}).get("results_tsv") or {}
-        if isinstance(res_tsv_info, dict) and res_tsv_info.get("path"):
+        res_tsv, volcano_svg = _recorded_table(ws, d.get("results_table"))
+        if res_tsv is not None:
             volcano_svg = _svg_volcano_plot(
-                f"Volcano plot ({d.get('prefix') or dapath.stem})",
-                Path(res_tsv_info["path"]),
-                float(d.get("alpha") or 0.05),
+                f"Volcano plot ({d.get('prefix') or dapath.stem})", res_tsv, float(d.get("alpha") or 0.05)
             )
         sections.append(
             f"<h3>Differential abundance ({_esc(d.get('prefix') or dapath.stem)})</h3>\n"
@@ -1576,7 +1597,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"{_svg_forest_plot('Random-effects pooled estimates (95% CI)', forest_rows)}\n"
             "<table><thead><tr><th>Feature</th><th>k</th><th>RE effect</th><th>95% CI</th>"
             "<th>p</th><th>BH q</th><th>I2</th><th>tau2</th><th>LOSO flip</th></tr></thead>"
-            f"<tbody>{me_rows}</tbody></table>"
+            f"<tbody>{me_rows}</tbody></table>{_shown(d.get('results') or [], 15)}"
         )
 
     for pwpath in by_kind.get("power", []):
@@ -1596,7 +1617,6 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             y_label="Detection rate",
             y_min=0.0,
             y_max=1.05,
-            ref_lines=[(0.8, "0.80")],
         )
         pw_rows = "".join(
             f"<tr><td>{_esc(r.get('n_per_group'))}</td><td>{_esc(r.get('n_total'))}</td>"
@@ -1705,7 +1725,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         disc_tbl = (
             "<table><thead><tr><th>Accession</th><th>Field</th><th>Metadata</th><th>ENA</th>"
             "<th>Category</th></tr></thead>"
-            f"<tbody>{disc_rows}</tbody></table>"
+            f"<tbody>{disc_rows}</tbody></table>{_shown(d.get('discrepancies') or [], 50, d.get('discrepancies_count'))}"
             if disc_rows
             else "<p>Discrepancies count: 0.</p>"
         )
@@ -1796,6 +1816,8 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<p>Constraints: {_esc(', '.join(d.get('constraints') or []))} | "
             f"Condition: {_esc(', '.join(d.get('condition') or []) or 'none')} | "
             f"R2={_esc(d.get('R2'))} | R2_adj={_esc(d.get('R2_adjusted'))} | "
+            f"R2 of the total={_esc(d.get('R2_of_total'))} | "
+            f"R2_adj of the total={_esc(d.get('R2_of_total_adjusted'))} | "
             f"F={_esc(d.get('F_statistic'))} | p={_esc(d.get('p_value'))} | seed={_esc(d.get('seed'))}</p>\n"
             f"{_svg_bar_chart('db-RDA canonical axes (% of total inertia)', axis_bars)}\n"
             "<table><thead><tr><th>Term</th><th>df</th><th>R2 marginal</th><th>F</th><th>p</th></tr></thead>"
@@ -1834,7 +1856,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"Targets tested: {_esc(d.get('targets_tested'))} | "
             f"Below alpha: {_esc(d.get('targets_below_alpha'))}</p>\n"
             "<table><thead><tr><th>Target</th><th>Test</th><th>Stat</th><th>p</th><th>q</th></tr></thead>"
-            f"<tbody>{res_rows}</tbody></table>"
+            f"<tbody>{res_rows}</tbody></table>{_shown(d.get('results') or [], 30)}"
         )
 
     for dppath in by_kind.get("decontam_py", []):
@@ -1855,7 +1877,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         flag_tbl = (
             "<table><thead><tr><th>Feature</th><th>Prev (bio)</th><th>Prev (ctrl)</th>"
             "<th>p_freq</th><th>p_prev</th><th>p_score</th></tr></thead>"
-            f"<tbody>{flag_rows}</tbody></table>"
+            f"<tbody>{flag_rows}</tbody></table>{_shown(d.get('flagged_features') or [], 30, d.get('features_flagged_contaminant'))}"
             if flag_rows
             else "<p>Flagged features count: 0.</p>"
         )
@@ -1867,7 +1889,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"Flagged: {_esc(d.get('features_flagged_contaminant'))}/{_esc(d.get('features_total'))} "
             f"({_esc(d.get('flagged_pct'))}%) | Active controls: {_esc(bp.get('n_controls_nonzero'))} | "
             f"Bio reads in control features: {_esc(bp.get('biological_reads_in_control_features_pct'))}%</p>\n"
-            f"{_svg_bar_chart('Reads removed per sample (%)', imp_bars)}\n{flag_tbl}"
+            f"{_svg_bar_chart('Reads removed per sample (%)', imp_bars)}{_shown(d.get('sample_impact') or [], 15)}\n{flag_tbl}"
         )
 
     for ctpath in by_kind.get("collapse_taxa", []):
@@ -1884,15 +1906,9 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<td>{_esc(r.get('prevalence'))}</td></tr>"
             for r in (d.get("top_taxa") or [])[:20]
         )
-        rel_art = (d.get("artifacts") or {}).get("collapsed_relabund_tsv") or {}
-        stacked_svg = (
-            _svg_stacked_taxa_barplot(
-                f"Per-sample stacked composition ({d.get('rank')})",
-                Path(rel_art["path"]),
-            )
-            if isinstance(rel_art, dict) and rel_art.get("path")
-            else ""
-        )
+        rel_tsv, stacked_svg = _recorded_table(ws, (d.get("artifacts") or {}).get("collapsed_relabund_tsv"))
+        if rel_tsv is not None:
+            stacked_svg = _svg_stacked_taxa_barplot(f"Per-sample stacked composition ({d.get('rank')})", rel_tsv)
         sections.append(
             f"<h3>Taxonomic collapse ({_esc(d.get('rank'))}: {_esc(d.get('prefix'))})</h3>\n"
             f"{_source_line(ws, ctpath, sha)}\n"
@@ -2073,7 +2089,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"{_svg_bar_chart('Top pathways (-log10 p)', bars)}\n"
             "<table><thead><tr><th>Pathway</th><th>Name</th><th>In universe</th>"
             "<th>ORA hits</th><th>ORA q</th><th>Rank-biserial r</th><th>Rank q</th></tr></thead>"
-            f"<tbody>{p_rows}</tbody></table>"
+            f"<tbody>{p_rows}</tbody></table>{_shown(res_list, 25)}"
         )
 
     for aspath in by_kind.get("assembly", []):
@@ -2173,7 +2189,8 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         cor_svg = _svg_correlogram("Mantel correlogram across distance classes", cor.get("classes") or [])
         b_rows = "".join(
             f"<tr><td>{_esc(r.get('size'))}</td><td>{_code(','.join(r.get('variables') or []))}</td>"
-            f"<td>{_esc(r.get('correlation'))}</td><td>{_esc(r.get('p_value'))}</td></tr>"
+            f"<td>{_esc(r.get('correlation'))}</td><td>{_esc(r.get('p_value'))}</td>"
+            f"<td>{_esc(r.get('p_value_with_search'))}</td></tr>"
             for r in (bio.get("best_by_size") or [])
         )
         sections.append(
@@ -2184,7 +2201,8 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"Subsets evaluated: {_esc(bio.get('subsets_evaluated'))} ({_code(bio.get('search_mode'))}) | "
             f"Seed={_esc(d.get('seed'))}</p>\n"
             f"{cor_svg}\n"
-            "<table><thead><tr><th>Subset size</th><th>Variables</th><th>Correlation</th><th>p</th></tr></thead>"
+            "<table><thead><tr><th>Subset size</th><th>Variables</th><th>Correlation</th>"
+            "<th>p (subset fixed)</th><th>p (search repeated)</th></tr></thead>"
             f"<tbody>{b_rows}</tbody></table>"
         )
 
@@ -2251,9 +2269,9 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<p>Sources: {_esc(len(d.get('sources') or []))} (+ Unknown) | Sinks: {_esc(d.get('sinks_analyzed'))} | "
             f"Converged: {_code(d.get('all_converged'))} | Bootstraps: {_esc(d.get('bootstraps'))} | "
             f"Seed={_esc(d.get('seed'))}</p>\n"
-            f"{st_svg}\n"
+            f"{st_svg}{_shown(sinks, 20)}\n"
             f"<table><thead><tr><th>Sink</th><th>Novel reads frac</th><th>Recon JSD</th>{hdr_cols}</tr></thead>"
-            f"<tbody>{s_rows}</tbody></table>"
+            f"<tbody>{s_rows}</tbody></table>{_shown(sinks, 25)}"
         )
 
     for tdpath in by_kind.get("temporal_dynamics", []):
@@ -2295,7 +2313,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"{_svg_bar_chart('Per-subject lag-1 median turnover', subj_bars)}\n"
             "<table><thead><tr><th>Subject</th><th>Group</th><th>Timepoints</th>"
             "<th>Lag-1 turnover median</th><th>Baseline-to-final dist</th></tr></thead>"
-            f"<tbody>{s_rows}</tbody></table>"
+            f"<tbody>{s_rows}</tbody></table>{_shown(d.get('per_subject_summary') or [], 25)}"
         )
 
     for figpath in by_kind.get("figure", []):
@@ -2308,19 +2326,17 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             art = arts.get(pref_fmt)
             if not art or not art.get("path"):
                 continue
-            ap = Path(art["path"])
-            if ap.is_file():
-                actual_sha = sha256_file(ap)
-                if actual_sha == art.get("sha256"):
-                    b64 = base64.b64encode(ap.read_bytes()).decode("ascii")
-                    img_html = (
-                        f'<figure style="margin:0.75rem 0;">'
-                        f'<img src="data:{mime};base64,{b64}" '
-                        f'alt="{_esc(d.get("title") or d.get("prefix"))}" '
-                        f'style="max-width:100%;height:auto;border:1px solid #e2e8f0;background:#ffffff;"/>'
-                        f"</figure>"
-                    )
-                    break
+            ap, img_html = _recorded_table(ws, art)
+            if ap is not None:
+                b64 = base64.b64encode(ap.read_bytes()).decode("ascii")
+                img_html = (
+                    f'<figure style="margin:0.75rem 0;">'
+                    f'<img src="data:{mime};base64,{b64}" '
+                    f'alt="{_esc(d.get("title") or d.get("prefix"))}" '
+                    f'style="max-width:100%;height:auto;border:1px solid #e2e8f0;background:#ffffff;"/>'
+                    f"</figure>"
+                )
+                break
         art_rows = "".join(
             f"<tr><td>{_code(fmt_k)}</td><td>{_code(_rel(ws, Path(art_v['path'])))}</td>"
             f"<td>{_esc(art_v.get('bytes'))}</td><td>{_code(art_v.get('sha256'))}</td></tr>"
@@ -2343,12 +2359,9 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
         artifact_count += 1
         d = json.loads(apath.read_text(encoding="utf-8"))
         sha = sha256_file(apath)
-        rt = (d.get("results_table") or {}).get("path")
-        v_svg = _svg_volcano_plot(
-            f"ALDEx2-like CLR DA ({d.get('prefix')})",
-            Path(rt) if rt else Path(),
-            float(d.get("alpha") or 0.05),
-        ) if rt else ""
+        rt, v_svg = _recorded_table(ws, d.get("results_table"))
+        if rt is not None:
+            v_svg = _svg_volcano_plot(f"ALDEx2-like CLR DA ({d.get('prefix')})", rt, float(d.get("alpha") or 0.05))
         sections.append(
             f"<h3>ALDEx2-like compositional DA ({_esc(d.get('prefix'))})</h3>\n"
             f"{_source_line(ws, apath, sha)}\n"

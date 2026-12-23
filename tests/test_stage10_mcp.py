@@ -8,6 +8,7 @@ import pytest
 
 from amplisentinel import serve_all
 from amplisentinel.cli import main
+from amplisentinel.runs import ConfigError
 from amplisentinel.workspace import Workspace
 
 
@@ -52,7 +53,7 @@ def test_mcp_all_13_tools_read_only_and_isolated_between_two_workspaces(tmp_path
 
     async def go():
         tools = await srv_a.list_tools()
-        assert len(tools) == 74
+        assert len(tools) == 75
         for t in tools:
             assert t.annotations is not None and t.annotations.read_only_hint is True
             assert t.annotations.destructive_hint is False
@@ -102,3 +103,14 @@ def test_serve_all_config_and_launchd_plist(tmp_path):
     text = plist_out.read_text(encoding="utf-8")
     assert "org.amplisentinel.mcp.cervical" in text
     assert "8701" in text and "127.0.0.1" in text
+
+
+def test_launchd_file_has_the_full_path_of_the_program(tmp_path, monkeypatch):
+    program = tmp_path / "bin" / "amplisentinel"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent))
+    assert serve_all.program_path("amplisentinel") == str(program)
+    with pytest.raises(ConfigError, match="caminho completo"):
+        serve_all.program_path("program-that-does-not-exist")

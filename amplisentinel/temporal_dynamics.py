@@ -29,8 +29,10 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
+from .choices import TEMPORAL_METRICS
 from .common import (
     require_finite,
+    round_p,
     safe_prefix,
     utc_iso,
     write_json_atomic,
@@ -39,8 +41,6 @@ from .common import (
 from .decontam_py import DecontamPyRefused
 from .decontam_py import _load_metadata_sha as _load_metadata
 from .workspace import Workspace
-
-TEMPORAL_METRICS = ("braycurtis", "aitchison", "jaccard")
 
 
 class TemporalDynamicsRefused(Exception):
@@ -135,7 +135,7 @@ def _fit_taylor(rel_mat: np.ndarray, taxa_names: list[str], *, min_nonzero: int 
         "slope_ci95": [round(ci_lo, 6), round(ci_hi, 6)],
         "intercept_a": round(float(lr.intercept), 6),
         "r2": round(float(lr.rvalue ** 2), 6),
-        "p_value": round(float(lr.pvalue), 8),
+        "p_value": round_p(float(lr.pvalue), 8),
     }, rows
 
 

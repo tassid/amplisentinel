@@ -154,7 +154,7 @@ def _extract_workspace_digest(ws: Workspace, *, verify_ledger: bool) -> dict[str
         sloan = core_data.get("sloan_neutral") or {}
         digests["core_microbiome"] = {
             "features_total": core_data.get("features_total"),
-            "sloan_m_hat": _safe_float(sloan.get("m_hat")),
+            "sloan_m_hat": _safe_float(sloan.get("migration_rate_m")),
             "sloan_r2_neutral": _safe_float(sloan.get("r2_neutral")),
             "source": core_src,
         }
@@ -217,7 +217,7 @@ def _extract_workspace_digest(ws: Workspace, *, verify_ledger: bool) -> dict[str
     if mags_data:
         tiers = mags_data.get("counts_by_tier") or mags_data.get("tier_counts") or {}
         digests["mags"] = {
-            "total_genomes": mags_data.get("genomes_total") or mags_data.get("total_genomes"),
+            "total_genomes": mags_data.get("mags_total"),
             "high_quality": tiers.get("high", tiers.get("high_quality", tiers.get("HQ"))),
             "medium_quality": tiers.get("medium", tiers.get("medium_quality", tiers.get("MQ"))),
             "low_quality": tiers.get("low", tiers.get("low_quality", tiers.get("LQ"))),

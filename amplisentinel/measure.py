@@ -20,19 +20,25 @@ import re
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
+import yaml
 
 from .common import (
     file_info,
     input_file_error_message,
     log_mlflow_run,
+    read_labeled_tsv,
     read_tsv,
+    round_value,
     sha256_file,
     utc_iso,
     write_json_atomic,
     write_text_atomic,
 )
-from .rules import OPEN_GROUPS, load_rules
+from .lineage import RANKS, LineageRefused, split_lineage
+from .locks import one_command_per_run
+from .rules import AMPLISEQ_GROUPS, OPEN_GROUPS, load_rules
 from .workspace import Workspace
 
 
@@ -43,10 +49,6 @@ class MeasureRefused(Exception):
 def _num_series(series: pd.Series) -> pd.Series:
     cleaned = series.astype(str).str.replace(",", "", regex=False).str.strip()
     return pd.to_numeric(cleaned, errors="coerce")
-
-
-def _round(value: float) -> float:
-    return round(float(value), 4)
 
 
 def _fasta_lengths(path: Path) -> list[int]:
@@ -124,7 +126,7 @@ def _add_metric(
     unit: str,
     source: dict[str, Any],
 ) -> None:
-    rounded = _round(value)
+    rounded = round_value(value)
     rule_ref, result = _eval_rule(key, rounded, rules)
     values[key] = {
         "value": rounded,
@@ -195,8 +197,13 @@ def _extract_run_values(
     run: str,
     outdir: Path,
     rules: dict[str, dict[str, Any]],
+    notes: list[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, int]]:
-    """Extract numeric metrics from `runs/<RUN>/results` and compare against `rules`."""
+    """Extract numeric metrics from `runs/<RUN>/results` and compare against `rules`.
+
+    `notes` receives what could not be read, in words.
+    """
+    notes = [] if notes is None else notes
     if not outdir.exists():
         raise MeasureRefused(f"corrida {run}: pasta de resultados não encontrada: {outdir}")
 
@@ -207,7 +214,7 @@ def _extract_run_values(
     values: dict[str, dict[str, Any]] = {}
     samples: dict[str, dict[str, Any]] = {}
 
-    d_df = read_tsv(dada2_stats_path, MeasureRefused)
+    d_df = read_labeled_tsv(dada2_stats_path, MeasureRefused)
     if d_df.empty or "sample" not in d_df.columns or "DADA2_input" not in d_df.columns:
         raise MeasureRefused(f"corrida {run}: formato inválido em {dada2_stats_path}")
     d_src = {"path": str(dada2_stats_path), "sha256": sha256_file(dada2_stats_path)}
@@ -245,7 +252,7 @@ def _extract_run_values(
 
     cut_path = outdir / "cutadapt" / "cutadapt_summary.tsv"
     if cut_path.exists():
-        c_df = read_tsv(cut_path, MeasureRefused)
+        c_df = read_labeled_tsv(cut_path, MeasureRefused)
         if not c_df.empty and {"cutadapt_total_processed", "cutadapt_passing_filters"}.issubset(c_df.columns):
             c_src = {"path": str(cut_path), "sha256": sha256_file(cut_path)}
             tot = float(_num_series(c_df["cutadapt_total_processed"]).fillna(0).sum())
@@ -322,11 +329,13 @@ def _extract_run_values(
         if not t_df.empty:
             rank_names = ("domain", "kingdom", "phylum", "class", "order", "family", "genus", "species")
             if "Taxon" in t_df.columns:
-                split_ranks = t_df["Taxon"].astype(str).str.split(";")
-                rank_labels = ["domain", "phylum", "class", "order", "family", "genus", "species"]
-                for idx, rk in enumerate(rank_labels):
-                    col_vals = split_ranks.apply(lambda xs, i=idx: xs[i].strip() if i < len(xs) else "")
-                    pct = float(col_vals.apply(_is_unassigned).mean() * 100.0)
+                try:
+                    named = [split_lineage(text)[0] for text in t_df["Taxon"].fillna("").astype(str)]
+                except LineageRefused as exc:
+                    notes.append(f"métricas taxonomy.* não extraídas de {tax_path}: {exc}")
+                    named = []
+                for rk in RANKS if named else ():
+                    pct = 100.0 * sum(_is_unassigned(row.get(rk)) for row in named) / len(named)
                     _add_metric(values, rules, f"taxonomy.unassigned_{rk}_pct", pct, "%", t_src)
             else:
                 low_cols = {str(c).lower(): str(c) for c in t_df.columns}
@@ -340,6 +349,57 @@ def _extract_run_values(
         _add_metric(values, rules, k, val, unit, src)
 
     return values, samples, len_dist
+
+
+def _samples_without_numbers(ws: Workspace, run: str, samples: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """Samples that were sent to nf-core/ampliseq and are not in DADA2_stats.tsv.
+
+    With parameters such as `ignore_failed_filtering` the pipeline leaves a sample out and still ends well.
+    """
+    sent_path = ws.root / "runs" / run / "ampliseq" / "samplesheet.tsv"
+    if not sent_path.is_file():
+        return None
+    table = read_labeled_tsv(sent_path, MeasureRefused)
+    sent = list(dict.fromkeys(table.iloc[:, 0].astype(str)))
+    counted = {name for name, entry in samples.items() if "DADA2_input" in entry}
+    return {
+        "sent": len(sent),
+        "without_numbers": [name for name in sent if name not in counted],
+        "source": file_info(sent_path),
+    }
+
+
+# MultiQC writes its tables in the format that the pipeline chose: nf-core/mag asks for YAML.
+GENERAL_STATS = tuple(f"multiqc_general_stats{suffix}" for suffix in (".txt", ".tsv", ".csv", ".json", ".yaml"))
+
+
+def _general_stats_tables(files: list[Path]) -> list[Path]:
+    """One general statistics table per folder; the same table can be there in more than one format."""
+    chosen: dict[Path, Path] = {}
+    for path in files:
+        if path.name in GENERAL_STATS:
+            other = chosen.get(path.parent)
+            if other is None or GENERAL_STATS.index(path.name) < GENERAL_STATS.index(other.name):
+                chosen[path.parent] = path
+    return [chosen[folder] for folder in sorted(chosen)]
+
+
+def _read_general_stats(path: Path) -> pd.DataFrame:
+    """First column with the row names, as text, and one column per statistic."""
+    if path.suffix not in (".json", ".yaml"):
+        return read_labeled_tsv(path, MeasureRefused, sep="," if path.suffix == ".csv" else "\t")
+    try:
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    except (UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError) as exc:
+        raise MeasureRefused(f"tabela do MultiQC que não pode ser lida: {path}: {exc}") from None
+    if not data:
+        return pd.DataFrame()
+    if not isinstance(data, dict) or not all(isinstance(row, dict) for row in data.values()):
+        raise MeasureRefused(f"tabela do MultiQC sem uma linha por amostra: {path}")
+    columns = list(dict.fromkeys(column for row in data.values() for column in row))
+    rows = [[row.get(c) for c in columns] for row in data.values()]
+    return pd.DataFrame([[str(name), *row] for name, row in zip(data, rows)], columns=["Sample", *map(str, columns)])
 
 
 def _metric_name(text: str) -> str:
@@ -371,9 +431,9 @@ def _extract_generic_values(
     _add_metric(values, rules, "output.files", float(len(sizes)), "files", source)
     _add_metric(values, rules, "output.bytes", float(sum(size for _, size in sizes)), "bytes", source)
 
-    tables = [p for p in files if p.name == "multiqc_general_stats.txt"]
+    tables = _general_stats_tables(files)
     for path in tables:
-        df = read_tsv(path, MeasureRefused)
+        df = _read_general_stats(path)  # sample 007 is not sample 7
         if df.empty or df.shape[1] < 2:
             continue
         src = {"path": str(path), "sha256": sha256_file(path)}
@@ -382,6 +442,8 @@ def _extract_generic_values(
         ids = df.iloc[:, 0].astype(str)
         used: set[str] = set()
         for column in df.columns[1:]:
+            if df[column].map(lambda cell: isinstance(cell, (bool, np.bool_))).any():
+                continue  # True is not the number 1
             numbers = pd.to_numeric(df[column], errors="coerce")
             if numbers.notna().sum() == 0 or numbers.notna().sum() != df[column].notna().sum():
                 continue  # text column
@@ -396,16 +458,19 @@ def _extract_generic_values(
                     _add_metric(values, rules, f"multiqc.{name}_{stat}", float(number), "", src)
             for sample, number in zip(ids, numbers):
                 if pd.notna(number) and math.isfinite(number):
-                    samples.setdefault(sample, {})[name] = _round(number)
+                    samples.setdefault(sample, {})[name] = round_value(number)
     return values, samples
 
 
-def _rules_without_metric(values: dict[str, dict[str, Any]], rules: dict[str, dict[str, Any]]) -> list[str]:
-    """Rules of `output` and `multiqc` that no metric of this run answered."""
-    refs = [f"{group}.{key}" for group in OPEN_GROUPS for key in (rules.get(group) or {})]
+def _rules_without_metric(
+    values: dict[str, dict[str, Any]], rules: dict[str, dict[str, Any]], groups: tuple[str, ...]
+) -> list[str]:
+    """Rules of these groups that no metric of this run answered."""
+    refs = [f"{group}.{key}" for group in groups for key in (rules.get(group) or {})]
     return sorted(ref for ref in refs if ref not in values and ref.rsplit("_", 1)[0] not in values)
 
 
+@one_command_per_run(MeasureRefused)
 def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
     """Read the pipeline outputs of `run`, compare against rules.yaml, and record metrics."""
     runs = ws.runs()
@@ -424,13 +489,16 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
     outdir = ws.root / "runs" / run / "results"
     pipeline = runs[run].pipeline
     len_dist: dict[str, int] = {}
+    notes: list[str] = []
+    sent: dict[str, Any] | None = None
     if pipeline.is_ampliseq:
-        values, samples, len_dist = _extract_run_values(run, outdir, rules)
-        unanswered: list[str] = []
+        values, samples, len_dist = _extract_run_values(run, outdir, rules, notes)
+        sent = _samples_without_numbers(ws, run, samples)
+        unanswered = _rules_without_metric(values, rules, AMPLISEQ_GROUPS)
     else:
         listing_path = ws.metrics_dir / f"{run}_output_files.tsv"
         values, samples = _extract_generic_values(run, outdir, rules, listing_path)
-        unanswered = _rules_without_metric(values, rules)
+        unanswered = _rules_without_metric(values, rules, OPEN_GROUPS)
 
     violations = [
         {"metric": k, "value": v["value"], "rule": v["rule"], "result": v["result"], "source": v["source"]}
@@ -447,8 +515,10 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
         "rules_source": file_info(ws.rules_file),
         "values": values,
         "samples": samples,
+        "samples_sent": sent,
         "asv_length_distribution": len_dist,
         "rules_without_metric": unanswered,
+        "not_read": notes,
         "result": next_state,
     }
     m_sha = write_json_atomic(metrics_path, report)
@@ -460,8 +530,10 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
             "metrics": {"path": str(metrics_path), "sha256": m_sha},
             "rules_source": report["rules_source"],
             "result": next_state,
+            "samples_without_numbers": sent["without_numbers"] if sent else [],
             "violations": violations,
             "rules_without_metric": unanswered,
+            "not_read": notes,
         },
     )
     if violations:
@@ -488,8 +560,10 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
         "run": run,
         "state": next_state,
         "metrics_count": len(values),
+        "samples_sent": sent,
         "violations": violations,
         "rules_without_metric": unanswered,
+        "not_read": notes,
         "metrics": {"path": str(metrics_path), "sha256": m_sha},
         "mlflow": mlflow_info,
     }

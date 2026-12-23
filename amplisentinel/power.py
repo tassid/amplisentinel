@@ -3,11 +3,24 @@
 Supports two modes:
 - `alpha`: resamples empirical group values (from an alpha TSV + metadata) with replacement
   at each declared per-group sample size `n`, running Mann-Whitney U or Welch t-test.
-- `permanova`: resamples empirical group samples (from a count table or distance matrix +
-  metadata) with replacement at each declared per-group sample size `n`, running vectorized
-  PERMANOVA permutation F-tests on the induced distance submatrix.
+- `permanova`: draws new samples for each group from the distances between the pilot samples (a count
+  table or a distance matrix + metadata) at each declared per-group sample size `n` and runs PERMANOVA
+  permutation F-tests on them.
 
-Reports empirical detection rate (fraction of bootstrap replicates with p < alpha), 95%
+New samples in `permanova` mode are not copies of the pilot samples. Two copies of one sample are at distance
+zero, which adds a difference that the data do not have: with no real difference, 100 taxa and 10 pilot
+samples per group, copies were detected in 100% of the replicates at n = 20. Each new sample is a random
+normal mixture of the pilot samples of its group, with these properties, all taken from the distance matrix:
+
+- the squared distance between the group centers is the pilot value minus the part that sampling alone adds
+  (never below zero);
+- the spread inside each group is that of the pilot samples;
+- the number of directions in which that spread happens is corrected for the pilot size (Himeno and Yamada
+  2014), since few samples always look spread over few directions.
+
+In both modes the effect in the pilot is taken as the real one, so its uncertainty is not in the curve.
+
+Reports empirical detection rate (fraction of replicates with p < alpha), 95%
 Wilson score interval, and median observed effect size (Hedges' g or PERMANOVA R^2) for
 every declared per-group sample size, with explicit seed.
 
@@ -24,9 +37,13 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .choices import POWER_ALPHA_TESTS as ALPHA_TESTS
+from .choices import POWER_MODES
 from .common import (
+    column_separator,
     load_distance_matrix,
-    read_tsv,
+    read_labeled_tsv,
+    round_p,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -36,9 +53,6 @@ from .compositional import CompositionalRefused, load_feature_table
 from .diversity import BETA_METRICS, _pairwise_distance
 from .meta_effect import hedges_g
 from .workspace import Workspace
-
-POWER_MODES = ("alpha", "permanova")
-ALPHA_TESTS = ("mannwhitney", "welch")
 
 
 class PowerRefused(Exception):
@@ -58,8 +72,8 @@ def _wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, flo
 def _read_metadata(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise PowerRefused(f"arquivo de metadados não encontrado: {path}")
-    sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(path, PowerRefused, sep=sep, dtype=str)
+    sep = column_separator(path)
+    df = read_labeled_tsv(path, PowerRefused, sep=sep, dtype=str)
     if df.empty or len(df.columns) < 2:
         raise PowerRefused(f"metadados vazios ou inválidos: {path}")
     first_col = df.columns[0]
@@ -72,45 +86,84 @@ def _read_metadata(path: Path) -> pd.DataFrame:
 
 
 def _permanova_two_group_fast(
-    D_sub: np.ndarray,
+    D2: np.ndarray,
     n1: int,
     n2: int,
     permutations: int,
     rng: np.random.Generator,
 ) -> tuple[float, float]:
-    """Fast vectorized two-group PERMANOVA R^2 and permutation p-value on squared distances."""
+    """Two-group PERMANOVA R^2 and permutation p-value from squared distances, all permutations at once."""
     n = n1 + n2
-    D2 = D_sub * D_sub
     ss_total = float(D2.sum()) / (2.0 * n)
     if ss_total <= 1e-15:
         return 0.0, 1.0
+    orders = np.vstack([np.arange(n), np.argsort(rng.random((permutations, n)), axis=1)])
+    first = np.zeros((permutations + 1, n))
+    np.put_along_axis(first, orders[:, :n1], 1.0, axis=1)
+    second = 1.0 - first
+    ss_within = np.einsum("ij,ij->i", first @ D2, first) / (2.0 * n1)
+    ss_within += np.einsum("ij,ij->i", second @ D2, second) / (2.0 * n2)
+    r2_obs = max(0.0, 1.0 - float(ss_within[0]) / ss_total)
+    # With two groups the F statistic only goes up when the within-group sum goes down
+    ge = int(np.sum(ss_within[1:] <= ss_within[0] + 1e-12 * ss_total))
+    return r2_obs, float((ge + 1) / (permutations + 1))
 
-    def _ss_within(idx1: np.ndarray, idx2: np.ndarray) -> float:
-        w1 = float(D2[np.ix_(idx1, idx1)].sum()) / (2.0 * n1)
-        w2 = float(D2[np.ix_(idx2, idx2)].sum()) / (2.0 * n2)
-        return w1 + w2
 
-    idx_all = np.arange(n)
-    ss_w_obs = _ss_within(idx_all[:n1], idx_all[n1:])
-    ss_b_obs = max(0.0, ss_total - ss_w_obs)
-    r2_obs = ss_b_obs / ss_total
-    if ss_w_obs <= 1e-15:
-        return float(r2_obs), 1.0 / (permutations + 1)
-    f_obs = ss_b_obs / (ss_w_obs / (n - 2))
+def _group_spread(d2: np.ndarray) -> tuple[float, float]:
+    """Total variance of one group and the share of it that keeps the directions seen in the pilot.
 
-    ge = 0
-    for _ in range(permutations):
-        perm = rng.permutation(n)
-        ss_w_p = _ss_within(perm[:n1], perm[n1:])
-        if ss_w_p <= 1e-15:
-            ge += 1
-            continue
-        ss_b_p = max(0.0, ss_total - ss_w_p)
-        f_p = ss_b_p / (ss_w_p / (n - 2))
-        if f_p >= f_obs - 1e-12:
-            ge += 1
-    p_val = float((ge + 1) / (permutations + 1))
-    return float(r2_obs), p_val
+    The share makes the sum of squared variances over the directions equal to its unbiased estimate
+    (Himeno and Yamada 2014; with 3 samples, the version of Srivastava 2005 for normal data).
+    """
+    n = len(d2)
+    row = d2.mean(axis=0)
+    gram = -0.5 * (d2 - row[None, :] - row[:, None] + d2.mean())
+    total = float(np.trace(gram)) / (n - 1)
+    squares = float((gram * gram).sum()) / (n - 1) ** 2
+    if total <= 1e-15 or squares <= 1e-30:
+        return max(total, 0.0), 1.0
+    if n > 3:
+        fourth = float((np.diag(gram) ** 2).sum()) / (n - 1)
+        unbiased = (n - 1) * ((n - 1) * (n - 2) * squares + total**2 - n * fourth) / (n * (n - 2) * (n - 3))
+    else:
+        unbiased = (n - 1) ** 2 * (squares - total**2 / (n - 1)) / ((n + 1) * (n - 2))
+    return total, float(np.sqrt(min(max(unbiased / squares, 0.0), 1.0)))
+
+
+class _NewSamples:
+    """Draws squared distances between new samples of two groups from the pilot distances."""
+
+    def __init__(self, D2: np.ndarray, n1: int):
+        self.D2 = D2
+        self.n1 = n1
+        self.n2 = len(D2) - n1
+        a, b, c = D2[:n1, :n1], D2[n1:, n1:], D2[:n1, n1:]
+        # Squared distance between the group centers, as seen and without the part added by sampling
+        self.seen = float(c.mean() - a.mean() / 2 - b.mean() / 2)
+        pairs = a.sum() / (2 * n1 * (n1 - 1)) + b.sum() / (2 * self.n2 * (self.n2 - 1))
+        self.corrected = max(0.0, float(c.mean() - pairs))
+        self.keep = min(1.0, math.sqrt(self.corrected / self.seen)) if self.seen > 1e-15 else 0.0
+        self.spread = [_group_spread(a), _group_spread(b)]
+
+    def draw(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        weights = np.zeros((2 * n, self.n1 + self.n2))
+        sizes = (self.n1, self.n2)
+        parts = (slice(0, self.n1), slice(self.n1, None))
+        own = np.zeros(2 * n)
+        for g in (0, 1):
+            rows = slice(g * n, (g + 1) * n)
+            total, share = self.spread[g]
+            mix = rng.standard_normal((n, sizes[g]))
+            mix = (mix - mix.mean(axis=1, keepdims=True)) * math.sqrt(share / (sizes[g] - 1))
+            weights[rows, parts[g]] = mix + (0.5 + 0.5 * self.keep) / sizes[g]
+            weights[rows, parts[1 - g]] = (0.5 - 0.5 * self.keep) / sizes[1 - g]
+            own[rows] = (1.0 - share) * total
+        gram = -0.5 * weights @ self.D2 @ weights.T
+        gram[np.diag_indices(2 * n)] += own
+        size = np.diag(gram)
+        out = size[:, None] + size[None, :] - 2.0 * gram
+        np.fill_diagonal(out, 0.0)
+        return out
 
 
 def run_power(
@@ -162,8 +215,8 @@ def run_power(
         eff_alpha = alpha_table_path or (ws.metrics_dir / "alpha_samples.tsv")
         if not eff_alpha.is_file():
             raise PowerRefused(f"tabela alfa não encontrada: {eff_alpha}")
-        sep = "\t" if eff_alpha.suffix.lower() in {".tsv", ".txt"} else ","
-        adf = read_tsv(eff_alpha, PowerRefused, sep=sep)
+        sep = column_separator(eff_alpha)
+        adf = read_labeled_tsv(eff_alpha, PowerRefused, sep=sep)
         id_col = adf.columns[0]
         adf[id_col] = adf[id_col].astype(str).str.strip()
         adf = adf.set_index(id_col)
@@ -231,10 +284,15 @@ def run_power(
     else:
         if permutations < 19 or permutations > 1999:
             raise PowerRefused("--permutations deve estar entre 19 e 1999 no modo permanova")
+        if 1.0 / (permutations + 1) >= alpha_level:
+            raise PowerRefused(
+                f"com {permutations} permutações o menor p possível é {round_p(1.0 / (permutations + 1), 6)}, "
+                f"que não fica abaixo de --alpha {alpha_level}: a curva seria zero em todos os tamanhos"
+            )
         if matrix_path is not None:
             if not matrix_path.is_file():
                 raise PowerRefused(f"matriz de distância não encontrada: {matrix_path}")
-            sep = "\t" if matrix_path.suffix.lower() in {".tsv", ".txt"} else ","
+            sep = column_separator(matrix_path)
             dm_df = load_distance_matrix(matrix_path, PowerRefused, sep=sep)
             dm_df.index = dm_df.index.astype(str).str.strip()
             dm_df.columns = [str(c).strip() for c in dm_df.columns]
@@ -278,28 +336,25 @@ def run_power(
             raise PowerRefused("cada grupo precisa de pelo menos 3 amostras empíricas")
 
         obs_idx = np.concatenate([idx0, idx1])
-        obs_r2, obs_p = _permanova_two_group_fast(
-            D_full[np.ix_(obs_idx, obs_idx)], int(idx0.size), int(idx1.size), permutations, rng
-        )
+        pilot = D_full[np.ix_(obs_idx, obs_idx)] ** 2
+        obs_r2, obs_p = _permanova_two_group_fast(pilot, int(idx0.size), int(idx1.size), permutations, rng)
+        source = _NewSamples(pilot, int(idx0.size))
         extra_meta = {
             "beta_metric": eff_metric,
             "permutations": int(permutations),
             "groups": [g0, g1],
             "empirical_n": {g0: int(idx0.size), g1: int(idx1.size)},
             "empirical_R2": round(obs_r2, 6),
-            "empirical_p_value": round(obs_p, 6),
+            "empirical_p_value": round_p(obs_p, 6),
+            "center_sq_distance": round(source.seen, 6),
+            "center_sq_distance_corrected": round(source.corrected, 6),
         }
 
         for n_g in size_grid:
             hits = 0
             r2s: list[float] = []
             for _ in range(replicates):
-                b0 = rng.choice(idx0, size=n_g, replace=True)
-                b1 = rng.choice(idx1, size=n_g, replace=True)
-                b_idx = np.concatenate([b0, b1])
-                r2_rep, p_rep = _permanova_two_group_fast(
-                    D_full[np.ix_(b_idx, b_idx)], n_g, n_g, permutations, rng
-                )
+                r2_rep, p_rep = _permanova_two_group_fast(source.draw(n_g, rng), n_g, n_g, permutations, rng)
                 r2s.append(r2_rep)
                 if p_rep < alpha_level:
                     hits += 1

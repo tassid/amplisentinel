@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import json
 import threading
+import urllib.error
 from pathlib import Path
 from typing import ClassVar
 
@@ -131,7 +132,8 @@ def test_fetch_from_ena_reaches_md5_ok_with_manifest(tmp_path):
     assert ws.ledger.verify().ok
 
 
-def test_interrupted_download_blocks_then_resumes_from_partial(tmp_path):
+def test_interrupted_download_blocks_then_resumes_from_partial(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "RETRY_WAITS_S", ())
     ws = make_ws(tmp_path)
     dl = FakeDownloader(interrupt=True)
     first = fetch.run_fetch(ws, "S1", fetcher=fake_ena(ena_record()), runner=FakeTools(),
@@ -306,6 +308,7 @@ class CuttingHandler(RangeHandler):
 
 
 def test_download_cut_without_error_stays_partial_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "RETRY_WAITS_S", ())
     monkeypatch.setattr(CuttingHandler, "cut", False)
     monkeypatch.setattr(CuttingHandler, "offsets", [])
     name, data = "SRR1_1.fastq.gz", CONTENT["SRR1_1.fastq.gz"]
@@ -336,3 +339,55 @@ def test_download_cut_without_error_stays_partial_and_resumes(tmp_path, monkeypa
         assert (fastq / name).read_bytes() == data
     finally:
         server.shutdown()
+
+
+def test_dropped_connection_continues_by_itself_and_is_recorded(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fetch, "RETRY_WAITS_S", (0,))
+    ws, dl = make_ws(tmp_path), FakeDownloader(interrupt=True)
+    res = fetch.run_fetch(ws, "S1", fetcher=fake_ena(ena_record()), runner=FakeTools(), downloader=dl, free_bytes=BIG)
+    assert res["state"] == "MD5_OK"
+    assert [offset > 0 for _, offset in dl.calls] == [False, True] * len(CONTENT)
+    verified = [e["data"] for e in ws.ledger.entries() if e["event"] == "file_verified"]
+    assert [v["interruptions"]["count"] for v in verified] == [1] * len(CONTENT)
+    log = Path(verified[0]["interruptions"]["log"]["path"]).read_text(encoding="utf-8")
+    assert "ConnectionResetError: conexão encerrada pelo servidor" in log
+    assert "continua em 0 s" in capsys.readouterr().err
+
+
+def test_pauses_start_again_only_when_bytes_arrive(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(fetch, "RETRY_WAITS_S", (1, 2, 3))
+    monkeypatch.setattr(fetch.time, "sleep", waits.append)
+    part = tmp_path / "a.fastq.gz.part"
+    sends = iter([b"", b"", b"abc", b"", b"", b"", b""])
+
+    def falls(url, dest):
+        with dest.open("ab") as fh:
+            fh.write(next(sends))
+        raise urllib.error.URLError("Connection refused")
+
+    with pytest.raises(urllib.error.URLError) as last:
+        fetch.download_whole("u", part, 10, falls)
+    assert waits == [1, 2, 1, 2, 3]
+    assert len(last.value.interruptions) == 6
+    assert part.read_bytes() == b"abc"
+
+
+def test_missing_file_is_not_tried_again_and_server_down_tries_each_file_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "RETRY_WAITS_S", (0, 0))
+    calls = []
+
+    def missing(url, dest):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+
+    def down(url, dest):
+        calls.append(url)
+        raise urllib.error.URLError("Connection refused")
+
+    for name, downloader, expected in (("a", missing, len(CONTENT)), ("b", down, 3 + len(CONTENT) - 1)):
+        calls.clear()
+        res = fetch.run_fetch(make_ws(tmp_path / name), "S1", fetcher=fake_ena(ena_record()), runner=FakeTools(),
+                              downloader=downloader, free_bytes=BIG)
+        assert res["state"] == "BLOCKED"
+        assert len(calls) == expected

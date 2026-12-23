@@ -28,9 +28,12 @@ import math
 import os
 import re
 import secrets
+import shlex
+import signal
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,10 +43,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import __version__, listen, report, steps
+from . import __version__, listen, report, steps, watch
 from . import queries as q
 from .common import utc_iso
-from .state import TRANSITIONS
+from .ext import INTERRUPT_WAIT_S
+from .nextflow_log import pipeline_errors, pipeline_warnings
+from .run import settings
+from .runs import ConfigError
+from .state import by_hand
+from .watch_files import load_config, table_path
 from .workspace import Workspace
 
 DEFAULT_PORT = 8800
@@ -90,6 +98,9 @@ BIOINFO_BETA_METRICS = ("braycurtis", "jaccard", "sorensen", "aitchison")
 BIOINFO_ZERO_METHODS = ("pseudocount", "multi_replace")
 BIOINFO_TAX_SCHEMES = ("none", "silva", "gtdb", "ncbi")
 BIOINFO_PERMDISP_CENTERS = ("median", "centroid")
+SUBMISSION_TEXT_FIELDS = (
+    "study_accession", "organism", "platform", "instrument", "library_strategy", "library_source", "library_selection",
+)
 _COL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -144,6 +155,7 @@ class Job:
 
 
 def default_launcher(argv: list[str], log_path: Path) -> subprocess.Popen:
+    """Start one command. It has its own session, so closing the terminal window does not stop it."""
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     fh = log_path.open("wb")
     try:
@@ -153,9 +165,23 @@ def default_launcher(argv: list[str], log_path: Path) -> subprocess.Popen:
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             env=env,
+            start_new_session=True,
         )
     finally:
         fh.close()
+
+
+def interrupt_process(proc: subprocess.Popen) -> None:
+    """The same as Ctrl+C in the terminal: every process of the command gets it."""
+    if proc.poll() is not None:
+        return
+    if not hasattr(os, "killpg"):
+        proc.terminate()
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGINT)
+    except ProcessLookupError:
+        pass
 
 
 class JobManager:
@@ -217,8 +243,6 @@ class JobManager:
 
     def wait_all(self, timeout: float = 30.0) -> None:
         """Used by tests: block until no job is running."""
-        import time
-
         end = time.monotonic() + timeout
         while self.running() is not None and time.monotonic() < end:
             time.sleep(0.05)
@@ -252,6 +276,31 @@ def _ws_relative_file(ws: Workspace, raw: str, label: str) -> str:
     if not resolved.is_file():
         raise UiRefused(f"{label} não encontrado no workspace: {rel}")
     return str(resolved)
+
+
+def _ws_relative_dir(ws: Workspace, raw: str, label: str) -> str:
+    rel = (raw or "").strip()
+    if not rel or rel.startswith("-") or "\x00" in rel or Path(rel).is_absolute():
+        raise UiRefused(f"{label} deve ser uma pasta dentro do workspace: {raw!r}")
+    resolved = (ws.root / rel).resolve()
+    if not resolved.is_relative_to(ws.root.resolve()):
+        raise UiRefused(f"{label} fora do workspace: {rel}")
+    if not resolved.is_dir():
+        raise UiRefused(f"{label} não é uma pasta do workspace: {rel}")
+    return str(resolved)
+
+
+def _declared_library(form: dict[str, str]) -> list[str]:
+    """What the researcher states about the sequencing. An empty field adds no option."""
+    args: list[str] = []
+    for name in SUBMISSION_TEXT_FIELDS:
+        text = (form.get(name) or "").strip()
+        if not text:
+            continue
+        if len(text) > 200 or text.startswith("-") or not text.isprintable():
+            raise UiRefused(f"{name} inválido: {text[:200]!r}")
+        args += ["--" + name.replace("_", "-"), text]
+    return args
 
 
 def _safe_int(raw: str, label: str, *, lo: int, hi: int, default: int | None = None) -> int:
@@ -316,6 +365,19 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         return list(WS_ACTIONS[action][1])
     if action in BIOINFO_WS_ACTIONS:
         return list(BIOINFO_WS_ACTIONS[action][1])
+    if action == "watch-add":
+        folder = (form.get("folder") or "").strip()
+        if "\x00" in folder or not Path(folder).expanduser().is_absolute() or not Path(folder).expanduser().is_dir():
+            raise UiRefused(f"pasta não encontrada; escreva o caminho completo: {folder!r}")
+        run = form.get("run") or ""
+        if run and run not in ws.configured_runs():
+            raise UiRefused(f"corrida desconhecida: {run}")
+        return ["watch", f"--add={folder}", *(["--run", run] if run else [])]
+    if action == "watch-remove":
+        folder = form.get("folder") or ""
+        if folder not in [str(f.path) for f in load_config(ws).folders]:
+            raise UiRefused(f"a pasta não está na lista do vigia: {folder!r}")
+        return ["watch", f"--remove={folder}"]
     if action == "validate-metadata":
         meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
         mixs = form.get("mixs_package", "none")
@@ -394,7 +456,10 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         layout = form.get("layout", "paired")
         if layout not in ("paired", "single"):
             raise UiRefused(f"layout inválido: {layout}")
-        return ["mixs-export", "--metadata", meta_p, "--package", pkg, "--layout", layout]
+        args = ["mixs-export", "--metadata", meta_p, "--package", pkg, "--layout", layout]
+        if (form.get("fastq_dir") or "").strip():
+            args += ["--fastq-dir", _ws_relative_dir(ws, form["fastq_dir"], "fastq_dir")]
+        return args + _declared_library({k: v for k, v in form.items() if k != "study_accession"})
     if action == "metadata-reconcile":
         meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
         args = ["metadata-reconcile", "--metadata", meta_p]
@@ -616,8 +681,13 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
             "pathway-enrich", "--stats", st_p, "--mode", mode,
             "--library", lib, "--q-threshold", str(qthr),
         ]
+        for col in ("score_col", "q_col"):
+            if (form.get(col) or "").strip():
+                args += ["--" + col.replace("_", "-"), _safe_col(form.get(col, ""), col)]
         if (form.get("gmt") or "").strip():
             args += ["--gmt", _ws_relative_file(ws, form.get("gmt", ""), "gmt")]
+        if (form.get("gene_sets") or "").strip():
+            args += ["--gene-sets", _ws_relative_file(ws, form.get("gene_sets", ""), "gene_sets")]
         return args
     if action == "assembly":
         tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
@@ -628,6 +698,8 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
             args += ["--tree", _ws_relative_file(ws, form.get("tree", ""), "tree")]
         if form.get("prune_missing") == "yes":
             args.append("--prune-missing")
+        if form.get("midpoint_root") == "yes":
+            args.append("--midpoint-root")
         return args
     if action == "sensitivity":
         tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
@@ -881,8 +953,8 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
             raise UiRefused(f"layout inválido: {layout}")
         args = ["submission-prep", "--metadata", meta_p, "--portal", portal, "--package", pkg, "--layout", layout]
         if (form.get("fastq_dir") or "").strip():
-            args += ["--fastq-dir", _ws_relative_file(ws, form.get("fastq_dir", ""), "fastq_dir")]
-        return args
+            args += ["--fastq-dir", _ws_relative_dir(ws, form["fastq_dir"], "fastq_dir")]
+        return args + _declared_library(form)
     if action == "submission-verify":
         args = ["submission-verify"]
         if (form.get("manifest") or "").strip():
@@ -943,7 +1015,7 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
     if action == "move":
         to = form.get("to", "")
         current = ws.state.get(run)
-        if to not in TRANSITIONS.get(current, set()):
+        if to not in by_hand(current):
             raise UiRefused(f"transição não permitida: {current} -> {to}")
         text = form.get("justification", "").strip()
         if current == "BLOCKED" and not text:
@@ -971,6 +1043,7 @@ table{border-collapse:collapse;width:100%;background:#fff}
 th,td{border:1px solid #dde1e8;padding:6px 8px;text-align:left;font-size:14px;vertical-align:top}
 th{background:#eef1f5}
 pre{background:#fff;border:1px solid #dde1e8;padding:10px;overflow:auto;font-size:12px;max-height:420px}
+pre.text{white-space:pre-wrap}
 code{font-size:12px}.src{color:#5a6475;font-size:12px;margin:4px 0 16px}
 form.inline{display:inline-block;margin:0 6px 6px 0}
 button{background:#2f5bd3;color:#fff;border:0;border-radius:4px;padding:6px 12px;cursor:pointer}
@@ -998,7 +1071,7 @@ def _page(ws: Workspace, title: str, body: str, refresh: bool = False) -> str:
         "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
         f"{meta}{icon}<title>{_esc(title)} | AmpliSentinel {_esc(ws.name)}</title><style>{CSS}</style></head><body>"
         f"<header>{logo}<b>AmpliSentinel</b><span>{_esc(ws.name)}</span>"
-        '<a href="/">corridas</a><a href="/steps">etapas</a><a href="/bioinfo">bioinfo</a><a href="/ledger">ledger</a>'
+        '<a href="/">corridas</a><a href="/steps">etapas</a><a href="/watch">vigia</a><a href="/bioinfo">bioinfo</a><a href="/ledger">ledger</a>'
         '<a href="/jobs">comandos</a><a href="/report">relatório</a>'
         f'<span style="margin-left:auto;font-size:12px">v{_esc(__version__)} 127.0.0.1</span></header>'
         f"<main><h2>{_esc(title)}</h2>{body}</main></body></html>"
@@ -1068,7 +1141,7 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
             buttons.append(_form(token, key, lbl, hidden, box, cls="warn"))
         else:
             buttons.append(_form(token, key, lbl, hidden))
-    targets = sorted(TRANSITIONS.get(state, set()))
+    targets = by_hand(state)
     move = ""
     if targets:
         opts = "".join(f'<option value="{_esc(t)}">{_esc(t)}</option>' for t in targets)
@@ -1105,6 +1178,8 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
         f'<a href="/steps/{_esc(quote(run, safe=""))}">ver as etapas desta corrida</a></p>'
         + f"<fieldset><legend>comandos</legend>{''.join(buttons)}</fieldset>"
         + f"<fieldset><legend>ações da pesquisadora</legend>{move}{decide}</fieldset>"
+        + _pipeline_text(steps.ERRORS_TITLE, pipeline_errors(ws.root / "runs" / run)["messages"])
+        + _pipeline_text(steps.WARNINGS_TITLE, pipeline_warnings(ws.root / "runs" / run)["messages"])
         + f"<h3>processos do Nextflow (weblog, últimos {len(procs)})</h3>"
         + (
             "<table><tr><th>ts</th><th>evento</th><th>processo</th><th>task</th><th>dados</th></tr>"
@@ -1170,6 +1245,13 @@ def _steps_sections(data: dict, run: str | None) -> str:
     return "".join(out)
 
 
+def _pipeline_text(title: str, messages: list[dict[str, str]]) -> str:
+    """What the pipeline wrote about its own run, word for word."""
+    if not messages:
+        return ""
+    return f"<h3>{_esc(title[0].upper() + title[1:])}</h3><pre class=\"text\">{_esc(chr(10).join(steps.warning_lines(messages)))}</pre>"
+
+
 def page_steps(ws: Workspace, run: str | None = None) -> str:
     """The ordered steps in plain words. For a run, also what is on record. Runs nothing."""
     data = steps.steps_report(ws, run)
@@ -1187,12 +1269,74 @@ def page_steps(ws: Workspace, run: str | None = None) -> str:
         + f'{_esc(data["state_meaning"])} <a href="/run/{_esc(quote(run, safe=""))}">abrir a corrida</a></p>'
         + f"<p>caminho: {_esc(data['title'])}</p>"
         + (f"<p>última execução do pipeline: {_esc(steps.record_text(last))}</p>" if last else "")
+        + _pipeline_text(steps.ERRORS_TITLE, data["pipeline_errors"])
+        + _pipeline_text(steps.WARNINGS_TITLE, data["pipeline_warnings"])
         + _steps_sections(data, run)
-        + '<p class="src">com registro = existe evento no ledger ou arquivo em results/. '
-        "Não diz se o resultado serve.</p>"
+        + f'<p class="src">{_esc(steps.RECORDED_MEANING)}</p>'
         + "".join(_source(s) for s in data["sources"])
     )
     return _page(ws, f"Etapas da corrida {run}", body)
+
+
+def _watch_run_row(run: str, r: dict) -> str:
+    lines = [watch.kinds_text(r["kinds"])]
+    if r["last_action"]:
+        lines.append(f"{watch.local_time(r['last_action']['at'])}: {watch.action_text(r['last_action'])}")
+    if r["waiting_for"]:
+        lines.append(f"à espera: {r['waiting_for']}")
+    href = _esc(quote(run, safe=""))
+    state = r["state"] or "não registrada"
+    return (
+        f'<tr><td><a href="/run/{href}">{_esc(run)}</a></td>'
+        f'<td><span class="state {_esc(state)}">{_esc(state)}</span></td>'
+        f'<td>{"<br>".join(_esc(x) for x in lines)}</td><td>{_esc(watch.size_text(r["bytes"]))}</td>'
+        f'<td><a href="/steps/{href}">etapas</a></td></tr>'
+    )
+
+
+def page_watch(ws: Workspace, token: str, jobs: JobManager) -> str:
+    """Folders under watch, and what is in them. Reads only; the watcher runs in its own thread."""
+    data = watch.watch_report(ws)
+    on = "ligado" if data["watching_now"] else "desligado"
+    auto = {"fetch": "confere os arquivos da samplesheet", "measure": "coleta os números quando o pipeline termina"}
+    folders = "".join(
+        f"<tr><td><code>{_esc(f['path'])}</code></td><td>{_esc(f['run'] or 'todas')}</td><td>"
+        + _form(token, "watch-remove", "deixar de vigiar", {"folder": f["path"]}) + "</td></tr>"
+        for f in data["folders"]
+    ) or '<tr><td colspan="3">nenhuma pasta indicada</td></tr>'
+    options = '<option value="">todas</option>' + "".join(
+        f'<option value="{_esc(r)}">{_esc(r)}</option>' for r in data["runs"])
+    add = _form(
+        token, "watch-add", "vigiar esta pasta",
+        extra='<label>caminho completo da pasta <input name="folder" size="60" placeholder="/Users/..."></label> '
+        f'<label>corrida <select name="run">{options}</select></label> ',
+    )
+    recent = "".join(
+        f"<tr><td>{_esc(watch.local_time(f['seen_at']))}</td><td><code>{_esc(f['path'])}</code></td><td>{_esc(watch.file_text(f))}</td></tr>"
+        for f in data["recent_files"]
+    ) or '<tr><td colspan="3">nenhum arquivo ainda</td></tr>'
+    problems = "".join(f"<li>{_esc(watch.problem_text(p))}</li>" for p in data["problems"])
+    body = (
+        _running_note(jobs)
+        + f"<p>vigia {on}. Última olhada: {_esc(watch.local_time(data['last_pass_at']))}. "
+        f"Olha a cada {_esc(data['interval_seconds'])} segundos.</p>"
+        + f"<p>Faz sozinho: {_esc('; '.join(['lista os arquivos novos', *(auto[a] for a in data['automatic'])]))}.<br>"
+        "Não faz: baixar, iniciar o pipeline, publicar, decidir, nem mover, renomear ou apagar arquivos.</p>"
+        + (f'<div class="msg"><b>problemas</b><ul>{problems}</ul></div>' if problems else "")
+        + f"<h3>Pastas vigiadas</h3><table><tr><th>pasta</th><th>corrida</th><th></th></tr>{folders}</table>"
+        + f"<p>{add}</p>"
+        + ('<p class="src">No Finder: clique na pasta com o botão direito, segure a tecla Option e escolha '
+           "Copiar como Nome do Caminho.</p>" if sys.platform == "darwin" else "")
+        + "<h3>Arquivos por corrida</h3><table><tr><th>corrida</th><th>estado</th><th>o que há</th><th>tamanho</th>"
+        "<th></th></tr>" + "".join(_watch_run_row(run, r) for run, r in data["runs"].items()) + "</table>"
+        + f"<p>Arquivos sem corrida: {data['files_without_run']}. "
+        f"Recém-chegados ou ainda mudando: {data['files_still_changing']}.</p>"
+        + "<h3>Últimos arquivos vistos</h3><table><tr><th>visto em</th><th>arquivo</th><th>o que é</th></tr>"
+        + recent + "</table>"
+        + f'<p class="src">Lista completa, para abrir em planilha: <code>{_esc(table_path(ws))}</code></p>'
+        + "".join(_source(s) for s in data["sources"])
+    )
+    return _page(ws, "Vigia", body, refresh=jobs.running() is not None)
 
 
 def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> str:
@@ -1247,7 +1391,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 "confounders",
                 extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>target <input name="target_col" value="diagnosis" size="10"></label> '
-                '<label>batches <input name="batch_cols" value="study" size="12"></label> ',
+                '<label>batches <input name="batch_cols" value="study" size="12"></label> '
+                '<label>numeric_cols <input name="numeric_cols" placeholder="opcional" size="10"></label> ',
             ),
             _form(
                 token,
@@ -1279,7 +1424,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 "alpha-lmm",
                 extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>predictors <input name="predictors" placeholder="diagnosis,age" required size="14"></label> '
-                '<label>group <input name="group_col" value="study" size="8"></label> ',
+                '<label>group <input name="group_col" value="study" size="8"></label> '
+                '<label>alpha_table <input name="alpha_table" placeholder="opcional .tsv" size="12"></label> ',
             ),
             _form(
                 token,
@@ -1304,7 +1450,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>tree <input name="tree" placeholder="tree.nwk" required></label> '
                 '<label>depth <input name="depth" value="0" size="5"></label> '
-                '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> ',
+                '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> '
+                '<label><input type="checkbox" name="midpoint_root" value="yes"> midpoint_root</label> ',
             ),
             _form(
                 token,
@@ -1319,7 +1466,15 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 "mixs-export",
                 extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>package <select name="package"><option value="mimarks-survey">mimarks-survey</option>'
-                '<option value="mimarks-soil">mimarks-soil</option><option value="mimarks-human">mimarks-human</option></select></label> ',
+                '<option value="mimarks-soil">mimarks-soil</option><option value="mimarks-human">mimarks-human</option></select></label> '
+                '<label>layout <select name="layout"><option value="paired">paired</option><option value="single">single</option></select></label> '
+                '<label>fastq_dir <input name="fastq_dir" placeholder="opcional" size="10"></label> '
+                '<label>organism <input name="organism" placeholder="soil metagenome" size="14"></label> '
+                '<label>instrument <input name="instrument" placeholder="em branco se vazio" size="14"></label> '
+                '<label>platform <input name="platform" placeholder="ILLUMINA" size="9"></label> '
+                '<label>library_strategy <input name="library_strategy" placeholder="AMPLICON" size="9"></label> '
+                '<label>library_source <input name="library_source" placeholder="METAGENOMIC" size="11"></label> '
+                '<label>library_selection <input name="library_selection" placeholder="PCR" size="6"></label> ',
             ),
             _form(
                 token,
@@ -1344,7 +1499,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 f'<label>metric <select name="metric">{beta_opts}</select></label> '
                 '<label>depth <input name="depth" value="0" size="6"></label> '
-                '<label>seed <input name="seed" value="42" size="5"></label> ',
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                '<label>iterations <input name="iterations" value="10" size="4"></label> ',
             ),
             _form(
                 token,
@@ -1357,7 +1513,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 f'<label>center <select name="center">{center_opts}</select></label> '
                 '<label>perms <input name="permutations" value="999" size="5"></label> '
                 '<label>seed <input name="seed" value="42" size="5"></label> '
-                '<label><input type="checkbox" name="pairwise" value="yes"> pairwise</label> ',
+                '<label><input type="checkbox" name="pairwise" value="yes"> pairwise</label> '
+                '<label>strata_col <input name="strata_col" placeholder="opcional" size="10"></label> ',
             ),
             _form(
                 token,
@@ -1365,7 +1522,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 "bio-export",
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>metadata <input name="metadata" placeholder="opcional" size="12"></label> '
-                '<label>formats <input name="formats" value="biom,phyloseq,anndata" size="20"></label> ',
+                '<label>formats <input name="formats" value="biom,phyloseq,anndata" size="20"></label> '
+                '<label>taxonomy <input name="taxonomy" placeholder="opcional" size="12"></label> ',
             ),
             _form(
                 token,
@@ -1374,7 +1532,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>dist <input name="dist" placeholder="dist.tsv" required></label> '
                 '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>constraints <input name="constraints" placeholder="pH,treatment" required size="14"></label> '
-                '<label>condition <input name="condition" placeholder="study" size="10"></label> ',
+                '<label>condition <input name="condition" placeholder="study" size="10"></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1383,7 +1542,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>dist_a <input name="dist_a" placeholder="dist_a.tsv" required></label> '
                 '<label>dist_b <input name="dist_b" placeholder="dist_b.tsv" required></label> '
                 '<label>method <select name="method"><option value="spearman">spearman</option>'
-                '<option value="pearson">pearson</option></select></label> ',
+                '<option value="pearson">pearson</option></select></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1393,7 +1553,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>metrics_tsv <input name="metrics_tsv" placeholder="alpha_samples.tsv"></label> '
                 '<label>subject <input name="subject_col" value="subject" size="8"></label> '
                 '<label>time <input name="time_col" value="time" size="6"></label> '
-                '<label>order <input name="time_order" placeholder="T0,T1" required size="10"></label> ',
+                '<label>order <input name="time_order" placeholder="T0,T1" required size="10"></label> '
+                '<label>table <input name="table" placeholder="em vez de metrics_tsv" size="16"></label> ',
             ),
             _form(
                 token,
@@ -1406,7 +1567,9 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<option value="combined">combined</option></select></label> '
                 '<label>neg_col <input name="neg_col" placeholder="is_control" size="10"></label> '
                 '<label>conc_col <input name="conc_col" placeholder="dna_conc" size="10"></label> '
-                '<label>threshold <input name="threshold" value="0.1" size="5"></label> ',
+                '<label>threshold <input name="threshold" value="0.1" size="5"></label> '
+                '<label>neg_value <input name="neg_value" placeholder="opcional" size="10"></label> '
+                '<label>batch_col <input name="batch_col" placeholder="opcional" size="10"></label> ',
             ),
             _form(
                 token,
@@ -1452,7 +1615,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>method <select name="method"><option value="pam">pam</option>'
                 '<option value="ward">ward</option><option value="both">both</option></select></label> '
                 '<label>k <input name="k_range" value="2..4" size="6"></label> '
-                '<label>seed <input name="seed" value="42" size="5"></label> ',
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                '<label>bootstraps <input name="bootstraps" value="30" size="4"></label> ',
             ),
             _form(
                 token,
@@ -1462,7 +1626,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>y_true <input name="y_true_col" value="y_true" size="7"></label> '
                 '<label>y_prob <input name="y_prob_col" value="y_prob" size="7"></label> '
                 '<label>study <input name="study_col" placeholder="opcional" size="8"></label> '
-                '<label>seed <input name="seed" value="42" size="5"></label> ',
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                '<label>bootstraps <input name="bootstraps" value="200" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1474,8 +1639,13 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>library <select name="library"><option value="all_builtin">all_builtin</option>'
                 '<option value="kegg_nitrogen">kegg_nitrogen</option><option value="kegg_sulfur">kegg_sulfur</option>'
                 '<option value="kegg_carbon">kegg_carbon</option><option value="kegg_scfa">kegg_scfa</option>'
-                '<option value="kegg_plastic_degradation">kegg_plastic_degradation</option></select></label> '
-                '<label>q_thr <input name="q_threshold" value="0.05" size="5"></label> ',
+                '<option value="kegg_plastic_degradation">kegg_plastic_degradation</option>'
+                '<option value="none">none</option></select></label> '
+                '<label>score_col <input name="score_col" placeholder="opcional" size="9"></label> '
+                '<label>q_col <input name="q_col" placeholder="opcional" size="9"></label> '
+                '<label>q_thr <input name="q_threshold" value="0.05" size="5"></label> '
+                '<label>gmt <input name="gmt" placeholder="opcional .gmt" size="12"></label> '
+                '<label>gene_sets <input name="gene_sets" placeholder="opcional .tsv" size="12"></label> ',
             ),
             _form(
                 token,
@@ -1485,7 +1655,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>tree <input name="tree" placeholder="opcional .nwk" size="12"></label> '
                 '<label>null_reps <input name="null_reps" value="99" size="4"></label> '
                 '<label>seed <input name="seed" value="42" size="5"></label> '
-                '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> ',
+                '<label><input type="checkbox" name="prune_missing" value="yes"> prune</label> '
+                '<label><input type="checkbox" name="midpoint_root" value="yes"> midpoint_root</label> ',
             ),
             _form(
                 token,
@@ -1496,7 +1667,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>group <input name="group_col" value="diagnosis" size="9"></label> '
                 '<label>prevs <input name="prevalences" value="0.0,0.05,0.1" size="11"></label> '
                 '<label>pcs <input name="pseudocounts" value="0.1,0.5,1.0" size="10"></label> '
-                '<label>depths <input name="depths" placeholder="opcional" size="8"></label> ',
+                '<label>depths <input name="depths" placeholder="opcional" size="8"></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1517,7 +1689,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>env_cols <input name="env_cols" placeholder="pH,temp" required size="12"></label> '
                 '<label>method <select name="method"><option value="spearman">spearman</option>'
                 '<option value="pearson">pearson</option></select></label> '
-                '<label>seed <input name="seed" value="42" size="5"></label> ',
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1525,7 +1698,9 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 "outlier-audit",
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>taxonomy <input name="taxonomy" placeholder="opcional" size="10"></label> '
-                '<label>pcs <input name="pcs" value="5" size="3"></label> ',
+                '<label>pcs <input name="pcs" value="5" size="3"></label> '
+                '<label>metadata <input name="metadata" placeholder="opcional" size="10"></label> '
+                '<label>group_col <input name="group_col" placeholder="opcional" size="10"></label> ',
             ),
             _form(
                 token,
@@ -1545,7 +1720,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>time <input name="time_col" value="day" size="6" required></label> '
                 '<label>subject <input name="subject_col" placeholder="opcional" size="8"></label> '
-                '<label>perturb_t <input name="perturbation_time" placeholder="opcional" size="6"></label> ',
+                '<label>perturb_t <input name="perturbation_time" placeholder="opcional" size="6"></label> '
+                '<label>metric <select name="metric"><option value="braycurtis">braycurtis</option><option value="aitchison">aitchison</option><option value="jaccard">jaccard</option></select></label> ',
             ),
         ]
     )
@@ -1626,7 +1802,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>group <input name="group_col" value="diagnosis" size="9"></label> '
-                '<label>denom <select name="denom"><option value="all">all</option><option value="iqlr">iqlr</option></select></label> ',
+                '<label>denom <select name="denom"><option value="all">all</option><option value="iqlr">iqlr</option></select></label> '
+                '<label>mc_samples <input name="mc_samples" value="128" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1635,7 +1812,9 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>fixed <input name="fixed_effects" value="diagnosis" size="12"></label> '
-                '<label>random <input name="random_effect" placeholder="opcional" size="8"></label> ',
+                '<label>random <input name="random_effect" placeholder="opcional" size="8"></label> '
+                '<label>normalization <select name="normalization"><option value="tss">tss</option><option value="clr">clr</option><option value="none">none</option></select></label> '
+                '<label>transform <select name="transform"><option value="log">log</option><option value="ast">ast</option><option value="none">none</option></select></label> ',
             ),
             _form(
                 token,
@@ -1644,21 +1823,24 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>dist <input name="dist" placeholder="dist.tsv" required></label> '
                 '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>B1 <input name="block1" value="diagnosis" size="10"></label> '
-                '<label>B2 <input name="block2" value="study" size="10"></label> ',
+                '<label>B2 <input name="block2" value="study" size="10"></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
                 "procrustes",
                 "procrustes",
                 extra='<label>input_a <input name="input_a" placeholder="dist_a.tsv" required></label> '
-                '<label>input_b <input name="input_b" placeholder="dist_b.tsv" required></label> ',
+                '<label>input_b <input name="input_b" placeholder="dist_b.tsv" required></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
                 "richness-extrap",
                 "richness-extrap",
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
-                '<label>steps <input name="steps" value="10" size="4"></label> ',
+                '<label>steps <input name="steps" value="10" size="4"></label> '
+                '<label>permutations <input name="permutations" value="199" size="5"></label> ',
             ),
             _form(
                 token,
@@ -1667,7 +1849,16 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
                 '<label>portal <select name="portal"><option value="both">both</option>'
                 '<option value="ena">ena</option><option value="ncbi">ncbi</option></select></label> '
-                '<label>fastq_dir <input name="fastq_dir" placeholder="opcional" size="10"></label> ',
+                '<label>fastq_dir <input name="fastq_dir" placeholder="opcional" size="10"></label> '
+                '<label>package <select name="package"><option value="mimarks-survey">mimarks-survey</option><option value="mimarks-soil">mimarks-soil</option><option value="mimarks-human">mimarks-human</option><option value="mimarks-water">mimarks-water</option><option value="mimarks-plant">mimarks-plant</option></select></label> '
+                '<label>layout <select name="layout"><option value="paired">paired</option><option value="single">single</option></select></label> '
+                '<label>study_accession <input name="study_accession" placeholder="PRJEB... ou PRJNA..." size="14"></label> '
+                '<label>organism <input name="organism" placeholder="soil metagenome" size="14"></label> '
+                '<label>instrument <input name="instrument" placeholder="em branco se vazio" size="14"></label> '
+                '<label>platform <input name="platform" placeholder="ILLUMINA" size="9"></label> '
+                '<label>library_strategy <input name="library_strategy" placeholder="AMPLICON" size="9"></label> '
+                '<label>library_source <input name="library_source" placeholder="METAGENOMIC" size="11"></label> '
+                '<label>library_selection <input name="library_selection" placeholder="PCR" size="6"></label> ',
             ),
             _form(
                 token,
@@ -1702,7 +1893,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>target <select name="target"><option value="phyloseq">phyloseq</option>'
                 '<option value="mia">mia</option><option value="spieceasi">spieceasi</option>'
-                '<option value="vegan">vegan</option><option value="all">all</option></select></label> ',
+                '<option value="vegan">vegan</option><option value="all">all</option></select></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" size="10"></label> ',
             ),
         ]
     )
@@ -1776,18 +1968,21 @@ def page_ledger(ws: Workspace) -> str:
     return _page(ws, "Ledger", body)
 
 
+JOB_STATUS_WORDS = {"running": "em andamento", "finished": "terminou"}
+
+
 def page_jobs(ws: Workspace, jobs: JobManager) -> str:
     with jobs.lock:
         items = list(reversed(jobs.jobs))
     rows = "".join(
-        f'<tr><td><a href="/job/{_esc(j.id)}">{_esc(j.id)}</a></td><td><code>amplisentinel {_esc(" ".join(j.argv[2:]))}</code></td>'
-        f"<td>{_esc(j.status)}</td><td>{_esc(j.exit_code)}</td></tr>"
+        f'<tr><td><a href="/job/{_esc(j.id)}">{_esc(j.id)}</a></td><td><code>amplisentinel {_esc(shlex.join(j.argv[2:]))}</code></td>'
+        f"<td>{_esc(JOB_STATUS_WORDS[j.status])}</td><td>{_esc(j.exit_code)}</td></tr>"
         for j in items
     )
     body = (
         "<p>comandos iniciados nesta sessão da interface; o histórico completo está no ledger "
         "(eventos <code>ui_command</code> e <code>ui_command_finished</code>).</p>"
-        + f"<table><tr><th>id</th><th>comando</th><th>situação</th><th>código de saída</th></tr>{rows}</table>"
+        + f"<table><tr><th>id</th><th>comando</th><th>situação</th><th>código de saída (0 = sem erro)</th></tr>{rows}</table>"
     )
     return _page(ws, "Comandos", body, refresh=jobs.running() is not None)
 
@@ -1796,8 +1991,8 @@ def page_job(ws: Workspace, job: Job) -> str:
     data = job.log_path.read_bytes() if job.log_path.exists() else b""
     text = data[-200_000:].decode("utf-8", errors="replace")
     body = (
-        f"<p><code>amplisentinel {_esc(' '.join(job.argv))}</code></p>"
-        f"<p>situação: {_esc(job.status)}  código de saída: {_esc(job.exit_code)}  "
+        f"<p><code>amplisentinel {_esc(shlex.join(job.argv))}</code></p>"
+        f"<p>situação: {_esc(JOB_STATUS_WORDS[job.status])}  código de saída: {_esc(job.exit_code)}  "
         f"início: {_esc(job.started)}  fim: {_esc(job.finished)}</p>"
         f"<h3>saída</h3><pre>{_esc(text)}</pre>"
         f'<p class="src">log: <code>{_esc(job.log_path)}</code>'
@@ -1850,7 +2045,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # With "no-referrer" browsers send "Origin: null" with our own buttons, and do_POST refuses it.
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
@@ -1877,6 +2073,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, page_steps(ws))
             elif path.startswith("/steps/"):
                 self._send(200, page_steps(ws, path[len("/steps/"):]))
+            elif path == "/watch":
+                self._send(200, page_watch(ws, srv.token, srv.jobs))
             elif path == "/bioinfo":
                 self._send(200, page_bioinfo(ws, srv.token, srv.jobs))
             elif path.startswith("/bioinfo/artifact/"):
@@ -1933,27 +2131,77 @@ class Handler(BaseHTTPRequestHandler):
         self._redirect(f"/job/{job.id}")
 
 
+def _watch_thread(ws: Workspace, stop: threading.Event) -> None:
+    """Look at the declared folders while the dashboard is open. Without folders it does nothing."""
+    try:
+        watch.keep_watching(ws, stop, say=lambda text: print(f"vigia: {text}", flush=True))
+    except watch.AlreadyWatching as exc:
+        print(f"vigia não iniciado aqui: {exc}", flush=True)
+
+
+def _serve_until_stopped(srv: UiServer) -> None:
+    """Ctrl+C closes the dashboard. With a command running, the first one only announces it."""
+    try:
+        srv.serve_forever()
+        return
+    except KeyboardInterrupt:
+        job = srv.jobs.running()
+    if job is None:
+        return
+    print(f"\nainda em execução: amplisentinel {' '.join(job.argv[2:])}\n"
+          "O painel fecha quando esse comando terminar. Ctrl+C de novo interrompe o comando também.", flush=True)
+
+    def close_when_done() -> None:
+        while srv.jobs.running() is not None:
+            time.sleep(0.2)
+        srv.shutdown()
+
+    threading.Thread(target=close_when_done, daemon=True).start()
+    try:
+        srv.serve_forever()
+        return
+    except KeyboardInterrupt:
+        job = srv.jobs.running()
+    if job is None:
+        return
+    print(f"\ninterrompendo: amplisentinel {' '.join(job.argv[2:])}", flush=True)
+    interrupt_process(job.proc)
+    try:
+        srv.jobs.wait_all(timeout=INTERRUPT_WAIT_S + 15)
+    except KeyboardInterrupt:
+        pass
+    print("comando ainda em execução" if srv.jobs.running() else "comando interrompido", flush=True)
+
+
 def serve(ws: Workspace, port: int = DEFAULT_PORT, open_browser: bool = True,
-          with_listener: bool = True) -> None:
-    srv = UiServer(ws, port)
+          with_listener: bool = True, with_watch: bool = True) -> None:
+    try:
+        srv = UiServer(ws, port)
+    except (OSError, OverflowError) as exc:
+        raise ConfigError(f"{listen.port_problem(exc, port)}; "
+                          "outra porta: amplisentinel ui --port <NÚMERO>") from None
     print(f"AmpliSentinel UI: {srv.url}  workspace={ws.name}  (Ctrl+C para parar)", flush=True)
     weblog = None
     if with_listener:
         try:
             weblog = listen.make_server(ws)
         except OSError as exc:
-            print(f"receptor weblog não iniciado: {exc}", flush=True)
+            print(f"receptor weblog não iniciado: {listen.port_problem(exc, settings(ws).weblog_port)}. "
+                  "O pipeline roda igual; o ledger fica sem o registro de cada tarefa. "
+                  "A porta é run.weblog_port em amplisentinel.yaml", flush=True)
         else:
             threading.Thread(target=weblog.serve_forever, daemon=True).start()
             host, wport = weblog.server_address[:2]
             print(f"receptor weblog: http://{host}:{wport}/events", flush=True)
+    stop = threading.Event()
+    if with_watch:
+        threading.Thread(target=_watch_thread, args=(ws, stop), daemon=True).start()
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(srv.url)).start()
     try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        _serve_until_stopped(srv)
     finally:
+        stop.set()
         srv.server_close()
         if weblog is not None:
             weblog.shutdown()

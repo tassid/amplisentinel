@@ -28,7 +28,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from .common import (
-    read_tsv,
+    read_metadata,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -310,7 +310,7 @@ def run_biomarker_eval(
 
     cutoff_list = _parse_cutoffs(cutoffs)
 
-    df = read_tsv(predictions_path, BiomarkerEvalRefused)
+    df = read_metadata(predictions_path, BiomarkerEvalRefused)
     if df.empty:
         raise BiomarkerEvalRefused("arquivo de predições vazio")
     for req_col in (y_true_col, y_prob_col):
@@ -328,6 +328,8 @@ def run_biomarker_eval(
 
     raw_y = df[y_true_col]
     if positive_label is not None:
+        if raw_y.isna().any():
+            raise BiomarkerEvalRefused(f"coluna '{y_true_col}' tem {int(raw_y.isna().sum())} célula(s) vazia(s)")
         uniq_raw = sorted({str(v).strip() for v in raw_y.dropna().tolist()})
         if positive_label not in uniq_raw:
             raise BiomarkerEvalRefused(f"positive_label '{positive_label}' não encontrado em {y_true_col}: {uniq_raw}")
@@ -361,7 +363,7 @@ def run_biomarker_eval(
     per_study_rows: list[dict[str, Any]] = []
     study_macro: dict[str, Any] | None = None
     if study_col is not None:
-        studies = sorted({str(v).strip() for v in df[study_col].tolist() if str(v).strip()})
+        studies = sorted({str(v).strip() for v in df[study_col].dropna().tolist() if str(v).strip()})
         s_aucs: list[float] = []
         s_prs: list[float] = []
         s_briers: list[float] = []

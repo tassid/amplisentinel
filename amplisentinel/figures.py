@@ -30,6 +30,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -44,9 +45,19 @@ from matplotlib.patches import Ellipse, Patch
 from scipy import stats
 from scipy.cluster.hierarchy import dendrogram, linkage
 
+from .choices import FIGURES_CI_MODES as CI_MODES
+from .choices import FIGURES_FORMATS as FORMATS
+from .choices import FIGURES_HEATMAP_LINKAGES as HEATMAP_LINKAGES
+from .choices import FIGURES_HEATMAP_SCALES as HEATMAP_SCALES
+from .choices import FIGURES_NETWORK_LAYOUTS as NETWORK_LAYOUTS
+from .choices import FIGURES_PALETTES as PALETTES
+from .choices import FIGURES_RAREFACTION_METRICS as RAREFACTION_METRICS
+from .choices import FIGURES_VOLCANO_MODES as VOLCANO_MODES
 from .common import (
+    column_separator,
     load_distance_matrix,
-    read_tsv,
+    read_labeled_tsv,
+    read_metadata,
     refuse_duplicate_ids,
     require_finite,
     safe_prefix,
@@ -57,17 +68,8 @@ from .common import (
 )
 from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .diversity import _pcoa_from_distance
-from .taxonomy import RANKS, TaxonomyRefused, _load_taxonomy_rows
+from .taxonomy import RANKS, TaxonomyRefused, _load_taxonomy_rows, require_rank
 from .workspace import Workspace
-
-FORMATS = ("svg", "png", "both")
-PALETTES = ("okabe_ito", "tol_bright", "viridis", "cividis")
-RAREFACTION_METRICS = ("observed", "shannon", "simpson", "coverage")
-CI_MODES = ("ci95", "sd")
-VOLCANO_MODES = ("auto", "volcano", "both")
-HEATMAP_SCALES = ("row", "none")
-HEATMAP_LINKAGES = ("average", "complete", "ward", "single")
-NETWORK_LAYOUTS = ("spring", "circular")
 
 # Colorblind-safe Okabe-Ito palette (excluding pale yellow from first slots)
 OKABE_ITO: tuple[str, ...] = (
@@ -132,13 +134,23 @@ def _validate_render_params(
         raise FigureRefused(f"font_size precisa estar entre 6.0 e 24.0 pt (recebido: {font_size})")
 
 
+def _extend_colors(base: tuple[str, ...], n: int) -> list[str]:
+    """First `n` colors: the base ones, then darker and lighter versions of them, so that no two are the same."""
+    colors = list(base)
+    # The grays stay out: a lighter gray is the color of "Other".
+    tinted = [np.array(matplotlib.colors.to_rgb(c)) for c in base if len(set(matplotlib.colors.to_rgb(c))) > 1]
+    for toward, share in ((0.0, 0.40), (1.0, 0.50), (0.0, 0.65), (1.0, 0.25)):
+        colors += [matplotlib.colors.to_hex(c * (1.0 - share) + toward * share) for c in tinted]
+    return [colors[i % len(colors)] for i in range(n)]
+
+
 def _palette_colors(palette: str, n: int) -> list[str]:
     if n <= 0:
         return []
     if palette == "okabe_ito":
-        return [OKABE_ITO[i % len(OKABE_ITO)] for i in range(n)]
+        return _extend_colors(OKABE_ITO, n)
     if palette == "tol_bright":
-        return [TOL_BRIGHT[i % len(TOL_BRIGHT)] for i in range(n)]
+        return _extend_colors(TOL_BRIGHT, n)
     cmap = matplotlib.colormaps[palette]
     if n == 1:
         positions = [0.5]
@@ -152,7 +164,9 @@ def _rc_params(font_size: float) -> dict[str, Any]:
     return {
         "svg.hashsalt": _SVG_HASHSALT,
         "svg.fonttype": "none",
-        "font.family": "DejaVu Sans",
+        # The SVG names both, so that a computer without DejaVu Sans does not fall back to a serif font.
+        "font.family": ["sans-serif"],
+        "font.sans-serif": ["DejaVu Sans"],
         "font.size": fs,
         "axes.titlesize": fs + 1.5,
         "axes.labelsize": fs,
@@ -177,8 +191,8 @@ def _rc_params(font_size: float) -> dict[str, Any]:
 def _load_metadata(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise FigureRefused(f"arquivo de metadados não encontrado: {path}")
-    sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(path, FigureRefused, sep=sep, dtype=str)
+    sep = column_separator(path)
+    df = read_metadata(path, FigureRefused, sep=sep)
     if df.empty:
         raise FigureRefused(f"arquivo de metadados está vazio: {path}")
     first = df.columns[0]
@@ -190,6 +204,19 @@ def _load_metadata(path: Path) -> pd.DataFrame:
     df[id_col] = df[id_col].astype(str).str.strip()
     refuse_duplicate_ids(df[id_col], FigureRefused, what="metadados")
     return df.set_index(id_col)
+
+
+def _sibling(path: Path, ending: str, other: str) -> Path | None:
+    """The other table of the same analysis: `x_edges.tsv` goes with `x_nodes.tsv`, never with the one of `y`."""
+    if not path.name.endswith(ending):
+        return None
+    found = path.with_name(path.name[: -len(ending)] + other)
+    return found if found.is_file() else None
+
+
+def _without_metadata(sample_ids: Any, meta: pd.DataFrame) -> list[str]:
+    """Samples that the figure leaves out because the metadata has no row for them."""
+    return sorted(str(s) for s in set(sample_ids) if s not in meta.index)
 
 
 def _save_and_record(
@@ -393,7 +420,7 @@ def run_figure_pcoa(
         assert pcoa_path is not None
         if not pcoa_path.is_file():
             raise FigureRefused(f"tabela PCoA não encontrada: {pcoa_path}")
-        raw_pcoa = read_tsv(pcoa_path, FigureRefused, index_col=0)
+        raw_pcoa = read_labeled_tsv(pcoa_path, FigureRefused, index=True)
         if raw_pcoa.empty or raw_pcoa.shape[1] < 2:
             raise FigureRefused(f"tabela PCoA precisa ter >= 2 colunas numéricas: {pcoa_path}")
         raw_pcoa.index = raw_pcoa.index.astype(str).str.strip()
@@ -434,12 +461,14 @@ def run_figure_pcoa(
 
     group_series: pd.Series | None = None
     shape_series: pd.Series | None = None
+    left_out: list[str] = []
     if metadata_path is not None:
         meta = _load_metadata(metadata_path)
         sources["metadata"] = {"path": str(metadata_path), "sha256": sha256_file(metadata_path)}
         common = [s for s in sample_ids if s in meta.index]
         if len(common) < 3:
             raise FigureRefused("menos de 3 amostras em comum entre coordenadas PCoA e metadados")
+        left_out = _without_metadata(sample_ids, meta)
         coords_df = coords_df.loc[common]
         sample_ids = common
         if group_col:
@@ -591,7 +620,7 @@ def run_figure_pcoa(
                         color="#4a5568",
                         linestyle="--",
                         linewidth=1.0,
-                        label=f"{round(ellipse_level * 100)}% CI ellipse",
+                        label=f"{ellipse_level * 100:g}% data ellipse",
                     )
                 )
             handles.append(
@@ -673,6 +702,7 @@ def run_figure_pcoa(
         },
         summary={
             "samples_plotted": len(sample_ids),
+            "samples_without_metadata": left_out,
             "groups_count": len(group_counts),
             "group_counts": group_counts,
             "ellipses_drawn": ellipses_drawn,
@@ -688,6 +718,21 @@ def run_figure_pcoa(
 # ---------------------------------------------------------------------------
 # 2. Rarefaction curve figure (`figure rarefaction`)
 # ---------------------------------------------------------------------------
+
+
+def _mean_curve(
+    df: pd.DataFrame, mean_col: str, ci_mode: str, n_samples: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Depths, mean, half width of the ribbon (NaN with one sample) and where every sample is in the mean.
+
+    A sample leaves the mean at the depths above its number of reads, and the curve can go down only for that.
+    """
+    agg = df.groupby("depth")[mean_col].agg(["mean", "std", "count"]).sort_index()
+    count = agg["count"].to_numpy(dtype=float)
+    half = agg["std"].to_numpy(dtype=float)
+    if ci_mode == "ci95":
+        half = 1.96 * half / np.sqrt(count)
+    return agg.index.to_numpy(dtype=float), agg["mean"].to_numpy(dtype=float), half, count == n_samples
 
 
 def run_figure_rarefaction(
@@ -727,7 +772,7 @@ def run_figure_rarefaction(
     if not rpath.is_file():
         raise FigureRefused(f"tabela de rarefação não encontrada: {rpath}")
 
-    df = read_tsv(rpath, FigureRefused)
+    df = read_labeled_tsv(rpath, FigureRefused)
     col_prefix = "goods_coverage" if norm_metric == "coverage" else norm_metric
     mean_col = f"{col_prefix}_mean"
     req = {"sample", "depth", mean_col}
@@ -753,6 +798,7 @@ def run_figure_rarefaction(
         "rarefaction_table": {"path": str(rpath), "sha256": sha256_file(rpath)}
     }
     group_map: dict[str, str] | None = None
+    left_out: list[str] = []
     if metadata_path is not None:
         if not group_col:
             raise FigureRefused("--metadata em figure rarefaction requer --group-col")
@@ -760,11 +806,13 @@ def run_figure_rarefaction(
         if group_col not in meta.columns:
             raise FigureRefused(f"coluna '{group_col}' ausente nos metadados: {metadata_path}")
         sources["metadata"] = {"path": str(metadata_path), "sha256": sha256_file(metadata_path)}
+        left_out = _without_metadata(df["sample"], meta)
         matched = df["sample"].isin(meta.index)
         df = df.loc[matched].copy()
         if df.empty:
             raise FigureRefused("nenhuma amostra em comum entre tabela de rarefação e metadados")
-        group_map = {s: str(meta.loc[s, group_col]).strip() for s in df["sample"].unique()}
+        groups_of = meta[group_col].fillna("NA").astype(str).str.strip()
+        group_map = {s: groups_of.loc[s] for s in df["sample"].unique()}
         df["_group"] = df["sample"].map(group_map)
     elif group_col:
         raise FigureRefused("--group-col requer --metadata")
@@ -789,6 +837,7 @@ def run_figure_rarefaction(
 
     marker_retention: list[dict[str, Any]] = []
     group_counts: dict[str, int] = {}
+    fewer = False
 
     with matplotlib.rc_context(_rc_params(font_size)):
         fig = Figure(figsize=(width, height))
@@ -812,17 +861,8 @@ def run_figure_rarefaction(
                         linewidth=0.8,
                         zorder=2,
                     )
-                agg = sub.groupby("depth")[mean_col].agg(["mean", "std", "count"]).reset_index()
-                agg = agg.sort_values("depth")
-                d_arr = agg["depth"].to_numpy(dtype=float)
-                m_arr = agg["mean"].to_numpy(dtype=float)
-                sd_arr = agg["std"].fillna(0.0).to_numpy(dtype=float)
-                cnt_arr = agg["count"].to_numpy(dtype=float)
-                half = (
-                    1.96 * sd_arr / np.sqrt(np.maximum(cnt_arr, 1.0))
-                    if ci_mode == "ci95"
-                    else sd_arr
-                )
+                d_arr, m_arr, half, whole = _mean_curve(sub, mean_col, ci_mode, len(g_samples))
+                fewer = fewer or not whole.all()
                 ax.fill_between(
                     d_arr,
                     m_arr - half,
@@ -831,9 +871,10 @@ def run_figure_rarefaction(
                     alpha=0.22,
                     zorder=3,
                 )
+                ax.plot(d_arr, m_arr, color=col, linewidth=1.6, linestyle=":", zorder=4)
                 ax.plot(
-                    d_arr,
-                    m_arr,
+                    d_arr[whole],
+                    m_arr[whole],
                     color=col,
                     linewidth=2.0,
                     marker="o",
@@ -854,21 +895,13 @@ def run_figure_rarefaction(
                     linewidth=1.0,
                     zorder=2,
                 )
-            agg = df.groupby("depth")[mean_col].agg(["mean", "std", "count"]).reset_index()
-            agg = agg.sort_values("depth")
-            d_arr = agg["depth"].to_numpy(dtype=float)
-            m_arr = agg["mean"].to_numpy(dtype=float)
-            sd_arr = agg["std"].fillna(0.0).to_numpy(dtype=float)
-            cnt_arr = agg["count"].to_numpy(dtype=float)
-            half = (
-                1.96 * sd_arr / np.sqrt(np.maximum(cnt_arr, 1.0))
-                if ci_mode == "ci95"
-                else sd_arr
-            )
+            d_arr, m_arr, half, whole = _mean_curve(df, mean_col, ci_mode, n_total_samples)
+            fewer = not whole.all()
             ax.fill_between(d_arr, m_arr - half, m_arr + half, color="#0072B2", alpha=0.20, zorder=3)
+            ax.plot(d_arr, m_arr, color="#0072B2", linewidth=1.8, linestyle=":", zorder=4)
             ax.plot(
-                d_arr,
-                m_arr,
+                d_arr[whole],
+                m_arr[whole],
                 color="#0072B2",
                 linewidth=2.2,
                 marker="o",
@@ -877,6 +910,8 @@ def run_figure_rarefaction(
                 zorder=4,
             )
 
+        if fewer:
+            ax.plot([], [], color="#4a5568", linewidth=1.6, linestyle=":", label="Mean of the samples that reach the depth")
         ymin, ymax = ax.get_ylim()
         if depth_markers:
             for dm in sorted(set(depth_markers)):
@@ -940,10 +975,12 @@ def run_figure_rarefaction(
         },
         summary={
             "samples_plotted": n_total_samples,
+            "samples_without_metadata": left_out,
             "depths_count": int(df["depth"].nunique()),
             "depth_min": int(df["depth"].min()),
             "depth_max": int(df["depth"].max()),
             "group_counts": group_counts,
+            "samples_per_depth": {str(int(d)): int(n) for d, n in df.groupby("depth")["sample"].nunique().items()},
             "marker_retention": marker_retention,
         },
         sources=sources,
@@ -955,11 +992,12 @@ def run_figure_rarefaction(
 # ---------------------------------------------------------------------------
 
 
-def _collapse_for_bar(df: pd.DataFrame, taxonomy_path: Path, rank: str) -> pd.DataFrame:
+def _collapse_for_bar(df: pd.DataFrame, taxonomy_path: Path, rank: str) -> tuple[pd.DataFrame, list[str]]:
     if rank not in RANKS:
         raise FigureRefused(f"rank inválido: {rank!r}; aceitos: {', '.join(RANKS)}")
     try:
         _fmt, rows = _load_taxonomy_rows(taxonomy_path)
+        require_rank(rows, rank)
     except TaxonomyRefused as exc:
         raise FigureRefused(str(exc)) from None
     rank_idx = RANKS.index(rank)
@@ -981,14 +1019,27 @@ def _collapse_for_bar(df: pd.DataFrame, taxonomy_path: Path, rank: str) -> pd.Da
     mapped = [lookup.get(str(fid), "Unclassified") for fid in df.index]
     grouped = df.copy()
     grouped["_taxon"] = mapped
-    return grouped.groupby("_taxon", sort=True).sum()
+    return grouped.groupby("_taxon", sort=True).sum(), [str(f) for f in df.index if str(f) not in lookup]
 
 
-def _shorten_taxon_label(label: str, max_len: int = 30) -> str:
-    clean = label.split(";")[-1].strip() if ";" in label else label.strip()
-    if len(clean) <= max_len:
-        return clean
-    return clean[: max_len - 1] + "…"
+def _short_labels(names: list[str], max_len: int = 30) -> list[str]:
+    """Last name of each lineage, with the ranks above it when it is empty (`g__`) or equal to the one of another."""
+    parts = [[p.strip() for p in str(name).split(";")] for name in names]
+    kept = [1] * len(parts)
+    for i, ranks in enumerate(parts):
+        while kept[i] < len(ranks) and re.fullmatch(r"(\w|D_\d+)?_*", ranks[-kept[i]]):
+            kept[i] += 1
+    while True:
+        labels = ["; ".join(ranks[-k:]) for ranks, k in zip(parts, kept)]
+        short = [t if len(t) <= max_len else t[: max_len - 1] + "…" for t in labels]
+        times = Counter(labels)
+        grow = [i for i, t in enumerate(labels) if times[t] > 1 and kept[i] < len(parts[i])]
+        if not grow:
+            break
+        for i in grow:
+            kept[i] += 1
+    times = Counter(short)
+    return [full if times[cut] > 1 else cut for cut, full in zip(short, labels)]
 
 
 def run_figure_taxa_bar(
@@ -1030,10 +1081,11 @@ def run_figure_taxa_bar(
         "table": {"path": str(table_path), "sha256": sha256_file(table_path)}
     }
 
+    without_taxonomy: list[str] = []
     if taxonomy_path is not None:
         if not taxonomy_path.is_file():
             raise FigureRefused(f"arquivo de taxonomia não encontrado: {taxonomy_path}")
-        df = _collapse_for_bar(df, taxonomy_path, rank)
+        df, without_taxonomy = _collapse_for_bar(df, taxonomy_path, rank)
         sources["taxonomy"] = {"path": str(taxonomy_path), "sha256": sha256_file(taxonomy_path)}
 
     col_sums = df.sum(axis=0)
@@ -1046,6 +1098,7 @@ def run_figure_taxa_bar(
 
     group_spans: list[tuple[str, int, int]] = []
     group_counts: dict[str, int] = {}
+    left_out: list[str] = []
 
     if metadata_path is not None:
         if not group_col:
@@ -1057,6 +1110,7 @@ def run_figure_taxa_bar(
         common = [s for s in rel_df.columns if s in meta.index]
         if not common:
             raise FigureRefused("nenhuma amostra em comum entre tabela e metadados")
+        left_out = _without_metadata(rel_df.columns, meta)
         rel_df = rel_df[common]
         g_ser = meta.loc[common, group_col].fillna("NA").astype(str).str.strip()
         groups = sorted(g_ser.unique().tolist())
@@ -1119,7 +1173,8 @@ def run_figure_taxa_bar(
         bottom = np.zeros(n_bars, dtype=float)
         bar_width = 0.82 if n_bars <= 40 else 0.94
 
-        for (tname, vals), col in zip(display_rows, colors):
+        bar_names = _short_labels([str(t) for t in top_taxa]) + (["Other"] if rest_taxa else [])
+        for (_, vals), col, tname in zip(display_rows, colors, bar_names):
             ax.bar(
                 x_pos,
                 vals,
@@ -1128,7 +1183,7 @@ def run_figure_taxa_bar(
                 color=col,
                 edgecolor="#ffffff" if n_bars <= 40 else "none",
                 linewidth=0.35,
-                label=_shorten_taxon_label(tname),
+                label=tname,
                 zorder=2,
             )
             bottom += vals
@@ -1199,9 +1254,12 @@ def run_figure_taxa_bar(
         },
         summary={
             "bars_plotted": n_bars,
+            "samples_without_metadata": left_out,
             "taxa_total": int(plot_df.shape[0]),
             "top_taxa": [str(t) for t in top_taxa],
             "has_other": bool(rest_taxa),
+            "features_without_taxonomy_count": len(without_taxonomy),
+            "features_without_taxonomy": without_taxonomy[:50],
             "group_counts": group_counts,
         },
         sources=sources,
@@ -1262,20 +1320,31 @@ def run_figure_volcano(
     if not results_path.is_file():
         raise FigureRefused(f"tabela de resultados não encontrada: {results_path}")
 
-    df = read_tsv(results_path, FigureRefused)
+    df = read_labeled_tsv(results_path, FigureRefused)
     if df.empty:
         raise FigureRefused(f"tabela de resultados vazia: {results_path}")
 
+    # Names that pick one test out of a table with several rows per feature.
+    terms: list[pd.Series] = []
+    if "metadata" in df.columns:
+        terms.append(df["metadata"].astype(str))
+        if "value" in df.columns:
+            terms.append(df["metadata"].astype(str) + ":" + df["value"].astype(str))
+    elif "contrast" in df.columns:
+        terms.append(df["contrast"].astype(str))
     if term is not None:
-        if "metadata" in df.columns:
-            mask = df["metadata"].astype(str) == term
-            if not bool(mask.any()) and "value" in df.columns:
-                mask = (df["metadata"].astype(str) + ":" + df["value"].astype(str)) == term
-            df = df.loc[mask].copy()
-            if df.empty:
-                raise FigureRefused(f"termo '{term}' não encontrado na tabela: {results_path}")
-        else:
-            raise FigureRefused(f"--term informado, mas tabela não possui coluna 'metadata': {results_path}")
+        if not terms:
+            raise FigureRefused(
+                f"--term informado, mas a tabela não possui coluna 'metadata' nem 'contrast': {results_path}"
+            )
+        mask = next((t == term for t in terms if bool((t == term).any())), None)
+        if mask is None:
+            raise FigureRefused(
+                f"termo '{term}' não encontrado em {results_path} "
+                f"(disponíveis: {', '.join(sorted(set(terms[-1]))[:15])})"
+            )
+        df = df.loc[mask].copy()
+        terms = [t.loc[mask] for t in terms]
 
     cols = list(df.columns)
     fcol = feature_col or _find_da_col(cols, _DA_FEATURE_COLS) or cols[0]
@@ -1287,13 +1356,13 @@ def run_figure_volcano(
     if ecol is None:
         eff_cands = sorted(c for c in cols if c.startswith("effect_"))
         if eff_cands:
-            df["_consensus_effect"] = df[eff_cands].apply(pd.to_numeric, errors="coerce").mean(axis=1)
-            ecol = "_consensus_effect"
+            ecol = f"mean of {', '.join(eff_cands)}"
+            df[ecol] = df[eff_cands].apply(pd.to_numeric, errors="coerce").mean(axis=1)
     if qcol is None:
         q_cands = sorted(c for c in cols if c.startswith("q_"))
         if q_cands:
-            df["_consensus_q"] = df[q_cands].apply(pd.to_numeric, errors="coerce").min(axis=1)
-            qcol = "_consensus_q"
+            qcol = f"smallest of {', '.join(q_cands)}"
+            df[qcol] = df[q_cands].apply(pd.to_numeric, errors="coerce").min(axis=1)
 
     if ecol is None or ecol not in df.columns:
         raise FigureRefused(f"coluna de efeito não encontrada em {results_path}")
@@ -1301,6 +1370,11 @@ def run_figure_volcano(
         raise FigureRefused(f"coluna de q-valor não encontrada em {results_path}")
     if abundance_col is not None and abundance_col not in df.columns:
         raise FigureRefused(f"coluna de abundância '{abundance_col}' não encontrada em {results_path}")
+    if df[fcol].astype(str).duplicated().any():
+        raise FigureRefused(
+            f"a tabela tem mais de uma linha por feature, uma por teste: {results_path}"
+            + (f"; escolha com --term ({', '.join(sorted(set(terms[-1]))[:15])})" if terms else "")
+        )
 
     show_ma = (mode == "both") or (mode == "auto" and acol is not None)
     if show_ma and acol is None:
@@ -1363,8 +1437,10 @@ def run_figure_volcano(
     )
     out_pfx = _normalize_figure_prefix(prefix, "volcano")
 
-    lbl_pos = f"q <= {alpha:g}, effect >= +{effect_cutoff:g} (n={n_pos})"
-    lbl_neg = f"q <= {alpha:g}, effect <= -{effect_cutoff:g} (n={n_neg})"
+    # Without a q column the table gives its p-value, and the legend says so.
+    q_name = "p" if qcol.strip().lower() == "p_value" else "q"
+    lbl_pos = f"{q_name} <= {alpha:g}, effect >= +{effect_cutoff:g} (n={n_pos})"
+    lbl_neg = f"{q_name} <= {alpha:g}, effect <= -{effect_cutoff:g} (n={n_neg})"
     lbl_other = f"Other (n={n_other})"
 
     with matplotlib.rc_context(_rc_params(font_size)):
@@ -1403,11 +1479,12 @@ def run_figure_volcano(
         else:
             ax_v.axvline(0.0, color="#cbd5e0", linestyle=":", linewidth=0.9, zorder=1)
 
+        top_names = _short_labels(top_df["feature"].tolist(), 22)
         for idx_r, row in enumerate(top_df.itertuples()):
             dx = 4 if row.effect >= 0 else -4
             dy = 4 if idx_r % 2 == 0 else -8
             ax_v.annotate(
-                _shorten_taxon_label(str(row.feature), 22),
+                top_names[idx_r],
                 xy=(float(row.effect), float(row.neg_log10_q)),
                 xytext=(dx, dy),
                 textcoords="offset points",
@@ -1420,7 +1497,7 @@ def run_figure_volcano(
         ax_v.set_xlabel(f"Effect size ({ecol})")
         ax_v.set_ylabel(f"-log10({qcol})")
         ax_v.set_title("Volcano" if show_ma else fig_title, pad=8)
-        ax_v.legend(frameon=True, facecolor="#ffffff", edgecolor="#cbd5e0", loc="upper right")
+        ax_v.legend(frameon=True, facecolor="#ffffff", edgecolor="#cbd5e0", loc="best")
 
         # MA panel
         if ax_m is not None:
@@ -1448,7 +1525,7 @@ def run_figure_volcano(
             for idx_r, row in enumerate(top_df.itertuples()):
                 dy = 4 if row.effect >= 0 else -8
                 ax_m.annotate(
-                    _shorten_taxon_label(str(row.feature), 20),
+                    top_names[idx_r],
                     xy=(float(row.abund), float(row.effect)),
                     xytext=(4, dy),
                     textcoords="offset points",
@@ -1490,6 +1567,7 @@ def run_figure_volcano(
         },
         summary={
             "features_plotted": len(work),
+            "features_without_values": len(df) - len(work),
             "positive_above_cutoff": n_pos,
             "negative_below_cutoff": n_neg,
             "other_count": n_other,
@@ -1546,7 +1624,9 @@ def run_figure_heatmap(
         raise FigureRefused("pseudocount precisa ser > 0")
 
     try:
-        raw_df = load_feature_table(table_path, samples_as_rows=samples_as_rows)
+        raw_df = load_feature_table(
+            table_path, samples_as_rows=samples_as_rows, allow_negative=already_transformed
+        )
     except CompositionalRefused as exc:
         raise FigureRefused(str(exc)) from None
 
@@ -1571,6 +1651,7 @@ def run_figure_heatmap(
             raise FigureRefused(str(exc)) from None
 
     meta_df: pd.DataFrame | None = None
+    left_out: list[str] = []
     active_annot = list(dict.fromkeys(annot_cols or []))
     if len(active_annot) > 4:
         raise FigureRefused("máximo de 4 colunas em --annot-cols")
@@ -1580,6 +1661,7 @@ def run_figure_heatmap(
         common = [s for s in mat_df.columns if s in meta_df.index]
         if len(common) < 2:
             raise FigureRefused("menos de 2 amostras em comum entre tabela e metadados")
+        left_out = _without_metadata(mat_df.columns, meta_df)
         mat_df = mat_df[common]
         meta_df = meta_df.loc[common]
         for col in active_annot:
@@ -1588,8 +1670,10 @@ def run_figure_heatmap(
     elif active_annot:
         raise FigureRefused("--annot-cols requer --metadata")
 
+    features_not_found: list[str] = []
     if features:
         keep_f = [f for f in features if f in mat_df.index]
+        features_not_found = [f for f in features if f not in mat_df.index]
         if len(keep_f) < 2:
             raise FigureRefused("menos de 2 features válidas encontradas em --features")
         sub_df = mat_df.loc[keep_f].copy()
@@ -1642,7 +1726,7 @@ def run_figure_heatmap(
     with matplotlib.rc_context(_rc_params(font_size)):
         fig = Figure(figsize=(width, height))
         n_ann = len(active_annot) if meta_df is not None else 0
-        # GridSpec layout: top dendro | annot strips | main heatmap | colorbar
+        # GridSpec layout: top dendro | annot strips | main heatmap
         height_ratios = []
         if Z_cols is not None:
             height_ratios.append(0.9)
@@ -1654,7 +1738,6 @@ def run_figure_heatmap(
         if Z_rows is not None:
             width_ratios.append(1.0)
         width_ratios.append(6.2)
-        width_ratios.append(0.32)
 
         gs = fig.add_gridspec(
             nrows=len(height_ratios),
@@ -1722,7 +1805,7 @@ def run_figure_heatmap(
         )
         ax_hm.set_yticks(np.arange(n_rows))
         ax_hm.set_yticklabels(
-            [_shorten_taxon_label(r, 26) for r in ordered_rows],
+            _short_labels(ordered_rows, 26),
             fontsize=max(6.5, min(font_size - 0.5, 220.0 / max(n_rows, 1))),
         )
         if Z_rows is not None:
@@ -1742,7 +1825,13 @@ def run_figure_heatmap(
         for sp in ax_hm.spines.values():
             sp.set_visible(False)
 
-        ax_cb = fig.add_subplot(gs[row_cursor, col_main + 1])
+        # The feature names are on the right of the map, so the color bar comes after the widest one.
+        right = ax_hm.get_position()
+        names_width = 0.0
+        if Z_rows is not None:
+            renderer = FigureCanvasAgg(fig).get_renderer()
+            names_width = max(t.get_window_extent(renderer).width for t in ax_hm.get_yticklabels()) / fig.bbox.width
+        ax_cb = fig.add_axes((right.x1 + names_width + 0.03, right.y0, 0.025, right.height))
         cbar = fig.colorbar(im, cax=ax_cb)
         cbar.set_label("Row z-score (CLR)" if scale == "row" else "CLR value")
 
@@ -1783,7 +1872,9 @@ def run_figure_heatmap(
         },
         summary={
             "features_plotted": n_rows,
+            "features_not_found": features_not_found,
             "samples_plotted": n_cols,
+            "samples_without_metadata": left_out,
             "colormap": cmap_name,
             "value_min": round(float(np.min(plot_vals)), 6),
             "value_max": round(float(np.max(plot_vals)), 6),
@@ -1806,11 +1897,11 @@ def _detect_communities(nodes: list[str], edges: list[tuple[int, int, float]]) -
         adj[u].append((v, aw))
         adj[v].append((u, aw))
 
-    # Start with connected components, then refine with synchronous weighted label propagation
+    # Each node takes the label its links favor, one node after the other. All at the same time, the two
+    # nodes of a pair swap labels forever and end in different communities.
     labels = list(range(n))
     for _ in range(25):
         changed = False
-        new_labels = list(labels)
         for u in range(n):
             if not adj[u]:
                 continue
@@ -1818,10 +1909,9 @@ def _detect_communities(nodes: list[str], edges: list[tuple[int, int, float]]) -
             for v, aw in adj[u]:
                 weights[labels[v]] += aw
             best_lbl = min(weights.keys(), key=lambda lb: (-weights[lb], lb))
-            if best_lbl != labels[u]:
-                new_labels[u] = best_lbl
+            if weights[best_lbl] > weights.get(labels[u], 0.0):
+                labels[u] = best_lbl
                 changed = True
-        labels = new_labels
         if not changed:
             break
 
@@ -1920,7 +2010,7 @@ def run_figure_network(
     epath = edges_path or (ws.metrics_dir / "cooccurrence_edges.tsv")
     if not epath.is_file():
         raise FigureRefused(f"tabela de arestas não encontrada: {epath}")
-    edf = read_tsv(epath, FigureRefused)
+    edf = read_labeled_tsv(epath, FigureRefused)
     for col in ("source", "target", "correlation"):
         if col not in edf.columns:
             raise FigureRefused(f"coluna obrigatória '{col}' ausente em {epath}")
@@ -1930,13 +2020,11 @@ def run_figure_network(
     }
 
     hub_set: set[str] = set()
-    npath = nodes_path
-    if npath is None and (ws.metrics_dir / "cooccurrence_nodes.tsv").is_file():
-        npath = ws.metrics_dir / "cooccurrence_nodes.tsv"
+    npath = nodes_path or _sibling(epath, "_edges.tsv", "_nodes.tsv")
     if npath is not None:
         if not npath.is_file():
             raise FigureRefused(f"tabela de nós não encontrada: {npath}")
-        ndf = read_tsv(npath, FigureRefused)
+        ndf = read_labeled_tsv(npath, FigureRefused)
         sources["nodes_table"] = {"path": str(npath), "sha256": sha256_file(npath)}
         if "feature_id" in ndf.columns and "above_hub_quantile" in ndf.columns:
             hub_mask = ndf["above_hub_quantile"].astype(str).str.lower().isin({"true", "1", "yes"})
@@ -2045,9 +2133,9 @@ def run_figure_network(
             zorder=3,
         )
 
-        for i in sorted(label_set):
+        for i, node_name in zip(sorted(label_set), _short_labels([selected_nodes[i] for i in sorted(label_set)], 20)):
             ax.annotate(
-                _shorten_taxon_label(selected_nodes[i], 20),
+                node_name,
                 xy=(float(pos[i, 0]), float(pos[i, 1])),
                 xytext=(0, 6),
                 textcoords="offset points",
@@ -2064,7 +2152,8 @@ def run_figure_network(
             Line2D([0], [0], color=col_pos_edge, linestyle="-", linewidth=1.6, label=f"r > 0 (n={pos_edges})"),
             Line2D([0], [0], color=col_neg_edge, linestyle="--", linewidth=1.6, label=f"r < 0 (n={neg_edges})"),
         ]
-        for c_id in range(min(n_comms, 8)):
+        shown_comms = min(n_comms, 8)
+        for c_id in range(shown_comms):
             handles.append(
                 Line2D(
                     [0],
@@ -2077,6 +2166,8 @@ def run_figure_network(
                     label=f"Community {c_id + 1} (n={comm_counts[c_id]})",
                 )
             )
+        if n_comms > shown_comms:
+            handles.append(Line2D([], [], color="none", label=f"+ {n_comms - shown_comms} communities"))
         ax.legend(
             handles=handles,
             frameon=True,
@@ -2110,7 +2201,9 @@ def run_figure_network(
         },
         summary={
             "nodes_plotted": n_nodes,
+            "nodes_total": len(deg_counter),
             "edges_plotted": len(kept_edges),
+            "edges_total": len(raw_edges),
             "positive_edges": pos_edges,
             "negative_edges": neg_edges,
             "communities_count": n_comms,
@@ -2144,10 +2237,15 @@ def run_figure_richness(
     """Render deterministic Hill iNEXT curves (q=0,1,2) and species accumulation curve."""
     hpath = hill_curve_path
     apath = accumulation_path
-    if hpath is None and (ws.metrics_dir / "richness_extrap_hill_curve.tsv").is_file():
-        hpath = ws.metrics_dir / "richness_extrap_hill_curve.tsv"
-    if apath is None and (ws.metrics_dir / "richness_extrap_accumulation.tsv").is_file():
-        apath = ws.metrics_dir / "richness_extrap_accumulation.tsv"
+    if hpath is None and apath is None:
+        if (ws.metrics_dir / "richness_extrap_hill_curve.tsv").is_file():
+            hpath = ws.metrics_dir / "richness_extrap_hill_curve.tsv"
+        if (ws.metrics_dir / "richness_extrap_accumulation.tsv").is_file():
+            apath = ws.metrics_dir / "richness_extrap_accumulation.tsv"
+    elif apath is None:
+        apath = _sibling(hpath, "_hill_curve.tsv", "_accumulation.tsv")
+    elif hpath is None:
+        hpath = _sibling(apath, "_accumulation.tsv", "_hill_curve.tsv")
 
     if hpath is None and apath is None:
         raise FigureRefused(
@@ -2161,7 +2259,7 @@ def run_figure_richness(
     if hpath is not None:
         if not hpath.is_file():
             raise FigureRefused(f"tabela de curva Hill não encontrada: {hpath}")
-        hill_df = read_tsv(hpath, FigureRefused)
+        hill_df = read_labeled_tsv(hpath, FigureRefused)
         req_h = {"size_m", "method", "hill_q0", "hill_q1", "hill_q2"}
         miss_h = sorted(req_h - set(hill_df.columns))
         if miss_h:
@@ -2181,7 +2279,7 @@ def run_figure_richness(
     if apath is not None:
         if not apath.is_file():
             raise FigureRefused(f"tabela de acumulação não encontrada: {apath}")
-        accum_df = read_tsv(apath, FigureRefused)
+        accum_df = read_labeled_tsv(apath, FigureRefused)
         req_a = {"n_samples", "mao_tau_mean", "perm_mean", "ci95_low", "ci95_high"}
         miss_a = sorted(req_a - set(accum_df.columns))
         if miss_a:
@@ -2202,7 +2300,7 @@ def run_figure_richness(
     if samples_table_path is not None:
         if not samples_table_path.is_file():
             raise FigureRefused(f"tabela de estimadores por amostra não encontrada: {samples_table_path}")
-        sdf = read_tsv(samples_table_path, FigureRefused)
+        sdf = read_labeled_tsv(samples_table_path, FigureRefused)
         if "chao1" in sdf.columns and not sdf.empty:
             c_vals = pd.to_numeric(sdf["chao1"], errors="coerce").dropna()
             if not c_vals.empty:

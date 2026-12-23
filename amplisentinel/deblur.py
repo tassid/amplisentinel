@@ -9,6 +9,7 @@ never touches or overwrites DADA2 outputs (`runs/<RUN>/results/` or
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .common import (
@@ -20,6 +21,7 @@ from .common import (
     write_text_atomic,
 )
 from .ext import Runner, ToolError, call, subprocess_runner
+from .locks import one_command_per_run
 from .rules import load_rules
 from .run import RunRefused, _load_manifest, _load_samplesheet_rows, settings
 from .samplesheet import changed_since_fetch
@@ -51,6 +53,11 @@ def _qiime2_image(ws: Workspace) -> str:
     return image.strip()
 
 
+# `qiime deblur denoise-16S --help`: "Only forward reads are supported at this time."
+READS_USED = "forward"
+
+
+@one_command_per_run(RunRefused)
 def run_deblur(
     ws: Workspace,
     run: str,
@@ -78,6 +85,10 @@ def run_deblur(
         raise RunRefused(f"corrida {run}: --denoiser deblur vale só para amplicon; pipeline declarado: {rc.pipeline.name}")
     if not rc.region:
         raise RunRefused(f"corrida {run}: falta 'region' em config/runs.yaml")
+    if re.search(r"ITS|18S|COI|CO1|12S|23S|28S", rc.region, re.IGNORECASE):
+        raise RunRefused(
+            f"corrida {run}: region {rc.region}; o Deblur daqui (`denoise-16S`) descarta sequências que não parecem 16S"
+        )
     if not rc.primers.forward or not rc.primers.reverse:
         raise RunRefused(f"corrida {run}: faltam 'primers.forward' e 'primers.reverse' em config/runs.yaml")
 
@@ -91,6 +102,12 @@ def run_deblur(
         raise RunRefused("deblur.trim_length precisa ser inteiro >= -1")
 
     rows, paired = _load_samplesheet_rows(ws, run, rc)
+    underscored = sorted({r["sample"] for r in rows if "_" in r["sample"]})
+    if underscored:  # Deblur itself says so, but only after the import and the primer removal
+        raise RunRefused(
+            f"corrida {run}: o Deblur não aceita nome de amostra com sublinhado (_); "
+            f"{len(underscored)} amostras, por exemplo {underscored[0]}"
+        )
     if rc.samplesheet:
         changed = changed_since_fetch(ws.root, rc.samplesheet, _load_manifest(ws, run))
         if changed:
@@ -177,6 +194,7 @@ def run_deblur(
                 "primer_fwd": rc.primers.forward,
                 "primer_rev": rc.primers.reverse,
                 "paired": paired,
+                "reads_used": READS_USED,
             },
             "qiime_manifest": {"path": str(manifest_path), "sha256": manifest_sha},
             "error_log": exc.log,
@@ -217,6 +235,7 @@ def run_deblur(
         "primer_fwd": rc.primers.forward,
         "primer_rev": rc.primers.reverse,
         "paired": paired,
+        "reads_used": READS_USED,
     }
     mlflow_info = log_mlflow_run(
         ws,
@@ -260,6 +279,8 @@ def run_deblur(
         "state": ws.state.get(run),
         "manifest": {"path": str(exp_manifest_path), "sha256": m_sha},
         "artifacts": clean_artifacts,
+        "reads_used": READS_USED,
+        "paired": paired,
         "mlflow": mlflow_info,
         "error_log": None,
     }

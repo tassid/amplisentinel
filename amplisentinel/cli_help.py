@@ -19,7 +19,7 @@ import textwrap
 # Order and grouping of `amplisentinel --help`. Groups follow the order of the work.
 # tests/test_steps.py fails when a command is missing here or listed twice.
 COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Onde estou", ("steps", "status", "ui", "report", "show", "verify", "doctor")),
+    ("Onde estou", ("steps", "status", "watch", "ui", "report", "show", "verify", "doctor")),
     ("1. Antes de rodar: projeto, planilha e arquivos",
      ("new", "init", "inventory", "validate-metadata", "metadata-reconcile", "confounders", "power", "fetch",
       "qc-profile", "primers", "region-compat", "refdb")),
@@ -229,7 +229,7 @@ OPTION_HELP: dict[str, str] = {
     "--to-format": "formato de destino da conversão BIOM",
     "--direction": "direção da ponte .qza (to-qza empacota; from-qza extrai)",
     "--semantic-type": "tipo semântico QIIME 2 ao empacotar com --direction to-qza",
-    "--uuid": "UUID explícito para o arquivo .qza (padrão: UUID5 determinístico)",
+    "--uuid": "UUID explícito para o arquivo .qza (padrão: feito a partir do conteúdo; o QIIME 2 só aceita a versão 4)",
     "--target": "ecossistema R de destino para o script gerado",
     # Reference database registry
     "--name": "nome",
@@ -272,10 +272,10 @@ OPTION_HELP: dict[str, str] = {
     "--no-cluster-rows": "mantém a ordem das features sem dendrograma de linhas",
     "--no-cluster-cols": "mantém a ordem das amostras sem dendrograma de colunas",
     "--edges": "tabela TSV de arestas da rede (padrão: .amplisentinel/metrics/cooccurrence_edges.tsv)",
-    "--nodes": "tabela TSV de nós da rede (padrão: .amplisentinel/metrics/cooccurrence_nodes.tsv)",
+    "--nodes": "tabela TSV de nós da rede (padrão: a que está ao lado da tabela de arestas, <prefixo>_nodes.tsv)",
     "--max-nodes": "número máximo de nós exibidos na rede (selecionados por maior grau)",
-    "--hill-curve": "tabela TSV de interpolação/extrapolação de Hill (saída do richness-extrap)",
-    "--accumulation": "tabela TSV de acumulação de espécies (saída do richness-extrap)",
+    "--hill-curve": "tabela TSV da curva de Hill (padrão: a da mesma análise que --accumulation, ou .amplisentinel/metrics/richness_extrap_hill_curve.tsv)",
+    "--accumulation": "tabela TSV da acumulação de espécies (padrão: a da mesma análise que --hill-curve, ou .amplisentinel/metrics/richness_extrap_accumulation.tsv)",
     "--samples-table": "tabela TSV de estimadores por amostra (saída do richness-extrap)",
     "--palette": "paleta de cores segura para daltonismo",
     "--format": "formato de arquivo gerado (svg, png ou both)",

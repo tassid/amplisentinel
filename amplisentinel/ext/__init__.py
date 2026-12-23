@@ -1,8 +1,10 @@
 """Calls to external tools, always logged to the ledger. See runner.py."""
 
 from .runner import (
+    INTERRUPT_WAIT_S,
     CallRecord,
     CallResult,
+    Interrupted,
     Runner,
     ToolError,
     call,
@@ -13,8 +15,10 @@ from .runner import (
 )
 
 __all__ = [
+    "INTERRUPT_WAIT_S",
     "CallRecord",
     "CallResult",
+    "Interrupted",
     "Runner",
     "ToolError",
     "call",

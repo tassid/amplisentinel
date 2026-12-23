@@ -13,6 +13,7 @@ import json
 import re
 from pathlib import Path
 
+from .nextflow_log import pipeline_errors
 from .workspace import Workspace
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -148,6 +149,7 @@ def ledger_verify(ws: Workspace) -> dict:
 
 
 def errors(ws: Workspace, run: str | None = None) -> dict:
+    """`error` events of the ledger. For one run, also what its last pipeline execution wrote in its own log."""
     if run is not None:
         _check_run(ws, run)
     out = []
@@ -157,7 +159,10 @@ def errors(ws: Workspace, run: str | None = None) -> dict:
         if run is not None and (e.get("data") or {}).get("run") != run:
             continue
         out.append(e)
-    return {"workspace": ws.name, "run": run, "errors": out, "source": _source(ws.ledger.path)}
+    data = {"workspace": ws.name, "run": run, "errors": out, "source": _source(ws.ledger.path)}
+    if run is not None:
+        data["pipeline_log"] = pipeline_errors(ws.root / "runs" / run)
+    return data
 
 
 def reconciliation(ws: Workspace, run: str | None = None) -> dict:

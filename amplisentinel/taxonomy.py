@@ -19,11 +19,17 @@ Numbers and factual mappings only; never gives opinions.
 from __future__ import annotations
 
 import csv
+import gzip
+import io
 import re
+import zipfile
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from .choices import TAXONOMY_RANKS as RANKS
+from .choices import TAXONOMY_SCHEMES as SCHEMES
 from .common import (
     input_file_error_message,
     sha256_file,
@@ -31,22 +37,12 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
+from .lineage import LineageRefused, split_lineage
 from .measure import _eval_rule
 from .rules import load_rules
 from .workspace import Workspace
 
-RANKS = ("domain", "phylum", "class", "order", "family", "genus", "species")
 RANK_PREFIXES = ("d__", "k__", "p__", "c__", "o__", "f__", "g__", "s__")
-PREFIX_TO_RANK = {
-    "d__": "domain",
-    "k__": "domain",
-    "p__": "phylum",
-    "c__": "class",
-    "o__": "order",
-    "f__": "family",
-    "g__": "genus",
-    "s__": "species",
-}
 COL_ALIASES: dict[str, str] = {
     "domain": "domain",
     "kingdom": "domain",
@@ -96,8 +92,13 @@ PHYLUM_SYNONYMS: list[dict[str, str]] = [
     {"gtdb": "Desulfobacterota", "ncbi": "Desulfobacterota", "silva": "Desulfobacterota", "aliases": "desulfobacterota"},
 ]
 
-_GTDB_SUFFIX_RE = re.compile(r"_[A-Z]+$")
-SCHEMES = ("none", "gtdb", "ncbi", "silva")
+# GTDB writes Firmicutes_A or, in a species, "Clostridium_P perfringens". In Family_XIII, Lineage_IV or
+# Marine_Group_II the last part is the name itself, not a suffix.
+_GTDB_SUFFIX_RE = re.compile(
+    r"(?<!family)(?<!lineage)(?<!group)(?<!clade)(?<!cluster)(?<!order)(?<!class)(?<!phylum)(?<!genus)"
+    r"_(?-i:[A-Z]+)(?=\s|$)",
+    re.IGNORECASE,
+)
 
 
 class TaxonomyRefused(Exception):
@@ -112,36 +113,36 @@ def _clean_rank_value(raw: str | None) -> str | None:
         if text.lower().startswith(pfx):
             text = text[len(pfx) :].strip()
             break
-    if not text or text.lower() in UNASSIGNED_TOKENS:
+    if not text or text.lower() in UNASSIGNED_TOKENS or text.lower().replace("_", " ") in UNASSIGNED_TOKENS:
         return None
     return text
 
 
-def _parse_taxon_string(taxon_str: str) -> dict[str, str | None]:
-    parsed: dict[str, str | None] = {r: None for r in RANKS}
-    parts = [p.strip() for p in str(taxon_str).split(";") if p.strip()]
-    pos_idx = 0
-    for part in parts:
-        matched_rank: str | None = None
-        low = part.lower()
-        for pfx, rname in PREFIX_TO_RANK.items():
-            if low.startswith(pfx):
-                matched_rank = rname
-                break
-        if matched_rank is not None:
-            parsed[matched_rank] = _clean_rank_value(part)
-        elif pos_idx < len(RANKS):
-            parsed[RANKS[pos_idx]] = _clean_rank_value(part)
-            pos_idx += 1
-    return parsed
+def _taxonomy_text(path: Path) -> str:
+    """Text of a taxonomy table: plain, `.gz`, or the one inside a QIIME 2 `.qza`."""
+    try:
+        if path.suffix.lower() == ".qza":
+            with zipfile.ZipFile(path) as zf:
+                names = [n for n in zf.namelist() if n.endswith("/data/taxonomy.tsv")]
+                if not names:
+                    raise TaxonomyRefused(f".qza não contém data/taxonomy.tsv: {path}")
+                raw = zf.read(min(names))
+        elif path.suffix.lower() == ".gz":
+            raw = gzip.decompress(path.read_bytes())
+        else:
+            raw = path.read_bytes()
+    except (zipfile.BadZipFile, gzip.BadGzipFile, zlib.error, EOFError):
+        raise TaxonomyRefused(f"arquivo corrompido ou inválido: {path}") from None
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 def _load_taxonomy_rows(path: Path) -> tuple[str, list[dict[str, Any]]]:
     if not path.exists():
         raise TaxonomyRefused(f"arquivo de taxonomia não encontrado: {path}")
 
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-        rows = list(csv.reader(fh, delimiter="\t"))
+    rows = [row for row in csv.reader(io.StringIO(_taxonomy_text(path)), delimiter="\t") if any(c.strip() for c in row)]
+    if len(rows) >= 2 and all(len(row) == len(rows[0]) + 1 for row in rows[1:]):
+        rows[0] = ["", *rows[0]]  # R writes no name for the column of row names
     if len(rows) < 2:
         raise TaxonomyRefused("arquivo de taxonomia vazio ou sem linhas de dados")
 
@@ -163,9 +164,14 @@ def _load_taxonomy_rows(path: Path) -> tuple[str, list[dict[str, Any]]]:
                 continue
             fid = row[id_idx].strip() if id_idx < len(row) else ""
             tstr = row[tax_idx].strip() if tax_idx < len(row) else ""
-            parsed = _parse_taxon_string(tstr)
+            try:
+                named, by_position = split_lineage(tstr)
+            except LineageRefused as exc:
+                raise TaxonomyRefused(str(exc)) from None
+            parsed = {r: _clean_rank_value(named.get(r)) for r in RANKS}
             conf = row[conf_idx].strip() if (conf_idx is not None and conf_idx < len(row)) else None
-            out.append({"feature_id": fid, "ranks": parsed, "confidence": conf})
+            out.append({"feature_id": fid, "ranks": parsed, "confidence": conf,
+                        "by_position": by_position and any(parsed.values())})
         return fmt, out
 
     rank_indices: dict[str, int] = {}
@@ -181,6 +187,7 @@ def _load_taxonomy_rows(path: Path) -> tuple[str, list[dict[str, Any]]]:
         (low_map[k] for k in ("asv_id", "feature_id", "feature id", "id", "sequence") if k in low_map),
         0,
     )
+    absent = tuple(r for r in RANKS if r not in rank_indices)  # PR2 has no phylum
     out = []
     for row in rows[1:]:
         if not row or all(c.strip() == "" for c in row):
@@ -190,8 +197,21 @@ def _load_taxonomy_rows(path: Path) -> tuple[str, list[dict[str, Any]]]:
         for rname, c_idx in rank_indices.items():
             raw_val = row[c_idx] if c_idx < len(row) else ""
             parsed[rname] = _clean_rank_value(raw_val)
-        out.append({"feature_id": fid, "ranks": parsed, "confidence": None})
+        out.append({"feature_id": fid, "ranks": parsed, "confidence": None, "absent": absent})
     return "tabular", out
+
+
+def ranks_without_column(records: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Ranks that the table has no column for. It is not the same as a rank without a name."""
+    return tuple(records[0].get("absent") or ()) if records else ()
+
+
+def require_rank(records: list[dict[str, Any]], rank: str) -> None:
+    """Refuse a rank that the database of the table does not have: every feature would be unclassified."""
+    absent = ranks_without_column(records)
+    if rank in absent:
+        has = ", ".join(r for r in RANKS if r not in absent)
+        raise TaxonomyRefused(f"a tabela de taxonomia não tem a coluna do nível {rank}; níveis que ela tem: {has}")
 
 
 def _build_synonym_lookup(
@@ -209,7 +229,7 @@ def _build_synonym_lookup(
         if not synonyms_path.exists():
             raise TaxonomyRefused(f"arquivo de sinônimos não encontrado: {synonyms_path}")
         try:
-            with synonyms_path.open("r", encoding="utf-8", newline="") as fh:
+            with synonyms_path.open("r", encoding="utf-8-sig", newline="") as fh:
                 reader = csv.DictReader(fh, delimiter="\t")
                 req = {"rank", "source_name", "target_name"}
                 if not reader.fieldnames or not req.issubset({f.strip().lower() for f in reader.fieldnames}):
@@ -257,6 +277,7 @@ def check_taxonomy(
     if not records:
         raise TaxonomyRefused("nenhum registro de taxonomia encontrado")
 
+    absent = ranks_without_column(records)
     lookup = _build_synonym_lookup(target_scheme, synonyms_path)
     n = len(records)
 
@@ -295,6 +316,8 @@ def check_taxonomy(
         # Hierarchy gap check: any assigned rank after an unassigned ancestor
         seen_none_rank: str | None = None
         for r in RANKS:
+            if r in absent:
+                continue
             if new_ranks[r] is None:
                 if seen_none_rank is None:
                     seen_none_rank = r
@@ -348,7 +371,8 @@ def check_taxonomy(
                     "name": name,
                     "parent_lineage_count": len(lineages),
                     "parent_lineages": [
-                        ";".join(p or "<unassigned>" for p in lin) for lin in sorted(lineages)
+                        ";".join(p or "<unassigned>" for p in lin)
+                        for lin in sorted(lineages, key=lambda lin: [p or "" for p in lin])
                     ],
                 }
             )
@@ -357,6 +381,8 @@ def check_taxonomy(
     rank_summary: dict[str, dict[str, Any]] = {}
     rule_evaluations: list[dict[str, Any]] = []
     for r in RANKS:
+        if r in absent:
+            continue
         ass = int(assigned_counts[r])
         unass = n - ass
         unass_pct = round(100.0 * unass / n, 4)
@@ -385,6 +411,8 @@ def check_taxonomy(
         "input_format": fmt,
         "target_scheme": target_scheme,
         "features_total": n,
+        "features_ranked_by_position": sum(1 for rec in records if rec.get("by_position")),
+        "ranks_without_column": list(absent),
         "rank_summary": rank_summary,
         "organelle_and_domain_counts": organelle_counts,
         "hierarchy_gaps_count": len(hierarchy_gaps),

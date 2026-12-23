@@ -6,12 +6,13 @@ import asyncio
 import gzip
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from amplisentinel import cli, queries, submission
+from amplisentinel import cli, mixs_export, queries, submission
 from amplisentinel.cli_help import fill_missing_help
 from amplisentinel.mcp_server import build_server
 from amplisentinel.workspace import Workspace
@@ -104,6 +105,32 @@ def test_iso_date_and_lat_lon_validators() -> None:
     assert submission.parse_lat_lon("not-a-coord")[0] is False
 
 
+def test_submission_verify_reads_the_files_of_its_own_project(tmp_path: Path) -> None:
+    ws = _ws(tmp_path, "ws_original")
+    meta_p, fq_dir = _valid_meta_and_fastqs(tmp_path)
+    own = ws.root / "runs" / "P1" / "fastq"
+    own.parent.mkdir(parents=True, exist_ok=True)
+    fq_dir.rename(own)
+    submission.run_submission_prep(
+        ws, metadata_path=meta_p, fastq_dir=own, portal="both", package="mimarks-soil",
+        layout="paired", study_accession="PRJEB99999",
+    )
+    shutil.copytree(ws.root, tmp_path / "ws_copy")
+    copy = Workspace.open(tmp_path / "ws_copy")
+    same = submission.run_submission_verify(copy)
+    assert same["integrity_ok"] is True and same["webin_manifests_checked"] == 2 and same["fastqs_checked"] == 4
+    assert str(ws.root) not in json.dumps(same)
+
+    # A change in the copy is found, and one in the original does not count for the copy.
+    _write_gz_fastq(copy.root / "runs" / "P1" / "fastq" / "S1_R1.fastq.gz", "other")
+    assert submission.run_submission_verify(copy)["fastq_checksum_mismatches"] == 1
+    assert submission.run_submission_verify(ws)["integrity_ok"] is True
+
+    # Moved: the old folder does not exist any more.
+    ws.root.rename(tmp_path / "ws_moved")
+    assert submission.run_submission_verify(Workspace.open(tmp_path / "ws_moved"))["integrity_ok"] is True
+
+
 def test_submission_prep_and_verify_clean_roundtrip(tmp_path: Path) -> None:
     ws = _ws(tmp_path, "ws_ok")
     meta_p, fq_dir = _valid_meta_and_fastqs(tmp_path)
@@ -148,7 +175,8 @@ def test_submission_prep_and_verify_clean_roundtrip(tmp_path: Path) -> None:
     # Verify passes with zero mismatches
     ver = submission.run_submission_verify(ws)
     assert ver["integrity_ok"] is True
-    assert ver["artifacts_checked"] == 6
+    assert ver["artifacts_checked"] == 7
+    assert ver["webin_manifests_checked"] == 2
     assert ver["artifact_mismatches"] == 0
     assert ver["fastqs_checked"] == 4
     assert ver["fastqs_missing"] == 0
@@ -301,3 +329,77 @@ def test_submission_cli_mcp_and_refusals(tmp_path: Path, capsys: pytest.CaptureF
         submission.run_submission_prep(ws, metadata_path=dup)
 
     assert ws.ledger.verify().ok
+
+
+def test_fastq_files_go_to_the_sample_their_name_writes(tmp_path: Path) -> None:
+    from amplisentinel.fastq_names import match_samples
+
+    got, orphans = match_samples(
+        ["S1_2_R1.fastq.gz", "S1_2_R2.fastq.gz", "S1_R1.fastq.gz", "S1_R2.fastq.gz", "S10_S3_L001_R1_001.fastq.gz",
+         "S10_S3_L001_I1_001.fastq.gz", "S3_V4_R1.fastq.gz", "S1_9_R1.fastq.gz", "notes.txt"],
+        ["S1", "S1_2", "S10", "S3"],
+    )
+    assert (got["S1"].r1, got["S1"].r2) == (["S1_R1.fastq.gz"], ["S1_R2.fastq.gz"])
+    assert (got["S1_2"].r1, got["S1_2"].r2) == (["S1_2_R1.fastq.gz"], ["S1_2_R2.fastq.gz"])
+    assert got["S10"].r1 == ["S10_S3_L001_R1_001.fastq.gz"]
+    assert got["S3"].extra_text == ["S3_V4_R1.fastq.gz"]
+    assert orphans == ["S10_S3_L001_I1_001.fastq.gz", "S1_9_R1.fastq.gz"]
+
+    # A single file named like the whole ID, even when the ID ends like a mate
+    got, orphans = match_samples(["P_1.fastq", "P_2.fastq"], ["P_1", "P_2"])
+    assert got["P_1"].r1 == ["P_1.fastq"] and got["P_2"].r1 == ["P_2.fastq"] and orphans == []
+
+
+def test_submission_names_unclear_files_and_keeps_declared_terms(tmp_path: Path) -> None:
+    ws = _ws(tmp_path, "ws_terms")
+    meta_p, fq_dir = _valid_meta_and_fastqs(tmp_path)
+    df = pd.read_csv(meta_p, sep="\t", dtype=str)
+    df.loc[0, ["collection_date", "lat_lon", "geo_loc_name"]] = [
+        "missing: human-identifiable", "not collected", "missing: third party data"]
+    df.loc[1, ["geo_loc_name", "env_medium"]] = ["Micronesia, Federated States of: Yap", "gut [NCBITaxon:9606]"]
+    df.to_csv(meta_p, sep="\t", index=False)
+    _write_gz_fastq(fq_dir / "S2_L002_R1_001.fastq.gz")
+
+    prep = submission.run_submission_prep(ws, metadata_path=meta_p, fastq_dir=fq_dir)
+    assert prep["instrument"] == "" and prep["blank_declarations"] == ["study_accession", "instrument"]
+    assert [i["check_code"] for i in prep["issues"]] == ["several_fastq_files_for_one_mate"]
+    assert "S2_L002_R1_001.fastq.gz" in prep["issues"][0]["value"]
+    assert prep["summary"]["declared_missing_by_field"] == {"collection_date": 1, "geo_loc_name": 1, "lat_lon": 1}
+    ena = pd.read_csv(prep["artifacts"]["ena_samples"]["path"], sep="\t", dtype=str).set_index("sample_alias")
+    assert ena.loc["S1", "geographic location (latitude)"] == "not collected"
+    assert ena.loc["S1", "geographic location (country and/or sea)"] == "missing: third party data"
+    assert ena.loc["S1", "collection date"] == "missing: human-identifiable"
+    assert ena.loc["S2", "geographic location (region and locality)"] == "Yap"
+
+    # Webin manifests are covered by the check, and one left by another run is named
+    manifests = Path(prep["out_dir"]) / "ena_webin_manifests"
+    (manifests / "S1.manifest").write_text("STUDY\tX\n", encoding="utf-8")
+    ver = submission.run_submission_verify(ws)
+    assert ver["integrity_ok"] is False and ver["webin_manifest_mismatches"] == 1
+    df.iloc[[1]].to_csv(meta_p, sep="\t", index=False)
+    again = submission.run_submission_prep(ws, metadata_path=meta_p)
+    assert again["summary"]["webin_manifests_not_from_this_run"] == ["S1.manifest"]
+
+
+@pytest.mark.parametrize("names", [["../S1"], ["a/b"], ["S1", "s1"], [" "]])
+def test_sample_names_that_cannot_be_files_are_refused(tmp_path: Path, names: list[str]) -> None:
+    ws = _ws(tmp_path, "ws_names")
+    meta_p = tmp_path / "m.tsv"
+    pd.DataFrame({"sample_name": names, "organism": "soil metagenome"}).to_csv(meta_p, sep="\t", index=False)
+    with pytest.raises(submission.SubmissionRefused):
+        submission.run_submission_prep(ws, metadata_path=meta_p)
+    assert not list(tmp_path.rglob("*.manifest"))
+
+
+def test_cells_and_column_names_with_line_breaks_stay_in_their_row(tmp_path):
+    ws = _ws(tmp_path)
+    meta = tmp_path / "m.csv"
+    meta.write_bytes(b'sample_name,organism,"depth\n(cm)"\na,soil,"10\r\nto 20"\nb,soil,"5\tcm"\n')
+    sheets = [
+        mixs_export.run_mixs_export(ws, metadata_path=meta)["artifacts"]["biosample_tsv"]["path"],
+        submission.run_submission_prep(ws, metadata_path=meta)["artifacts"]["ncbi_biosample"]["path"],
+    ]
+    for sheet in sheets:
+        rows = [line.split("\t") for line in Path(sheet).read_text(encoding="utf-8").splitlines()]
+        assert [len(r) for r in rows] == [len(rows[0])] * 3
+        assert [r[rows[0].index("depth (cm)")] for r in rows] == ["depth (cm)", "10 to 20", "5 cm"]

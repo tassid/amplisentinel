@@ -269,7 +269,7 @@ def test_power_permanova_refuses_zero_read_samples(tmp_path: Path) -> None:
     t, m = _write_inputs(tmp_path, "zero_sample", 0)
     with pytest.raises(power.PowerRefused, match="total de leituras 0: S0"):
         power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4], replicates=10,
-                        table_path=t, permutations=19)
+                        table_path=t, permutations=39)
 
 
 def test_between_table_euclidean_keeps_zero_read_samples(tmp_path: Path) -> None:
@@ -718,7 +718,7 @@ SECOND_WAVE = {
     "power": (
         power.PowerRefused, False,
         lambda ws, f, m: power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4],
-                                         replicates=10, matrix_path=f["d"], permutations=19),
+                                         replicates=10, matrix_path=f["d"], permutations=39),
     ),
 }
 
@@ -752,7 +752,7 @@ def test_power_precomputed_matrix_uses_strict_loader(tmp_path: Path, kind: str) 
     meta.to_csv(m, sep="\t", index=False)
     with pytest.raises(power.PowerRefused):
         power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4], replicates=10,
-                        matrix_path=d, permutations=19)
+                        matrix_path=d, permutations=39)
 
 
 def test_power_precomputed_csv_matrix_still_accepted(tmp_path: Path) -> None:
@@ -763,7 +763,7 @@ def test_power_precomputed_csv_matrix_still_accepted(tmp_path: Path) -> None:
     m = tmp_path / "m.tsv"
     pd.DataFrame({"sample": s, "group": (["A", "B"] * 6)}).to_csv(m, sep="\t", index=False)
     res = power.run_power(ws, mode="permanova", metadata_path=m, group_col="group", sizes=[4], replicates=10,
-                          matrix_path=d, permutations=19)
+                          matrix_path=d, permutations=39)
     assert isinstance(res, dict)
     assert ws.ledger.verify().ok
 

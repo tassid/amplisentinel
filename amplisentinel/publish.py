@@ -3,9 +3,11 @@
 `amplisentinel publish <RUN>`:
   Uploads `.qza`, `.qzv`, metrics, logs, the files of results/ that match
   `pipeline.publish` in runs.yaml, and the run's ledger slice to
-  `gdrive_rw:<workspace>/<RUN>/`, registers the bundle in DVC, logs the run in
-  MLflow (including Git commit and ledger head hash), checks remote MD5s after
-  upload, and transitions `MEASURED -> PUBLISHED`.
+  `gdrive_rw:<workspace>/<RUN>/`, logs the run in MLflow (including Git commit
+  and ledger head hash), checks remote MD5s after upload, and transitions
+  `MEASURED -> PUBLISHED`. When the workspace is inside a DVC repository, the
+  list of published files goes to `published/<RUN>.json` and is registered in
+  DVC. Without a DVC repository that step does not run, and the result says so.
 
 `amplisentinel clean <RUN>`:
   Runs strictly in `PUBLISHED`, re-checks remote MD5s against the published
@@ -13,6 +15,9 @@
   `runs/<RUN>/work/`, records every deleted file with its hash in the ledger,
   and transitions `PUBLISHED -> CLEANED`. Links are removed without touching the
   file they point to, so the researcher's own files (`samplesheet`) stay.
+  Refused, with nothing deleted, when `fastq/` holds a file that `fetch` did not
+  verify (no other copy of it is known) or when a result is only a link to a
+  file in the folders that would be deleted.
 """
 
 from __future__ import annotations
@@ -32,12 +37,14 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
-from .ext import Runner, ToolError, call, subprocess_runner
+from .ext import Runner, ToolError, call, subprocess_runner, tool_version
 from .ledger import git_commit
+from .locks import one_command_per_run
 from .run import pipeline_of, settings
 from .workspace import Workspace
 
 DRIVE_RW_REMOTE = "gdrive_rw"
+CLEANED_FOLDERS = ("fastq", "work")
 
 
 class PublishRefused(Exception):
@@ -45,7 +52,7 @@ class PublishRefused(Exception):
 
 
 class CleanRefused(Exception):
-    """Clean was refused. No local files were deleted."""
+    """Clean was refused. No local files were deleted, unless the message counts files already deleted."""
 
 
 def _collect_artifacts(
@@ -95,6 +102,15 @@ def _collect_artifacts(
     return items
 
 
+def _results_not_sent(ws: Workspace, run: str, items: list[tuple[Path, str]]) -> int:
+    """How many files of `results/` are not among the files to send. They stay on this computer."""
+    results = ws.root / "runs" / run / "results"
+    if not results.exists():
+        return 0
+    sent = {path.resolve() for path, _ in items}
+    return sum(1 for p in results.rglob("*") if p.is_file() and p.resolve() not in sent)
+
+
 def _write_ledger_slice(ws: Workspace, run: str, dest: Path) -> str:
     entries = [e for e in ws.ledger.entries() if (e.get("data") or {}).get("run") == run]
     text = "".join(json.dumps(e, ensure_ascii=False, sort_keys=True) + "\n" for e in entries)
@@ -118,6 +134,18 @@ def _list_remote_md5(ws: Workspace, run: str, remote_root: str, runner: Runner) 
     return out
 
 
+def _dvc_in_use(ws: Workspace, runner: Runner) -> bool:
+    """True inside a DVC repository that has a place to push to, False outside any DVC repository."""
+    if not any((folder / ".dvc").is_dir() for folder in (ws.root, *ws.root.parents)):
+        return False
+    if tool_version(["dvc", "version"], runner) is None:
+        raise PublishRefused("a pasta é um repositório DVC e o programa dvc não foi encontrado; nada foi enviado")
+    if runner(["dvc", "--cd", str(ws.root), "remote", "default"]).returncode != 0:
+        raise PublishRefused("o repositório DVC não tem destino padrão (`dvc remote default`); nada foi enviado")
+    return True
+
+
+@one_command_per_run(PublishRefused)
 def publish_run(
     ws: Workspace,
     run: str,
@@ -137,6 +165,10 @@ def publish_run(
         )
     if current != "MEASURED":
         raise PublishRefused(f"{run} está em {current}; publish só roda em MEASURED")
+    # Checked before the upload, so that a missing program or setting does not leave a copy sent and the run in BLOCKED.
+    if tool_version(["rclone", "version"], runner) is None:
+        raise PublishRefused("programa não encontrado neste computador: rclone; nada foi enviado")
+    with_dvc = _dvc_in_use(ws, runner)
 
     run_dir = ws.root / "runs" / run
     publish_dir = run_dir / "publish"
@@ -147,6 +179,7 @@ def publish_run(
     items = _collect_artifacts(ws, run, slice_path, rc.pipeline.publish)
     if not items:
         raise PublishRefused(f"corrida {run}: nenhum artefato para publicar")
+    not_sent = _results_not_sent(ws, run, items)
 
     remote_root = f"{DRIVE_RW_REMOTE}:{ws.name}/{run}"
     staged: list[dict[str, Any]] = []
@@ -219,40 +252,35 @@ def publish_run(
             "manifest": {"path": str(manifest_path), "sha256": m_sha},
         }
 
-    bundle_index = publish_dir / "bundle.json"
-    bundle_sha = write_json_atomic(
-        bundle_index,
-        {"run": run, "remote_root": remote_root, "files": staged},
-    )
-    try:
-        call(
-            ws,
-            ["dvc", "add", str(bundle_index)],
-            version_argv=["dvc", "version"],
-            runner=runner,
-            context=ctx,
-        )
-        call(
-            ws,
-            ["dvc", "push", str(bundle_index.with_suffix(".json.dvc"))],
-            version_argv=["dvc", "version"],
-            runner=runner,
-            context=ctx,
-        )
-    except ToolError as exc:
-        ws.state.move(run, "BLOCKED")
-        return {
-            "run": run,
-            "state": "BLOCKED",
-            "reason": str(exc),
-            "error_log": exc.log,
+    dvc_info = None
+    if with_dvc:
+        # Not in runs/, which is usually ignored by git: DVC refuses a .dvc file that git ignores.
+        rel = f"published/{run}.json"
+        bundle_index = ws.root / rel
+        bundle_index.parent.mkdir(parents=True, exist_ok=True)
+        bundle_sha = write_json_atomic(bundle_index, {"run": run, "remote_root": remote_root, "files": staged})
+        try:
+            for args in (["add", rel], ["push", f"{rel}.dvc"]):
+                call(
+                    ws,
+                    ["dvc", "--cd", str(ws.root), *args],
+                    version_argv=["dvc", "version"],
+                    runner=runner,
+                    context=ctx,
+                )
+        except ToolError as exc:
+            ws.state.move(run, "BLOCKED")
+            return {
+                "run": run,
+                "state": "BLOCKED",
+                "reason": str(exc),
+                "error_log": exc.log,
+            }
+        dvc_file = ws.root / f"{rel}.dvc"
+        dvc_info = {
+            "bundle": {"path": str(bundle_index), "sha256": bundle_sha},
+            "dvc_file": {"path": str(dvc_file), "sha256": sha256_file(dvc_file)} if dvc_file.exists() else None,
         }
-
-    dvc_file = bundle_index.with_suffix(".json.dvc")
-    dvc_info = {
-        "bundle": {"path": str(bundle_index), "sha256": bundle_sha},
-        "dvc_file": {"path": str(dvc_file), "sha256": sha256_file(dvc_file)} if dvc_file.exists() else None,
-    }
 
     metrics_path = ws.metrics_dir / f"{run}.json"
     numeric_metrics: dict[str, float] = {}
@@ -294,6 +322,7 @@ def publish_run(
         "dvc": dvc_info,
         "mlflow": mlflow_info,
         "files": staged,
+        "results_not_sent": not_sent,
     }
     m_sha = write_json_atomic(manifest_path, manifest)
     ws.ledger.append(
@@ -302,6 +331,7 @@ def publish_run(
             "run": run,
             "remote_root": remote_root,
             "files": len(staged),
+            "results_not_sent": not_sent,
             "manifest": {"path": str(manifest_path), "sha256": m_sha},
             "dvc": dvc_info,
             "mlflow": mlflow_info,
@@ -312,12 +342,67 @@ def publish_run(
         "run": run,
         "state": "PUBLISHED",
         "files": len(staged),
+        "results_not_sent": not_sent,
         "remote_root": remote_root,
         "manifest": {"path": str(manifest_path), "sha256": m_sha},
+        "dvc": dvc_info,
         "mlflow": mlflow_info,
     }
 
 
+def _files_to_delete(run_dir: Path) -> tuple[list[dict[str, Any]], int]:
+    """Every file in fastq/ and work/ with its hashes, and the number of links (their targets are kept)."""
+    files: list[dict[str, Any]] = []
+    links = 0
+    for name in CLEANED_FOLDERS:
+        for p in sorted((run_dir / name).rglob("*")):
+            if p.is_symlink():
+                links += 1
+            elif p.is_file():
+                files.append(
+                    {"path": str(p), "bytes": p.stat().st_size, "md5": md5_file(p), "sha256": sha256_file(p)}
+                )
+    return files, links
+
+
+def _without_known_copy(run_dir: Path, files: list[dict[str, Any]]) -> list[str]:
+    """Files that `fetch` did not download or verify against the public archive, so no other copy is known."""
+    manifest_path = run_dir / "fetch_manifest.json"
+    entries = json.loads(manifest_path.read_text(encoding="utf-8"))["files"] if manifest_path.exists() else []
+    own = {Path(e["location"]).resolve() for e in entries if e.get("source") == "samplesheet"}
+    # A file that was already in the folder has a public copy only when it equals the one ENA lists.
+    public = {
+        e["file"]: e.get("md5_expected" if e.get("source") == "local" else "md5_obtained")
+        for e in entries
+        if e.get("source") != "samplesheet"
+    }
+    fastq_dir = run_dir / "fastq"
+    out = []
+    for f in files:
+        path = Path(f["path"])
+        if path.resolve() in own:
+            out.append(f["path"])
+        elif path.is_relative_to(fastq_dir):
+            name = path.relative_to(fastq_dir).as_posix()
+            if public.get(name) != f["md5"] and name.removesuffix(".part") not in public.keys() - {name}:
+                out.append(f["path"])
+    return out
+
+
+def _results_that_are_links(run_dir: Path) -> list[str]:
+    """Links outside fastq/ and work/ whose file is inside them."""
+    doomed = [(run_dir / name).resolve() for name in CLEANED_FOLDERS]
+    out = []
+    for child in sorted(run_dir.iterdir()):
+        if child.name in CLEANED_FOLDERS:
+            continue
+        for p in [child, *(child.rglob("*") if child.is_dir() and not child.is_symlink() else [])]:
+            if p.is_symlink() and any(p.resolve().is_relative_to(d) for d in doomed):
+                out.append(str(p))
+    return out
+
+
+@one_command_per_run(CleanRefused)
 def clean_run(
     ws: Workspace,
     run: str,
@@ -365,29 +450,37 @@ def clean_run(
             f"corrida {run}: hash remoto divergente ou arquivo ausente ({len(mismatches)}); nada foi apagado"
         )
 
-    linked = [str(run_dir / f) for f in ("fastq", "work") if (run_dir / f).is_symlink()]
+    linked = [str(run_dir / f) for f in CLEANED_FOLDERS if (run_dir / f).is_symlink()]
     if linked:
         raise CleanRefused(f"corrida {run}: {linked} aponta para outra pasta; nada foi apagado")
 
-    deleted: list[dict[str, Any]] = []
-    links_removed = 0
-    for folder_name in ("fastq", "work"):
-        folder = run_dir / folder_name
-        if not folder.exists():
-            continue
-        for p in sorted(folder.rglob("*")):
-            if p.is_symlink():  # the file it points to is not deleted
-                links_removed += 1
-            elif p.is_file():
-                deleted.append(
-                    {
-                        "path": str(p),
-                        "bytes": p.stat().st_size,
-                        "md5": md5_file(p),
-                        "sha256": sha256_file(p),
-                    }
-                )
-        shutil.rmtree(folder)
+    results_linked = _results_that_are_links(run_dir)
+    if results_linked:
+        raise CleanRefused(
+            f"corrida {run}: {len(results_linked)} resultados são só links para fastq/ ou work/ "
+            f"(por exemplo {results_linked[0]}); nada foi apagado"
+        )
+    deleted, links_removed = _files_to_delete(run_dir)
+    unknown = _without_known_copy(run_dir, deleted)
+    if unknown:
+        raise CleanRefused(
+            f"corrida {run}: {len(unknown)} arquivos que o fetch não baixou nem conferiu, sem outra cópia conhecida "
+            f"(por exemplo {unknown[0]}); nada foi apagado"
+        )
+    try:
+        for folder_name in CLEANED_FOLDERS:
+            if (run_dir / folder_name).exists():
+                shutil.rmtree(run_dir / folder_name)
+    except OSError as exc:
+        gone = [f for f in deleted if not Path(f["path"]).exists()]
+        ws.ledger.append(
+            "error",
+            {"run": run, "stage": "clean", "reason": f"{type(exc).__name__}: {exc}", "deleted_files": gone},
+        )
+        raise CleanRefused(
+            f"corrida {run}: {type(exc).__name__}: {exc}; {len(gone)} de {len(deleted)} arquivos já apagados, "
+            "listados no ledger"
+        ) from None
 
     clean_manifest_path = run_dir / "clean_manifest.json"
     cm_sha = write_json_atomic(

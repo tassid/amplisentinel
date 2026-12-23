@@ -113,7 +113,7 @@ def test_partial_perm_fast_trace_matches_naive_slicing() -> None:
     for pidx in perm_list:
         G_p = G_res[np.ix_(pidx, pidx)]
         c_p = float(np.trace(Px @ G_p))
-        r_p = float(np.trace(G_p) - c_p)
+        r_p = float(np.trace(Mz @ G_p) - c_p)
         if (c_p / df_x) / (r_p / df_r) >= f_obs - 1e-12:
             ge += 1
     p_ref = (1 + ge) / (1 + len(perm_list))

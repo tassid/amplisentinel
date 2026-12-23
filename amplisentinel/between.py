@@ -22,8 +22,9 @@ import pandas as pd
 
 from .common import (
     load_distance_matrix,
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -266,7 +267,7 @@ def sequential_permanova(
                     "ss": round(float(ss_obs[i]), 6),
                     "R2": round(r2_obs[i], 6),
                     "pseudo_F": round(float(f_obs[i]), 6),
-                    "p_value": round(p_val, 6),
+                    "p_value": round_p(p_val, 6),
                     "permutations": permutations,
                     "testable": True,
                 }
@@ -388,7 +389,7 @@ def run_between(
     if permutations < 1:
         raise BetweenRefused("permutations precisa ser >= 1")
 
-    meta_df = read_tsv(metadata_path, BetweenRefused)
+    meta_df = read_metadata(metadata_path, BetweenRefused)
     if meta_df.empty:
         raise BetweenRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta_df.columns), meta_df.columns[0])
@@ -412,12 +413,13 @@ def run_between(
 
     results: dict[str, dict[str, Any]] = {}
     for label, col in (("study", study_col), ("diagnosis", diagnosis_col)):
-        grouping = aligned[col].astype(str)
+        has_value = ~_is_missing_series(aligned[col])
+        grouping = aligned.loc[has_value, col].astype(str)
         n_groups = int(grouping.nunique())
         if n_groups < 2:
             raise BetweenRefused(f"coluna '{col}' precisa de pelo menos 2 grupos distintos")
         f_val, p_val, n_samples, n_groups = _single_factor_permanova(
-            dm.data,
+            dm.data[np.ix_(has_value, has_value)],
             grouping.to_numpy(),
             permutations=permutations,
             seed=seed,
@@ -428,10 +430,11 @@ def run_between(
             "column": col,
             "groups": n_groups,
             "sample_size": n_samples,
+            "dropped_samples": list(aligned.index[~has_value]),
             "permutations": perms,
             "pseudo_F": round(f_val, 6),
             "R2": round(r2, 6),
-            "p_value": round(p_val, 6),
+            "p_value": round_p(p_val, 6),
         }
 
     stratified_result: dict[str, Any] | None = None

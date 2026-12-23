@@ -151,7 +151,7 @@ def run_source_track(
     source_value: str = "source",
     sink_value: str = "sink",
     source_smoothing: float = 1e-6,
-    max_iter: int = 200,
+    max_iter: int = 10_000,
     tol: float = 1e-7,
     bootstraps: int = 50,
     seed: int = 42,
@@ -218,6 +218,12 @@ def run_source_track(
     n_features = all_mat.shape[0]
     if n_features < 2:
         raise SourceTrackRefused("tabela precisa de pelo menos 2 features")
+
+    if bootstraps > 0 and not np.all(all_mat.to_numpy() == np.round(all_mat.to_numpy())):
+        raise SourceTrackRefused(
+            "bootstrap reamostra leituras e exige contagens inteiras; a tabela tem valores fracionários "
+            "(use a tabela de contagens ou bootstraps=0)"
+        )
 
     # Build smoothed relative abundance profiles per known source + uniform Unknown
     profiles: list[np.ndarray] = []
@@ -287,7 +293,7 @@ def run_source_track(
             tot_b = float(x_b.sum())
             if tot_b <= 0.0:
                 continue
-            n_draw = max(10, min(int(round(tot_b)), 1_000_000))  # noqa: RUF046
+            n_draw = int(tot_b)
             obs_b = x_b / tot_b
             pending_rows.extend(rng.multinomial(n_draw, obs_b) for _ in range(bootstraps))
             pending_owners.append(s_pos)

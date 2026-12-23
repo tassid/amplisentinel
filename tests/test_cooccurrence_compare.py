@@ -120,3 +120,23 @@ def test_cooccurrence_compare_refusals(tmp_path):
         cooccurrence.run_cooccurrence_compare(
             ws, table_path=tbl_p, metadata_path=meta_p, permutations=5,
         )
+
+
+def test_eigenvector_centrality_is_exact_for_star_chain_and_tied_parts():
+    star = np.zeros((5, 5))
+    star[0, 1:] = star[1:, 0] = 1.0
+    # A star with 4 leaves: 1/sqrt(2) in the middle and 1/sqrt(8) in each leaf
+    want = [0.5**0.5] + [0.125**0.5] * 4
+    assert cooccurrence._eigenvector_centrality(star) == pytest.approx(want, abs=1e-12)
+
+    chain = np.zeros((5, 5))
+    for i, w in enumerate((0.9, 0.8, 0.7)):
+        chain[i, i + 1] = chain[i + 1, i] = w
+    got = cooccurrence._eigenvector_centrality(chain)
+    assert chain @ got == pytest.approx(np.linalg.eigvalsh(chain)[-1] * got, abs=1e-12)
+    assert got[4] == 0.0
+
+    pairs = np.zeros((5, 5))
+    pairs[0, 1] = pairs[1, 0] = pairs[2, 3] = pairs[3, 2] = 0.8
+    assert cooccurrence._eigenvector_centrality(pairs) == pytest.approx([0.5, 0.5, 0.5, 0.5, 0.0], abs=1e-12)
+    assert not cooccurrence._eigenvector_centrality(np.zeros((3, 3))).any()

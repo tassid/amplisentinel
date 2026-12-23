@@ -214,3 +214,22 @@ def test_mcp_tool(tmp_path):
             await srv.call_tool("analysis_steps", {"run": "NOPE"})
 
     asyncio.run(go())
+
+
+# One output of each kind, with the folders of the output lists in the tests of nf-core/mag 5.0.0 and 5.5.0.
+MAG_OUTPUTS = {
+    "limpeza": ("QC_shortreads/trimmomatic/s1/s1_trimmomatic_trim.log", "QC_longreads/NanoPlot/s1/raw_NanoStats.txt"),
+    "genomas": ("GenomeBinning/SemiBin2/bins/MEGAHIT-SemiBin2-s1_0.fa.gz",),
+    "funcao": ("Annotation/Prodigal/MEGAHIT/s1/MEGAHIT-s1_prodigal.faa.gz",
+               "Annotation/Prokka/MEGAHIT/MEGAHIT-MetaBAT2-s1.1/MEGAHIT-MetaBAT2-s1.1.faa"),
+}
+
+
+@pytest.mark.parametrize("step", steps.METAGENOME, ids=lambda s: s.id)
+def test_metagenome_steps_find_the_files_of_the_pipeline(tmp_path, step):
+    for rel in MAG_OUTPUTS.get(step.id, ()):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+        found = steps._file_records(tmp_path, step.files, tmp_path)
+        assert rel in {r["path"] for r in found}, rel

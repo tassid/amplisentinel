@@ -21,9 +21,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .choices import COMPOSITIONAL_ZERO_METHODS as ZERO_METHODS
 from .common import (
     check_header_labels,
-    read_tsv,
+    read_labeled_tsv,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -31,8 +32,6 @@ from .common import (
     write_text_atomic,
 )
 from .workspace import Workspace
-
-ZERO_METHODS = ("pseudocount", "multi_replace")
 
 
 class CompositionalRefused(Exception):
@@ -43,11 +42,15 @@ def load_feature_table(
     table_path: Path,
     *,
     samples_as_rows: bool = False,
+    allow_negative: bool = False,
 ) -> pd.DataFrame:
-    """Load a TSV feature table as (taxa x samples) float DataFrame."""
+    """Load a TSV feature table as (taxa x samples) float DataFrame.
+
+    `allow_negative` is for a table that already went through the CLR, where negative values are normal.
+    """
     if not table_path.exists():
         raise CompositionalRefused(f"tabela de abundância não encontrada: {table_path}")
-    df = read_tsv(table_path, CompositionalRefused, index_col=0)
+    df = read_labeled_tsv(table_path, CompositionalRefused, index=True)
     if df.empty or df.shape[1] == 0:
         raise CompositionalRefused("tabela de abundância vazia")
     # pandas silently renames repeated ("S1" -> "S1.1") and empty ("" -> "Unnamed: N")
@@ -70,7 +73,7 @@ def load_feature_table(
         raise CompositionalRefused("tabela contém valores NaN; limpe ou substitua antes do CLR")
     if not np.isfinite(numeric.to_numpy()).all():
         raise CompositionalRefused("tabela contém valores infinitos")
-    if (numeric.to_numpy() < 0).any():
+    if not allow_negative and (numeric.to_numpy() < 0).any():
         raise CompositionalRefused("tabela contém valores negativos")
     return numeric
 

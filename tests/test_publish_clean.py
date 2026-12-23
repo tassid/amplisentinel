@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from amplisentinel import publish
+from amplisentinel import publish, ui
 from amplisentinel.cli import main
 from amplisentinel.ext import CallResult
 from amplisentinel.workspace import Workspace
@@ -49,11 +49,17 @@ class FakePublishTools:
         if argv[0] == "dvc":
             if argv[1] == "version":
                 return CallResult(0, b"3.55.0\n", b"")
-            if argv[1] == "add":
-                target = Path(argv[2])
+            if argv[3] == "add":
+                target = Path(argv[2], argv[4])
                 target.with_suffix(target.suffix + ".dvc").write_text("outs: []\n", encoding="utf-8")
             return CallResult(0, b"", b"")
         raise AssertionError(f"unexpected call: {argv}")
+
+
+def _fetch_manifest(run_dir: Path, source: str, expected: str) -> None:
+    fq = run_dir / "fastq" / "SRR1_1.fastq.gz"
+    entry = {"file": fq.name, "source": source, "location": str(fq), "md5_expected": expected, "md5_obtained": _md5(fq.read_bytes())}
+    (run_dir / "fetch_manifest.json").write_text(json.dumps({"files": [entry]}), encoding="utf-8")
 
 
 def _measured_ws(tmp_path: Path) -> Workspace:
@@ -68,6 +74,7 @@ def _measured_ws(tmp_path: Path) -> Workspace:
     run_dir = ws.root / "runs" / "P1"
     (run_dir / "fastq").mkdir(parents=True)
     (run_dir / "fastq" / "SRR1_1.fastq.gz").write_bytes(b"fq-data-1")
+    _fetch_manifest(run_dir, "ena", _md5(b"fq-data-1"))
     (run_dir / "work" / "tmp").mkdir(parents=True)
     (run_dir / "work" / "tmp" / "intermediate.bin").write_bytes(b"work-bytes")
     (run_dir / "results" / "qiime2").mkdir(parents=True)
@@ -124,3 +131,123 @@ def test_publish_and_clean_verify_remote_hashes_and_record_mlflow(tmp_path):
     cleaned_ev = [e for e in ws.ledger.entries() if e["event"] == "cleaned"][-1]
     assert cleaned_ev["data"]["deleted_count"] == 2
     assert ws.ledger.verify().ok
+
+
+def test_publish_tells_how_many_result_files_were_not_sent(tmp_path, capsys, monkeypatch):
+    ws = _measured_ws(tmp_path)
+    results = ws.root / "runs" / "P1" / "results"
+    (results / "bins").mkdir()
+    (results / "bins" / "one.fa.gz").write_bytes(b"bin")
+    (results / "summary.tsv").write_text("a\n", encoding="utf-8")
+    ws.runs_file.write_text(
+        "runs:\n  P1:\n    region: V4\n    pipeline:\n      publish: ['*.tsv']\n", encoding="utf-8"
+    )
+    tools = FakePublishTools()
+    original = publish.publish_run
+    monkeypatch.setattr(publish, "publish_run", lambda ws, run: original(ws, run, runner=tools))
+    assert main(["-w", str(ws.root), "publish", "P1"]) == 0
+    assert "arquivos de results/ não enviados: 1 (continuam neste computador" in capsys.readouterr().out
+    event = [e for e in ws.ledger.entries() if e["event"] == "published"][-1]
+    assert event["data"]["results_not_sent"] == 1
+    assert (results / "bins" / "one.fa.gz").exists() and "artifacts/results/summary.tsv" in tools.remote
+
+
+def _published_ws(tmp_path: Path) -> tuple[Workspace, FakePublishTools, Path]:
+    ws, tools = _measured_ws(tmp_path), FakePublishTools()
+    assert publish.publish_run(ws, "P1", runner=tools)["state"] == "PUBLISHED"
+    return ws, tools, ws.root / "runs" / "P1"
+
+
+def _refused_and_kept(ws: Workspace, tools: FakePublishTools, run_dir: Path, match: str) -> None:
+    before = {p: p.is_symlink() or p.read_bytes() for p in run_dir.rglob("*") if not p.is_dir()}
+    with pytest.raises(publish.CleanRefused, match=match):
+        publish.clean_run(ws, "P1", runner=tools)
+    assert {p: p.is_symlink() or p.read_bytes() for p in run_dir.rglob("*") if not p.is_dir()} == before
+    assert ws.state.get("P1") == "PUBLISHED"
+
+
+def test_clean_keeps_fastq_that_have_no_other_known_copy(tmp_path):
+    ws, tools, run_dir = _published_ws(tmp_path)
+    extra = run_dir / "fastq" / "my_own_sample.fastq.gz"
+    extra.write_bytes(b"only copy")
+    _refused_and_kept(ws, tools, run_dir, "my_own_sample")
+    extra.unlink()
+
+    fq = run_dir / "fastq" / "SRR1_1.fastq.gz"
+    fq.write_bytes(b"changed after fetch")
+    _refused_and_kept(ws, tools, run_dir, "SRR1_1")
+    fq.write_bytes(b"fq-data-1")
+
+    _fetch_manifest(run_dir, "samplesheet", _md5(b"fq-data-1"))  # the sample sheet points into the run folder
+    _refused_and_kept(ws, tools, run_dir, "SRR1_1")
+    _fetch_manifest(run_dir, "local", "0" * 32)  # was there before fetch and differs from ENA
+    _refused_and_kept(ws, tools, run_dir, "SRR1_1")
+
+    _fetch_manifest(run_dir, "local", _md5(b"fq-data-1"))
+    (run_dir / "fastq" / "SRR1_1.fastq.gz.part").write_bytes(b"fq-")
+    assert publish.clean_run(ws, "P1", runner=tools)["deleted_count"] == 3
+
+
+def test_clean_refuses_when_a_result_is_only_a_link_into_work(tmp_path):
+    ws, tools, run_dir = _published_ws(tmp_path)
+    (run_dir / "results" / "counts.tsv").symlink_to(run_dir / "work" / "tmp" / "intermediate.bin")
+    _refused_and_kept(ws, tools, run_dir, "counts.tsv")
+
+
+def test_clean_that_stops_halfway_records_what_was_deleted(tmp_path, monkeypatch):
+    ws, tools, _run_dir = _published_ws(tmp_path)
+    real = publish.shutil.rmtree
+
+    def rmtree(path):
+        if Path(path).name == "work":
+            raise PermissionError(13, "Permission denied", str(path))
+        real(path)
+
+    monkeypatch.setattr(publish.shutil, "rmtree", rmtree)
+    with pytest.raises(publish.CleanRefused, match="1 de 2 arquivos"):
+        publish.clean_run(ws, "P1", runner=tools)
+    error = [e for e in ws.ledger.entries() if e["event"] == "error"][-1]["data"]
+    assert [Path(f["path"]).name for f in error["deleted_files"]] == ["SRR1_1.fastq.gz"]
+    monkeypatch.undo()
+    assert publish.clean_run(ws, "P1", runner=tools)["state"] == "CLEANED"
+
+
+def test_publish_checks_its_programs_before_anything_is_sent(tmp_path):
+    ws, tools = _measured_ws(tmp_path), FakePublishTools()
+    missing = {"rclone"}
+
+    def runner(argv):
+        if argv[0] in missing or "default" in missing.intersection(argv):
+            return CallResult(1, b"", b"not found")
+        return tools(argv)
+
+    with pytest.raises(publish.PublishRefused, match="rclone"):
+        publish.publish_run(ws, "P1", runner=runner)
+    (ws.root / ".dvc").mkdir()
+    for name, text in (("dvc", "programa dvc"), ("default", "destino padrão")):
+        missing = {name}
+        with pytest.raises(publish.PublishRefused, match=text):
+            publish.publish_run(ws, "P1", runner=runner)
+    assert tools.remote == {} and ws.state.get("P1") == "MEASURED"
+
+    missing = set()
+    res = publish.publish_run(ws, "P1", runner=runner)
+    assert res["state"] == "PUBLISHED" and (ws.root / "published" / "P1.json.dvc").exists()
+    assert res["dvc"]["dvc_file"]["path"] == str(ws.root / "published" / "P1.json.dvc")
+
+
+def test_publish_outside_a_dvc_repository_does_not_need_dvc(tmp_path):
+    ws, tools = _measured_ws(tmp_path), FakePublishTools()
+    res = publish.publish_run(ws, "P1", runner=tools)
+    assert res["state"] == "PUBLISHED" and res["dvc"] is None
+    assert not any(c[0] == "dvc" for c in tools.calls)
+
+
+def test_published_and_cleaned_are_not_set_by_hand(tmp_path, capsys):
+    ws = _measured_ws(tmp_path)
+    for to in ("PUBLISHED", "cleaned"):
+        assert main(["-w", str(ws.root), "move", "P1", to]) == 2
+    assert "amplisentinel publish P1" in capsys.readouterr().err
+    assert ws.state.get("P1") == "MEASURED"
+    with pytest.raises(ui.UiRefused):
+        ui.build_args(ws, "move", {"run": "P1", "to": "PUBLISHED"})

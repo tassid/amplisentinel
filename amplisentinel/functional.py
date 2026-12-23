@@ -27,11 +27,15 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
+from .choices import FUNCTIONAL_FUNC_MODES as FUNC_MODES
 from .common import (
     input_file_error_message,
-    read_tsv,
+    read_labeled_tsv,
+    read_metadata,
     refuse_duplicate_ids,
     require_finite,
+    round_p,
+    round_value,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -39,8 +43,6 @@ from .common import (
     write_text_atomic,
 )
 from .workspace import Workspace
-
-FUNC_MODES = ("picrust2", "humann", "amr")
 
 BUILTIN_PANELS: dict[str, dict[str, str]] = {
     "nitrogen_cycle": {
@@ -63,7 +65,7 @@ def _read_tsv(path: Path) -> pd.DataFrame:
     if not path.exists():
         raise FunctionalRefused(f"arquivo não encontrado: {path}")
     try:
-        return read_tsv(path, FunctionalRefused, compression="infer")
+        return read_labeled_tsv(path, FunctionalRefused, compression="infer")
     except (gzip.BadGzipFile, EOFError, OSError) as exc:
         raise FunctionalRefused(f"arquivo compactado inválido ({exc}): {path}") from None
 
@@ -110,6 +112,7 @@ def _summarize_nsti(
     if df.shape[1] < 2:
         raise FunctionalRefused("arquivo weighted_nsti precisa de pelo menos 2 colunas (sample, weighted_NSTI)")
     s_col = df.columns[0]
+    refuse_duplicate_ids(df[s_col], FunctionalRefused)
     v_col = next((c for c in df.columns[1:] if "nsti" in str(c).lower()), df.columns[1])
     vals = pd.to_numeric(df[v_col], errors="coerce").dropna()
     if vals.empty:
@@ -135,7 +138,7 @@ def _summarize_nsti(
     if metadata_path is not None and group_col is not None:
         if not metadata_path.exists():
             raise FunctionalRefused(f"metadados não encontrados: {metadata_path}")
-        meta = read_tsv(metadata_path, FunctionalRefused)
+        meta = read_metadata(metadata_path, FunctionalRefused)
         if meta.empty:
             raise FunctionalRefused(f"arquivo vazio: {metadata_path}")
         id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta.columns), meta.columns[0])
@@ -160,7 +163,7 @@ def _summarize_nsti(
                         "group_col": group_col,
                         "samples": len(common_v),
                         "kruskal_H": round(float(kw.statistic), 6),
-                        "kruskal_p_value": round(float(kw.pvalue), 6),
+                        "kruskal_p_value": round_p(float(kw.pvalue), 6),
                         "medians_by_group": {g: round(float(np.median(a)), 6) for g, a in zip(groups, arrays)},
                     }
     return out
@@ -279,8 +282,21 @@ def run_functional(
     if num_df.isna().all().any():
         bad_cols = [c for c in sample_cols if num_df[c].isna().all()]
         raise FunctionalRefused(f"colunas não numéricas na tabela funcional: {bad_cols}")
+    empty = num_df.isna()
+    for col in sample_cols:
+        text = df[col][empty[col] & df[col].notna()]
+        if len(text):
+            raise FunctionalRefused(
+                f"valor que não é número na tabela funcional: amostra {col}, "
+                f"{df[id_col][text.index[0]]} = {text.iloc[0]!r}"
+            )
     num_df = num_df.fillna(0.0)
     num_df.index = df[id_col]
+    # HUMAnN writes the community total ("PWY-1") and the same amount again per species ("PWY-1|g__X.s__y").
+    # With both in the file only the totals are counted.
+    ids = set(num_df.index)
+    by_species = [("|" in i and i.split("|", 1)[0] in ids) for i in num_df.index]
+    num_df = num_df[[not b for b in by_species]]
 
     mat = num_df.to_numpy(dtype=float)
     n_features, n_samples = mat.shape
@@ -306,9 +322,9 @@ def run_functional(
                         "detected": True,
                         "prevalence": round(prev, 4),
                         "samples_present": int(np.sum(sub > 0)),
-                        "total_abundance": round(float(sub.sum()), 4),
-                        "median_abundance": round(float(np.median(sub)), 4),
-                        "max_abundance": round(float(np.max(sub)), 4),
+                        "total_abundance": round_value(float(sub.sum())),
+                        "median_abundance": round_value(float(np.median(sub))),
+                        "max_abundance": round_value(float(np.max(sub))),
                     }
                 )
             else:
@@ -349,9 +365,11 @@ def run_functional(
         "features_total": int(n_features),
         "features_nonzero": nonzero_features,
         "samples_count": int(n_samples),
-        "sample_sum_min": round(float(sample_sums.min()), 4),
-        "sample_sum_median": round(float(np.median(sample_sums)), 4),
-        "sample_sum_max": round(float(sample_sums.max()), 4),
+        "species_rows_not_counted": sum(by_species),
+        "empty_cells_read_as_zero": int(empty.to_numpy().sum()),
+        "sample_sum_min": round_value(float(sample_sums.min())),
+        "sample_sum_median": round_value(float(np.median(sample_sums))),
+        "sample_sum_max": round_value(float(sample_sums.max())),
         "panel": panel,
         "panel_features_queried": len(panel_rows),
         "panel_features_detected": sum(1 for r in panel_rows if r["detected"]),

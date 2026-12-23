@@ -24,7 +24,7 @@
    `conda env export --no-builds`.
 5. Executes Nextflow with `-r <release>`, `-profile <docker|podman>`, `-resume`,
    `-with-trace`, `-with-report`, `-with-timeline`, and
-   process events sent to `http://127.0.0.1:<port>/events?run=<RUN>`, through the
+   process events sent to `http://127.0.0.1:<port>/events?run=<RUN>&project=<KEY>`, through the
    nf-weblog plugin (Nextflow 25.10 or later) or `-with-weblog` (older versions).
 6. Success keeps the run in `PROCESSING` until `amplisentinel measure` (Stage 5).
    Any Nextflow or required-tool failure transitions `PROCESSING -> BLOCKED`
@@ -39,6 +39,7 @@ import io
 import json
 import os
 import re
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -49,10 +50,11 @@ from urllib.parse import quote
 import yaml
 
 from . import inventory as inv
-from .common import log_mlflow_run
+from .common import log_mlflow_run, replacing, space_in_folder
 from .ext import Runner, ToolError, call, make_subprocess_runner, subprocess_runner
+from .locks import one_command_per_run
 from .runs import AMPLISEQ, ConfigError, PipelineConfig, RunConfig
-from .samplesheet import changed_since_fetch
+from .samplesheet import changed_since_fetch, rows_now
 from .workspace import Workspace
 
 DEFAULT_AMPLISEQ_RELEASE = "3.1.0"
@@ -141,6 +143,23 @@ def render_resources_config(cfg: RunSettings) -> str | None:
     )
 
 
+def project_key(ws: Workspace) -> str:
+    """Tells the event receiver of one project from that of another on the same port."""
+    return hashlib.sha256(str(ws.root).encode("utf-8")).hexdigest()[:16]
+
+
+def nextflow_folders(ws: Workspace, run: str, environ: Mapping[str, str]) -> dict[str, str]:
+    """Environment that gives each run its own `-resume` history.
+
+    Nextflow keeps the history in `.nextflow` of the folder where it was started, and `-resume` takes the last
+    run in it. Two runs started in one folder would then share a session: the second stops because the session
+    is locked. The same run started from another folder would compute everything again.
+    """
+    base = environ.get("NXF_CACHE_DIR", "").strip()  # declared when the disk of the project cannot lock files
+    cache = Path(base).absolute() / project_key(ws) / run if base else ws.root / "runs" / run / ".nextflow"
+    return {"NXF_CACHE_DIR": str(cache), "NXF_WORK": str(ws.root / "runs" / run / "work")}
+
+
 def weblog_setup(
     nextflow_version: str | None, url: str, config_path: Path, environ: Mapping[str, str]
 ) -> tuple[list[str], dict[str, str]]:
@@ -174,10 +193,8 @@ def _sha256_file(path: Path) -> str:
 
 
 def _write_text_atomic(path: Path, text: str) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    with replacing(path) as tmp:
+        tmp.write_text(text, encoding="utf-8")
     return _sha256_file(path)
 
 
@@ -215,7 +232,7 @@ def _load_manifest(ws: Workspace, run: str) -> dict[str, Any]:
     return manifest
 
 
-def _own_rows(ws: Workspace, run: str) -> list[dict[str, str]]:
+def _own_rows(ws: Workspace, run: str, samplesheet: str) -> list[dict[str, str]]:
     """Rows of the researcher's sample sheet, as checked by `fetch`."""
     manifest = _load_manifest(ws, run)
     if manifest.get("source") != "samplesheet" or not manifest.get("rows"):
@@ -224,7 +241,7 @@ def _own_rows(ws: Workspace, run: str) -> list[dict[str, str]]:
         )
     if manifest.get("problems"):
         raise RunRefused(f"corrida {run}: o último fetch terminou com problemas em fetch_manifest.json")
-    return [{**row, "run": run} for row in manifest["rows"]]
+    return [{**row, "run": run} for row in rows_now(ws.root, samplesheet, manifest)]
 
 
 def _accession_rows(ws: Workspace, run: str, rc: RunConfig) -> list[dict[str, str]]:
@@ -264,7 +281,7 @@ def _accession_rows(ws: Workspace, run: str, rc: RunConfig) -> list[dict[str, st
 
 
 def input_rows(ws: Workspace, run: str, rc: RunConfig) -> list[dict[str, str]]:
-    return _own_rows(ws, run) if rc.samplesheet else _accession_rows(ws, run, rc)
+    return _own_rows(ws, run, rc.samplesheet) if rc.samplesheet else _accession_rows(ws, run, rc)
 
 
 def _load_samplesheet_rows(ws: Workspace, run: str, rc: RunConfig) -> tuple[list[dict[str, str]], bool]:
@@ -631,6 +648,22 @@ def pipeline_of(rc: RunConfig, cfg: RunSettings) -> tuple[str, str]:
     return rc.pipeline.name, rc.pipeline.release or cfg.ampliseq_release
 
 
+def _refuse_spaces(ws: Workspace, run: str, pipeline: str, rows: list[dict[str, str]]) -> None:
+    """Say it before anything runs: the pipeline would stop with a regular expression as the message."""
+    if not pipeline.startswith("nf-core/"):
+        return
+    notice = space_in_folder(ws.root)
+    if notice:
+        raise RunRefused(f"corrida {run}: {notice}")
+    for row in rows:
+        for column in ("fastq_1", "fastq_2"):
+            name = Path(row.get(column) or "").name
+            if re.search(r"\s", name):
+                raise RunRefused(
+                    f"corrida {run}: arquivo FASTQ com espaço no nome: {name}; os pipelines nf-core não aceitam"
+                )
+
+
 def _refuse_other_pipeline(run: str, manifest_path: Path, name: str) -> None:
     """Outputs of two pipelines in the same results/ could not be told apart."""
     if not manifest_path.is_file():
@@ -670,6 +703,7 @@ def _file_info(path: Path) -> dict | None:
     return {"path": str(path), "sha256": _sha256_file(path)}
 
 
+@one_command_per_run(RunRefused)
 def run_pipeline(
     ws: Workspace,
     run: str,
@@ -709,6 +743,7 @@ def run_pipeline(
         rows = input_rows(ws, run, rc)
         sheet_name, sheet_text = f"samplesheet.{pipeline.sheet_format}", render_columns(rows, pipeline)
 
+    _refuse_spaces(ws, run, name, rows)
     if rc.samplesheet:
         changed = changed_since_fetch(ws.root, rc.samplesheet, _load_manifest(ws, run))
         if changed:
@@ -753,12 +788,10 @@ def run_pipeline(
     if current == "MD5_OK":
         ws.state.move(run, "PROCESSING")
 
-    env_map = os.environ if environ is None else environ
-    effective_runner = (
-        make_subprocess_runner(env_map)
-        if runner is subprocess_runner and environ is not None
-        else runner
-    )
+    env_map = dict(os.environ if environ is None else environ)
+    folders_env = nextflow_folders(ws, run, env_map)
+    env_map.update(folders_env)
+    effective_runner = make_subprocess_runner(env_map) if runner is subprocess_runner else runner
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     nf_log = files_dir / f"nextflow-{stamp}.log"
     trace_path = info_dir / f"trace-{stamp}.txt"
@@ -782,7 +815,7 @@ def run_pipeline(
         )
         weblog_argv, weblog_env = weblog_setup(
             env_data["nextflow_version"],
-            f"http://127.0.0.1:{cfg.weblog_port}/events?run={quote(run)}",
+            f"http://127.0.0.1:{cfg.weblog_port}/events?run={quote(run)}&project={project_key(ws)}",
             files_dir / "weblog.config",
             env_map,
         )
@@ -816,6 +849,8 @@ def run_pipeline(
         ]
         call(ws, argv, version_argv=["nextflow", "-version"], runner=nextflow_runner, context={"run": run})
     except ToolError as exc:
+        # The step that stopped is named in Nextflow's own log. A full disk leaves the oddest messages there.
+        at_failure = {"nextflow_log": _file_info(nf_log), "disk_free_bytes": shutil.disk_usage(ws.root).free}
         manifest = {
             "run": run,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -826,6 +861,7 @@ def run_pipeline(
             "resources": resources_info,
             "outdir": str(outdir),
             "error_log": exc.log,
+            **at_failure,
         }
         m_sha = _write_json_atomic(manifest_path, manifest)
         ws.ledger.append(
@@ -835,6 +871,7 @@ def run_pipeline(
                 "result": "BLOCKED",
                 "manifest": {"path": str(manifest_path), "sha256": m_sha},
                 "error_log": exc.log,
+                **at_failure,
             },
         )
         ws.state.move(run, "BLOCKED")
@@ -847,6 +884,7 @@ def run_pipeline(
             "manifest": {"path": str(manifest_path), "sha256": m_sha},
             "error_log": exc.log,
             "error": str(exc),
+            **at_failure,
         }
 
     post_digests = _local_image_digests(ws, run, cfg.container_engine, runner)
@@ -866,7 +904,7 @@ def run_pipeline(
         "container_engine": cfg.container_engine,
         "result": "PROCESSING",
         "command": argv,
-        "nextflow_env": weblog_env,
+        "nextflow_env": {**folders_env, **weblog_env},
         "samplesheet": samplesheet_info,
         "params": params_info,
         "resources": resources_info,

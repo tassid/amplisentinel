@@ -17,6 +17,7 @@ from typing import Any
 
 from . import queries as q
 from . import steps
+from .watch import watch_report
 from .workspace import Workspace
 
 INSTRUCTIONS = """You are the AmpliSentinel interface for ONE research project: {name}.
@@ -65,6 +66,11 @@ def build_server(ws: Workspace):
     def analysis_steps(run: str | None = None) -> dict[str, Any]:
         return guarded(steps.steps_report, run)
 
+    @server.tool(annotations=ro, description="Folders that `amplisentinel watch` looks at, the last look, the files listed by run, "
+                 "what was checked or collected automatically, and problems repeated literally.")
+    def watch_status() -> dict[str, Any]:
+        return watch_report(ws)
+
     @server.tool(annotations=ro, description="Recorded metrics of one sequencing run, with the researcher's rules file.")
     def run_metrics(run: str) -> dict[str, Any]:
         return guarded(q.run_metrics, run)
@@ -81,7 +87,7 @@ def build_server(ws: Workspace):
     def ledger_verify() -> dict[str, Any]:
         return q.ledger_verify(ws)
 
-    @server.tool(annotations=ro, description="Error events from the ledger, optionally for one run, repeated literally.")
+    @server.tool(annotations=ro, description="Error events from the ledger, optionally for one run, repeated literally. For one run, also the errors that Nextflow wrote in the pipeline log.")
     def errors(run: str | None = None) -> dict[str, Any]:
         return guarded(q.errors, run)
 

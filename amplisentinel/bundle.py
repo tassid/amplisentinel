@@ -167,6 +167,17 @@ _BIBTEX_CATALOG: dict[str, str] = {
         "  doi = {10.1038/s41587-020-0548-6}\n"
         "}\n"
     ),
+    "beghini2021humann3": (
+        "@article{beghini2021humann3,\n"
+        "  author = {Beghini, Francesco and others},\n"
+        "  title = {Integrating taxonomic, functional, and strain-level profiling of diverse microbial communities with bioBakery 3},\n"
+        "  journal = {eLife},\n"
+        "  year = {2021},\n"
+        "  volume = {10},\n"
+        "  pages = {e65088},\n"
+        "  doi = {10.7554/eLife.65088}\n"
+        "}\n"
+    ),
     "yilmaz2011mixs": (
         "@article{yilmaz2011mixs,\n"
         "  author = {Yilmaz, Pelin and others},\n"
@@ -559,8 +570,13 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
         keys.add("lozupone2005unifrac")
     if "mags_audited" in event_types:
         keys.add("bowers2017mimag")
-    if "functional_recorded" in event_types:
+    functional_modes = {
+        (e.get("data") or {}).get("mode", "picrust2") for e in entries if e.get("event") == "functional_recorded"
+    }
+    if "picrust2" in functional_modes:
         keys.add("douglas2020picrust2")
+    if "humann" in functional_modes:
+        keys.add("beghini2021humann3")
     if {"metadata_validated", "mixs_exported"} & event_types:
         keys.add("yilmaz2011mixs")
     if "bio_exported" in event_types:
@@ -647,7 +663,8 @@ def _collect_workspace_files(
     def _add(p: Path) -> None:
         if not p.is_file() or _is_raw_sequencing_file(p):
             return
-        rel = p.resolve().relative_to(ws.root.resolve()).as_posix()
+        # The name inside the workspace, also for a link to a file kept elsewhere
+        rel = p.relative_to(ws.root).as_posix()
         collected[rel] = p
 
     for fixed in (
@@ -743,6 +760,9 @@ def create_bundle(
         }
     )
     file_records.sort(key=lambda r: r["path"])
+
+    home = str(Path.home()).encode()
+    with_home_path = sorted(rel for rel, raw in file_payloads.items() if len(home) > 1 and home in raw)
 
     generated_at = utc_iso()
     crate_title = title or ws.meta.get("title") or ws.name
@@ -854,6 +874,8 @@ def create_bundle(
         "files_packaged_count": len(file_payloads),
         "excluded_raw_files_count": excluded_raw_count,
         "excluded_raw_extensions": excluded_raw_exts,
+        "files_with_home_folder_path_count": len(with_home_path),
+        "files_with_home_folder_path": with_home_path,
         "citations_keys": citation_keys,
         "packaged_files": [
             {"path": rec["path"], "sha256": rec["sha256"], "bytes": rec["bytes"]}

@@ -7,7 +7,7 @@ Bowers et al. (2017) MIMAG thresholds:
 - `high`: completeness > 90%, contamination < 5%, plus 23S >= 1, 16S >= 1,
   5S >= 1, and tRNA >= 18 when RNA counts are supplied.
 - `high_completeness_only`: completeness > 90% and contamination < 5% when
-  RNA counts were not provided (explicitly distinguished from full MIMAG-High).
+  RNA counts were not provided for that genome (explicitly distinguished from full MIMAG-High).
 - `medium`: completeness >= 50% and contamination < 10%.
 - `low`: completeness < 50% and contamination < 10%.
 - `contaminated`: contamination >= 10%.
@@ -18,14 +18,22 @@ Numbers, tiers, and SHA-256 hashes only; never gives opinions.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    read_labeled_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 
@@ -39,6 +47,27 @@ def _col_lookup(df: pd.DataFrame, candidates: tuple[str, ...]) -> str | None:
         if cand in low:
             return low[cand]
     return None
+
+
+_FASTA_END = re.compile(r"\.(fa|fna|fasta)(\.gz)?$", re.IGNORECASE)
+
+
+def _by_genome(table: dict[str, Any], what: str) -> Callable[[str], Any]:
+    """Look a genome up by its name, with or without the FASTA ending.
+
+    nf-core/mag writes `x.1` in the CheckM2 table and `x.1.fa` in the GTDB-Tk and QUAST tables.
+    """
+    short: dict[str, str] = {}
+    for name in table:
+        key = _FASTA_END.sub("", name)
+        if key in short:
+            raise MagsRefused(f"{what}: {short[key]} e {name} são o mesmo genoma")
+        short[key] = name
+
+    def find(genome: str) -> Any:
+        return table.get(short.get(_FASTA_END.sub("", genome), ""))
+
+    return find
 
 
 def _classify_mimag(
@@ -81,7 +110,7 @@ def run_mags(
     if not checkm2_path.exists():
         raise MagsRefused(f"relatório CheckM2 não encontrado: {checkm2_path}")
 
-    cm = read_tsv(checkm2_path, MagsRefused)
+    cm = read_labeled_tsv(checkm2_path, MagsRefused)
     if cm.empty:
         raise MagsRefused("relatório CheckM2 vazio")
 
@@ -90,6 +119,9 @@ def run_mags(
     cont_col = _col_lookup(cm, ("contamination",))
     if not (name_col and comp_col and cont_col):
         raise MagsRefused("CheckM2 precisa das colunas Name, Completeness e Contamination")
+    names = cm[name_col].astype(str).str.strip()
+    if names.duplicated().any():
+        raise MagsRefused(f"genomas repetidos no CheckM2: {sorted(set(names[names.duplicated()]))[:5]}")
 
     size_col = _col_lookup(cm, ("genome_size", "genome size (bp)", "total_length"))
     n50_col = _col_lookup(cm, ("contig_n50", "n50", "n50 (contigs)"))
@@ -104,20 +136,21 @@ def run_mags(
     if gtdbtk_path is not None:
         if not gtdbtk_path.exists():
             raise MagsRefused(f"tabela GTDB-Tk não encontrada: {gtdbtk_path}")
-        gdf = read_tsv(gtdbtk_path, MagsRefused)
+        gdf = read_labeled_tsv(gtdbtk_path, MagsRefused)
         g_id = _col_lookup(gdf, ("user_genome", "genome", "name", "mag_id"))
         g_cl = _col_lookup(gdf, ("classification", "taxonomy"))
         if not (g_id and g_cl):
             raise MagsRefused("GTDB-Tk precisa das colunas user_genome e classification")
         for _, r in gdf.iterrows():
-            gtdb_map[str(r[g_id]).strip()] = str(r[g_cl]).strip()
+            # a blank cell means that GTDB-Tk gave no name to this genome
+            gtdb_map[str(r[g_id]).strip()] = str(r[g_cl]).strip() if pd.notna(r[g_cl]) else ""
         sources["gtdbtk"] = {"path": str(gtdbtk_path), "sha256": sha256_file(gtdbtk_path)}
 
     quast_map: dict[str, dict[str, Any]] = {}
     if quast_path is not None:
         if not quast_path.exists():
             raise MagsRefused(f"tabela QUAST não encontrada: {quast_path}")
-        qdf = read_tsv(quast_path, MagsRefused)
+        qdf = read_labeled_tsv(quast_path, MagsRefused)
         q_id = _col_lookup(qdf, ("assembly", "name", "genome", "mag_id"))
         q_n50 = _col_lookup(qdf, ("n50",))
         q_len = _col_lookup(qdf, ("total length", "total_length"))
@@ -141,7 +174,7 @@ def run_mags(
     if rna_path is not None:
         if not rna_path.exists():
             raise MagsRefused(f"tabela de rRNA/tRNA não encontrada: {rna_path}")
-        rdf = read_tsv(rna_path, MagsRefused)
+        rdf = read_labeled_tsv(rna_path, MagsRefused)
         r_id = _col_lookup(rdf, ("name", "genome", "mag_id", "bin id"))
         c23 = _col_lookup(rdf, ("rrna_23s", "23s"))
         c16 = _col_lookup(rdf, ("rrna_16s", "16s"))
@@ -162,6 +195,9 @@ def run_mags(
                 raise MagsRefused(f"tabela RNA contém contagens não inteiras para {key}") from None
         sources["rna"] = {"path": str(rna_path), "sha256": sha256_file(rna_path)}
 
+    find_gtdb = _by_genome(gtdb_map, "GTDB-Tk")
+    find_quast = _by_genome(quast_map, "QUAST")
+    find_rna = _by_genome(rna_map, "tabela RNA")
     rows: list[dict[str, Any]] = []
     tier_counts: Counter = Counter()
     phylum_counts: Counter = Counter()
@@ -175,7 +211,7 @@ def run_mags(
             raise MagsRefused(f"CheckM2 contém Completeness/Contamination não numérico para {gid}") from None
         if not (math.isfinite(comp) and math.isfinite(cont)):
             raise MagsRefused(f"CheckM2 contém Completeness/Contamination NaN ou infinito para {gid}")
-        q_info = quast_map.get(gid, {})
+        q_info = find_quast(gid) or {}
         gsize = (
             float(r[size_col])
             if size_col and pd.notna(r[size_col])
@@ -188,11 +224,11 @@ def run_mags(
             if contigs_col and pd.notna(r[contigs_col])
             else q_info.get("contigs")
         )
-        rna = rna_map.get(gid, {})
+        rna = find_rna(gid) or {}
         tier = _classify_mimag(
             comp,
             cont,
-            has_rna=has_rna,
+            has_rna=bool(rna),
             rrna_23s=rna.get("rrna_23s"),
             rrna_16s=rna.get("rrna_16s"),
             rrna_5s=rna.get("rrna_5s"),
@@ -200,7 +236,7 @@ def run_mags(
         )
         tier_counts[tier] += 1
 
-        cls_str = gtdb_map.get(gid, "")
+        cls_str = find_gtdb(gid) or ""
         if cls_str:
             for part in cls_str.split(";"):
                 p = part.strip()
@@ -247,6 +283,12 @@ def run_mags(
             "low": int(tier_counts["low"]),
             "contaminated": int(tier_counts["contaminated"]),
         },
+        "genomes_not_in_table": {
+            name: [str(r["genome"]) for r in rows if find(r["genome"]) is None]
+            for name, find in (("gtdbtk", find_gtdb), ("quast", find_quast), ("rna", find_rna))
+            if name in sources
+        },
+        "genomes_without_gtdb_name": sum(find_gtdb(r["genome"]) == "" for r in rows) if gtdbtk_path is not None else None,
         "completeness_median": round(float(np.median(comps)), 4),
         "contamination_median": round(float(np.median(conts)), 4),
         "n50_median": round(float(np.median(n50_vals)), 2) if n50_vals.size else None,

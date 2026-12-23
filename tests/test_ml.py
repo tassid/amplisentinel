@@ -108,3 +108,36 @@ def test_cli_export_folds_train(tmp_path):
     assert main(["-w", str(ws.root), "folds", "--metadata", str(meta)]) == 0
     assert main(["-w", str(ws.root), "train", "--metadata", str(meta)]) == 0
     assert main(["-w", str(ws.root), "verify"]) == 0
+
+
+def test_folds_and_train_name_what_is_missing(tmp_path, capsys):
+    qza, table, meta = _write_ml_inputs(tmp_path)
+    meta.write_text(meta.read_text() + "S7\tP2\t\nS8\t\tcase\nS9\tP3\tcase\n", encoding="utf-8")
+    ws = Workspace.create(tmp_path / "ws", name="x")
+    cfg = ws.root / "config" / "ml.yaml"
+    text = "seed: 7\ntarget_column: {}\nrandom_forest:\n  n_estimators: 5\ntsne:\n  perplexity: {}\n  max_iter: 250\n"
+    cfg.write_text(text.format("diagnosis", 2), encoding="utf-8")
+    ml.export_features(ws, qza_path=qza, table_path=table)
+
+    assert main(["-w", str(ws.root), "folds", "--metadata", str(meta)]) == 0
+    assert "amostras fora por falta de study ou diagnosis: 2" in capsys.readouterr().out
+    folds = ml.build_folds(ws, metadata_path=meta)
+    assert folds["dropped_samples"] == ["S7", "S8"]
+    assert [f["test_project"] for f in folds["folds"]] == ["P1", "P2", "P3"]
+
+    # S9 is in the folds and not in the table: said, and the fold of P3 has no result
+    res = ml.train_models(ws, metadata_path=meta)
+    assert res["samples_used"] == 6 and res["samples_without_features"] == ["S9"]
+    assert [f["test_project"] for f in res["folds_not_evaluated"]] == ["P3"]
+    assert len(res["metrics"]["folds"]) == 2
+
+    for target, perplexity, message in (("study", 2, "as duas precisam ser a mesma"), ("diagnosis", 6, "perplexity"), ("x", 2, "ausente")):
+        cfg.write_text(text.format(target, perplexity), encoding="utf-8")
+        with pytest.raises(ml.MLRefused, match=message):
+            ml.train_models(ws, metadata_path=meta)
+
+    cfg.write_text(text.format("diagnosis", 2), encoding="utf-8")
+    table.write_text(table.read_text().replace("\t95\t", "\t\t"), encoding="utf-8")
+    ml.export_features(ws, qza_path=qza, table_path=table)
+    with pytest.raises(ml.MLRefused, match="amostra S4, coluna asv1"):
+        ml.train_models(ws, metadata_path=meta)

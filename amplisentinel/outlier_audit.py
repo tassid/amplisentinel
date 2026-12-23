@@ -8,9 +8,9 @@ leverage indicators from an abundance table (and optional taxonomy / metadata):
 - Compositional multivariate diagnostics on CLR-transformed active samples:
   - `aitchison_centroid_dist`: Euclidean distance to the CLR geometric median
     (Weiszfeld spatial median) and mean centroid.
-  - `pca_leverage`: diagonal of the hat matrix `H = U_k U_k^T` on the top `k`
-    centered CLR principal components (reference mean `k/n`, high-leverage
-    reference `2*k/n`).
+  - `pca_leverage`: diagonal of the hat matrix with intercept,
+    `H = 1/n + U_k U_k^T`, on the top `k` centered CLR principal components
+    (reference mean `(k+1)/n`, high-leverage reference `2*(k+1)/n`).
   - `mahalanobis_d2` & `mahalanobis_p`: squared Mahalanobis distance on top-`k`
     CLR PCs evaluated against `chi2(df=k)` (plus robust median/MAD standardized
     distance `robust_pc_d2`).
@@ -35,6 +35,7 @@ from .bio_export import BioExportRefused, _load_counts_or_qza
 from .collapse_taxa import CollapseTaxaRefused, _load_taxonomy_with_qza
 from .common import (
     require_finite,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -44,6 +45,7 @@ from .common import (
 from .decontam_py import DecontamPyRefused
 from .decontam_py import _load_metadata_sha as _load_metadata
 from .diversity import _alpha_metrics_once
+from .permdisp import _spatial_median
 from .workspace import Workspace
 
 _UNASSIGNED_TOKENS = {"", "unassigned", "unknown", "unclassified", "root", "none", "na", "nan"}
@@ -51,23 +53,6 @@ _UNASSIGNED_TOKENS = {"", "unassigned", "unknown", "unclassified", "root", "none
 
 class OutlierAuditRefused(Exception):
     """Sample outlier and leverage audit could not start."""
-
-
-def _spatial_median(X: np.ndarray, *, max_iter: int = 200, tol: float = 1e-7) -> np.ndarray:
-    """Weiszfeld geometric median in Euclidean space for (n x d) matrix."""
-    med = np.median(X, axis=0)
-    for _ in range(max_iter):
-        diff = X - med[None, :]
-        dists = np.linalg.norm(diff, axis=1)
-        zero_mask = dists < 1e-12
-        if np.any(zero_mask):
-            return X[np.where(zero_mask)[0][0]].copy()
-        w = 1.0 / dists
-        new_med = np.sum(X * w[:, None], axis=0) / float(np.sum(w))
-        if float(np.linalg.norm(new_med - med)) < tol:
-            return new_med
-        med = new_med
-    return med
 
 
 def _is_unassigned_taxon(tax_str: str | None) -> bool:
@@ -337,7 +322,7 @@ def run_outlier_audit(
             ait_m = round(float(ait_mean_dist[pos]), 6)
             lev_v = round(float(leverage[pos]), 6)
             md2_v = round(float(mahal_d2[pos]), 6)
-            mp_v = round(float(mahal_p[pos]), 6)
+            mp_v = round_p(float(mahal_p[pos]), 6)
             rd2_v = round(float(robust_d2[pos]), 6)
             wg_v = round(float(within_group_dist[pos]), 6) if np.isfinite(within_group_dist[pos]) else None
             if bool(ait_b["_tukey_high"][pos]):

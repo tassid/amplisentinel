@@ -221,6 +221,47 @@ def test_ampliseq_with_own_files_and_declared_params(tmp_path):
     }
 
 
+@pytest.mark.parametrize("extra", [AMPLICON, RNASEQ])
+def test_a_project_folder_with_a_space_is_refused_before_the_run_and_can_be_renamed(tmp_path, extra):
+    ws, lab = own_ws(tmp_path, extra)
+    # The files are inside the project, declared from its folder, as after `cp -R` or a rename of the folder.
+    lab.rename(ws.root / "reads")
+    ws.runs_file.write_text(f"runs:\n  S1:\n    samplesheet: reads/samples.tsv\n{extra}", encoding="utf-8")
+    spaced = Workspace(ws.root.rename(tmp_path / "Minha Tese"))
+    fetch.run_fetch(spaced, "S1")
+    tools = FakeRunTools()
+    with pytest.raises(run.RunRefused, match="espaço no caminho"):
+        go(spaced, tools)
+    assert spaced.state.get("S1") == "MD5_OK"
+    assert tools.calls == []
+
+    renamed = Workspace(spaced.root.rename(tmp_path / "Minha_Tese"))
+    assert go(renamed)["state"] == "PROCESSING"
+    folder = renamed.root / "runs" / "S1" / ("ampliseq" if extra == AMPLICON else "pipeline")
+    sheet = next(folder.glob("samplesheet.*")).read_text(encoding="utf-8")
+    assert str(renamed.root / "reads" / "a_fwd.fq.gz") in sheet
+    assert "Minha Tese" not in sheet
+
+
+def test_a_changed_file_is_still_found_after_the_project_folder_is_renamed(tmp_path):
+    ws, lab = own_ws(tmp_path)
+    lab.rename(ws.root / "reads")
+    ws.runs_file.write_text(f"runs:\n  S1:\n    samplesheet: reads/samples.tsv\n{AMPLICON}", encoding="utf-8")
+    fetch.run_fetch(ws, "S1")
+    moved = Workspace(ws.root.rename(tmp_path / "other"))
+    (moved.root / "reads" / "a_fwd.fq.gz").write_bytes(fastq(b"TTTT"))
+    assert go(moved)["state"] == "BLOCKED"
+
+
+def test_a_fastq_name_with_a_space_is_refused_before_the_run(tmp_path):
+    ws, lab = own_ws(tmp_path, rows=["alpha\ta fwd.fq.gz\ta_rev.fq.gz\tcase"])
+    (lab / "a_fwd.fq.gz").rename(lab / "a fwd.fq.gz")
+    fetch.run_fetch(ws, "S1")
+    with pytest.raises(run.RunRefused, match="espaço no nome: a fwd.fq.gz"):
+        go(ws)
+    assert ws.state.get("S1") == "MD5_OK"
+
+
 def test_other_pipeline_gets_its_own_sheet_release_and_params(tmp_path):
     extra = RNASEQ + (
         "      params: {aligner: star_salmon}\n"
@@ -393,6 +434,48 @@ def test_two_multiqc_tables_are_kept_apart_and_empty_results_are_refused(tmp_pat
     measure.measure_run(ws, "S1")
     values = json.loads((ws.metrics_dir / "S1.json").read_text(encoding="utf-8"))["values"]
     assert (values["multiqc.one_reads_max"]["value"], values["multiqc.two_reads_max"]["value"]) == (1, 2)
+
+
+@pytest.mark.parametrize("suffix", [".txt", ".tsv", ".csv", ".json", ".yaml"])
+def test_the_multiqc_table_is_read_in_the_format_the_pipeline_chose(tmp_path, suffix):
+    rows = {"007": {"fastp-q30_rate": 91.5, "passed": True}, "b": {"fastp-q30_rate": 40.0, "bowtie2-rate": 3}}
+    path = tmp_path / f"multiqc_general_stats{suffix}"
+    if suffix == ".json":
+        text = json.dumps(rows)
+    elif suffix == ".yaml":
+        text = yaml.safe_dump(rows)
+    else:
+        sep = "," if suffix == ".csv" else "\t"
+        lines = (["Sample", "fastp-q30_rate", "passed", "bowtie2-rate"], ["007", "91.5", "True", ""], ["b", "40.0", "", "3"])
+        text = "".join(sep.join(line) + "\n" for line in lines)
+    path.write_text(text, encoding="utf-8")
+    values, samples = measure._extract_generic_values("S1", tmp_path, {})
+    numbers = {k: v["value"] for k, v in values.items() if k.startswith("multiqc.")}
+    assert numbers == {
+        "multiqc.fastp_q30_rate_min": 40.0, "multiqc.fastp_q30_rate_median": 65.75, "multiqc.fastp_q30_rate_max": 91.5,
+        "multiqc.bowtie2_rate_min": 3.0, "multiqc.bowtie2_rate_median": 3.0, "multiqc.bowtie2_rate_max": 3.0,
+    }
+    assert samples == {"007": {"fastp_q30_rate": 91.5}, "b": {"fastp_q30_rate": 40.0, "bowtie2_rate": 3.0}}
+
+
+def test_the_same_multiqc_table_in_two_formats_counts_once_and_a_broken_one_is_refused(tmp_path):
+    (tmp_path / "multiqc_general_stats.yaml").write_text("a: {reads: 1}\n", encoding="utf-8")
+    (tmp_path / "multiqc_general_stats.json").write_text('{"a": {"reads": 1}}', encoding="utf-8")
+    values, _ = measure._extract_generic_values("S1", tmp_path, {})
+    assert values["multiqc.reads_max"]["source"]["path"].endswith(".json")
+    (tmp_path / "multiqc_general_stats.json").write_text("{", encoding="utf-8")
+    with pytest.raises(measure.MeasureRefused, match="não pode ser lida"):
+        measure._extract_generic_values("S1", tmp_path, {})
+
+
+def test_a_rule_is_compared_with_the_number_and_not_with_a_short_version_of_it(tmp_path):
+    values: dict = {}
+    rules = {"multiqc": {"depth_min": 30, "error_max": 0.00002}}
+    for key, number in (("multiqc.depth", 29.99996), ("multiqc.error", 0.00004), ("output.bytes", 12345678901.0)):
+        measure._add_metric(values, rules, key, number, "", {})
+    assert {k: (v["value"], v["result"]) for k, v in values.items()} == {
+        "multiqc.depth": (29.99996, "below"), "multiqc.error": (0.00004, "above"), "output.bytes": (12345678901.0, "no_rule"),
+    }
 
 
 def test_open_rule_keys_need_min_or_max(tmp_path):

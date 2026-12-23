@@ -141,3 +141,20 @@ def test_bundle_cli_and_tampered_ledger_refusal(tmp_path, capsys):
 
     rc_fail = main(["--workspace", str(ws.root), "bundle"])
     assert rc_fail == 2
+
+
+def test_bundle_keeps_linked_config_names_private_paths_and_cites_the_tool_used(tmp_path, monkeypatch):
+    ws = _populated_workspace(tmp_path)
+    elsewhere = tmp_path / "elsewhere.yaml"
+    elsewhere.write_text("note: 1\n", encoding="utf-8")
+    (ws.root / "config").mkdir(exist_ok=True)
+    (ws.root / "config" / "linked.yaml").symlink_to(elsewhere)
+    monkeypatch.setenv("HOME", "/Users/someone")
+    (ws.metrics_dir / "with_path.json").write_text('{"path": "/Users/someone/data/t.tsv"}', encoding="utf-8")
+    ws.ledger.append("functional_recorded", {"run": "f", "mode": "humann"})
+
+    res = bundle.create_bundle(ws)
+    with zipfile.ZipFile(res["bundle"]["path"]) as zf:
+        assert zf.read("config/linked.yaml") == b"note: 1\n"
+    assert res["files_with_home_folder_path"] == [".amplisentinel/metrics/with_path.json"]
+    assert "beghini2021humann3" in res["citations_keys"] and "douglas2020picrust2" not in res["citations_keys"]

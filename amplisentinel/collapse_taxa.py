@@ -28,7 +28,10 @@ import numpy as np
 import pandas as pd
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
+from .choices import COLLAPSE_TAXA_LABEL_MODES as LABEL_MODES
+from .choices import COLLAPSE_TAXA_UNCLASSIFIED_MODES as UNCLASSIFIED_MODES
 from .common import (
+    round_value,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -43,11 +46,11 @@ from .taxonomy import (
     _build_synonym_lookup,
     _harmonize_name,
     _load_taxonomy_rows,
+    ranks_without_column,
+    require_rank,
 )
 from .workspace import Workspace
 
-UNCLASSIFIED_MODES = ("ancestor", "merge_all", "drop")
-LABEL_MODES = ("lineage", "leaf")
 _RANK_SHORT_PREFIX = {
     "domain": "d__",
     "phylum": "p__",
@@ -151,6 +154,12 @@ def run_collapse_taxa(
     except TaxonomyRefused as exc:
         raise CollapseTaxaRefused(str(exc)) from None
 
+    try:
+        require_rank(tax_records, resolved_rank)
+    except TaxonomyRefused as exc:
+        raise CollapseTaxaRefused(str(exc)) from None
+    absent = ranks_without_column(tax_records)
+
     # Build harmonized taxonomy index by feature_id
     rank_idx = RANKS.index(resolved_rank)
     tax_by_fid: dict[str, dict[str, str | None]] = {}
@@ -210,6 +219,8 @@ def run_collapse_taxa(
             deepest_assigned_prefix: list[str] = []
             for j in range(rank_idx + 1):
                 rj = RANKS[j]
+                if rj in absent:
+                    continue
                 vj = tmap[rj]
                 pref = _RANK_SHORT_PREFIX[rj]
                 lineage_parts.append(f"{pref}{vj if vj is not None else 'Unclassified'}")
@@ -282,12 +293,12 @@ def run_collapse_taxa(
         per_sample_rows.append(
             {
                 "sample_id": sid,
-                "reads_before": round(rb, 4),
-                "reads_after": round(ra, 4),
-                "unclassified_reads": round(ru, 4),
+                "reads_before": round_value(rb),
+                "reads_after": round_value(ra),
+                "unclassified_reads": round_value(ru),
                 "unclassified_reads_pct": u_pct,
-                "missing_taxonomy_reads": round(rm, 4),
-                "dropped_reads": round(rd, 4),
+                "missing_taxonomy_reads": round_value(rm),
+                "dropped_reads": round_value(rd),
                 "dropped_reads_pct": d_pct,
                 "collapsed_taxa_present": int(np.sum(collapsed_mat[:, si] > 0.0)),
             }
@@ -308,7 +319,7 @@ def run_collapse_taxa(
         {
             "taxon": sorted_labels[i],
             "features_merged": int(grouped_feature_counts[sorted_labels[i]]),
-            "total_reads": round(float(tot_reads_taxon[i]), 4),
+            "total_reads": round_value(float(tot_reads_taxon[i])),
             "mean_rel_abund": round(float(mean_rel[i]), 6),
             "prevalence": round(float(prev_rel[i]), 4),
         }
@@ -335,6 +346,7 @@ def run_collapse_taxa(
         "label_mode": label_mode,
         "target_scheme": target_scheme,
         "taxonomy_format": tax_fmt,
+        "features_ranked_by_position": sum(1 for rec in tax_records if rec.get("by_position")),
         "harmonization_changes": int(harmonization_changes),
         "table": {"path": str(table_path), "sha256": sha256_file(table_path), "qza_uuid": table_qza_uuid},
         "taxonomy": {"path": str(taxonomy_path), "sha256": sha256_file(taxonomy_path), "qza_uuid": tax_qza_uuid},
@@ -347,16 +359,16 @@ def run_collapse_taxa(
         "features_assigned_at_rank": features_assigned_at_rank,
         "features_unclassified_at_rank": features_unclassified_at_rank,
         "features_dropped": features_dropped,
-        "total_reads_before": round(total_reads_before, 4),
-        "total_reads_after": round(total_reads_after, 4),
-        "total_reads_dropped": round(total_reads_dropped, 4),
-        "unclassified_reads_total": round(total_unclassified_reads, 4),
+        "total_reads_before": round_value(total_reads_before),
+        "total_reads_after": round_value(total_reads_after),
+        "total_reads_dropped": round_value(total_reads_dropped),
+        "unclassified_reads_total": round_value(total_unclassified_reads),
         "unclassified_reads_pct": (
             round(100.0 * total_unclassified_reads / total_reads_before, 4)
             if total_reads_before > 0.0
             else 0.0
         ),
-        "missing_taxonomy_reads_total": round(total_missing_tax_reads, 4),
+        "missing_taxonomy_reads_total": round_value(total_missing_tax_reads),
         "unclassified_sample_pct_min": round(float(np.min(unclass_pcts)), 4) if unclass_pcts else 0.0,
         "unclassified_sample_pct_median": round(float(np.median(unclass_pcts)), 4) if unclass_pcts else 0.0,
         "unclassified_sample_pct_max": round(float(np.max(unclass_pcts)), 4) if unclass_pcts else 0.0,

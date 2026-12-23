@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -153,3 +154,23 @@ def test_functional_and_mags_refusals(tmp_path):
         functional.run_functional(ws, table_path=tmp_path / "missing.tsv")
     with pytest.raises(mags.MagsRefused):
         mags.run_mags(ws, checkm2_path=tmp_path / "missing.tsv")
+
+
+def test_mags_names_with_and_without_the_fasta_ending(tmp_path):
+    """nf-core/mag writes `x.1` in the CheckM2 table and `x.1.fa` in the GTDB-Tk and QUAST tables."""
+    cm2, gtdb, quast = (tmp_path / n for n in ("cm2.tsv", "gtdb.tsv", "quast.tsv"))
+    cm2.write_text("Name\tCompleteness\tContamination\nA.1\t96\t1\nA.2\t60\t2\nA.3\t60\t2\n", encoding="utf-8")
+    gtdb.write_text("user_genome\tclassification\nA.1.fa\td__Bacteria;p__Bacillota\nA.2.fa\t\n", encoding="utf-8")
+    quast.write_text("Assembly\tN50\nA.1.fa\t111\nA.2.fa.gz\t222\nA.3\t333\n", encoding="utf-8")
+    res = mags.run_mags(Workspace.create(tmp_path / "ws", name="bio"), checkm2_path=cm2, gtdbtk_path=gtdb,
+                        quast_path=quast)
+    assert res["genomes_not_in_table"] == {"gtdbtk": ["A.3"], "quast": []}
+    assert res["genomes_without_gtdb_name"] == 1
+    assert res["gtdb_phylum_counts"] == {"Bacillota": 1}
+    assert res["n50_median"] == 222
+    table = Path(res["audit_table"]["path"]).read_text(encoding="utf-8")
+    assert "nan" not in table and "A.1.fa" not in table
+
+    quast.write_text("Assembly\tN50\nA.1.fa\t111\nA.1\t222\n", encoding="utf-8")
+    with pytest.raises(mags.MagsRefused, match="mesmo genoma"):
+        mags.run_mags(Workspace.create(tmp_path / "ws2", name="bio"), checkm2_path=cm2, quast_path=quast)

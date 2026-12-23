@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import http.client
+import inspect
+import re
 import threading
 from urllib.parse import urlencode
 
@@ -229,3 +231,49 @@ def test_bioinfo_dashboard_end_to_end_csrf_and_charts(bio_server):
     assert _req(bio_server, "GET", "/bioinfo/artifact/..%2Fstate")[0] == 404
 
     assert bio_server.ws.ledger.verify().ok
+
+
+def test_every_optional_field_a_dashboard_action_reads_is_on_the_page(tmp_path):
+    ws = _bio_ws(tmp_path)
+    html = ui.page_bioinfo(ws, "tok", ui.JobManager(ws))
+    on_page: dict[str, set[str]] = {}
+    for form in re.finditer(r'<form[^>]*action="/action/([a-z0-9-]+)".*?</form>', html, re.DOTALL):
+        on_page.setdefault(form[1], set()).update(re.findall(r'name="([a-z_0-9]+)"', form[0]))
+    checked = 0
+    for block in re.split(r"\n    if action (?=(?:==|in) )", inspect.getsource(ui.build_args))[1:]:
+        read = set(re.findall(r'form\.get\("([a-z_0-9]+)"', block)) - {"seed", "run"}
+        for action in re.findall(r'"([a-z0-9-]+)"', block.split("\n")[0]):
+            if action in on_page:
+                assert read <= on_page[action], (action, read - on_page[action])
+                checked += 1
+    assert checked >= 45
+
+
+def test_pathway_enrich_form_sends_score_and_gene_sets(tmp_path):
+    ws = _bio_ws(tmp_path)
+    (ws.root / "sets.tsv").write_text("pathway_id\tpathway_name\tfeature_id\np\tP\tA\n", encoding="utf-8")
+    args = ui.build_args(
+        ws,
+        "pathway-enrich",
+        {"stats": "effects.tsv", "mode": "both", "library": "none", "score_col": "effect", "q_col": "se", "gene_sets": "sets.tsv"},
+    )
+    assert args[args.index("--score-col") + 1] == "effect"
+    assert args[args.index("--q-col") + 1] == "se"
+    assert "--gene-sets" in args
+
+
+def test_submission_forms_take_a_fastq_folder_and_what_the_researcher_states(tmp_path):
+    ws = Workspace.create(tmp_path / "sub", name="sub")
+    (ws.root / "meta.tsv").write_text("sample_name\nS1\n", encoding="utf-8")
+    (ws.root / "fastq").mkdir()
+    form = {"metadata": "meta.tsv", "fastq_dir": "fastq", "instrument": "Illumina NovaSeq 6000",
+            "study_accession": "PRJEB1", "organism": ""}
+    args = ui.build_args(ws, "submission-prep", form)
+    assert args[args.index("--fastq-dir") + 1] == str((ws.root / "fastq").resolve())
+    assert args[args.index("--instrument") + 1] == "Illumina NovaSeq 6000"
+    assert args[args.index("--study-accession") + 1] == "PRJEB1" and "--organism" not in args
+    assert "--study-accession" not in ui.build_args(ws, "mixs-export", form)
+    for bad in ({"fastq_dir": "../"}, {"fastq_dir": "/tmp"}, {"fastq_dir": "meta.tsv"}, {"instrument": "--out-dir"},
+                {"instrument": "a\nb"}):
+        with pytest.raises(ui.UiRefused):
+            ui.build_args(ws, "submission-prep", {**form, **bad})

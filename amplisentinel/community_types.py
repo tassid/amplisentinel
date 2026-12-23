@@ -5,10 +5,15 @@ researcher-declared range of cluster counts (`--k-range`, e.g. `2..5` or
 `2,3,4`) on Jensen-Shannon distance (`jsd`), Bray-Curtis (`braycurtis`),
 Jaccard (`jaccard`), Aitchison CLR (`aitchison`), or a precomputed distance
 matrix (`--dist`):
-- Deterministic PAM (k-medoids BUILD + SWAP) and/or hierarchical Ward / UPGMA
+- Deterministic PAM (k-medoids BUILD + SWAP, as `cluster::pam` in R) and/or
+  hierarchical Ward (`hclust` method `ward.D2` on the distance matrix) / UPGMA
   clustering, with cross-method Adjusted Rand Index (ARI) when `--method both`.
+- Bray-Curtis reads the table values as given: a table of counts is neither
+  rarefied nor converted to proportions. `source.abundance_used` and
+  `source.sample_total_min` / `sample_total_max` record this.
 - Per-k internal validity metrics: Silhouette width (mean & min),
-  Calinski-Harabasz index (on PCoA Euclidean axes), and Davies-Bouldin index.
+  Calinski-Harabasz and Davies-Bouldin indices (on every PCoA axis with a
+  positive eigenvalue).
 - Tibshirani & Walther (2005) / Koren et al. (2013) split-half Prediction
   Strength with explicit `--seed`.
 - Seeded bootstrap cluster stability (ARI mean/SD and mean best-match cluster
@@ -32,6 +37,8 @@ from scipy import cluster, spatial
 
 from .batch_audit import _cramers_v, _silhouette_from_dist
 from .bio_export import BioExportRefused, _load_counts_or_qza
+from .choices import COMMUNITY_TYPES_METHODS as METHODS
+from .choices import COMMUNITY_TYPES_METRICS as METRICS
 from .common import (
     load_distance_matrix,
     safe_prefix,
@@ -43,8 +50,12 @@ from .common import (
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .workspace import Workspace
 
-METRICS = ("jsd", "braycurtis", "jaccard", "aitchison")
-METHODS = ("pam", "ward", "average", "both")
+ABUNDANCE_USED = {
+    "jsd": "proportions of the sample total",
+    "braycurtis": "table values as given",
+    "jaccard": "presence or absence",
+    "aitchison": "centered log-ratio of the table values plus the pseudocount",
+}
 
 
 class CommunityTypesRefused(Exception):
@@ -128,8 +139,8 @@ def _mean_best_jaccard(ref_labels: np.ndarray, boot_labels: np.ndarray) -> float
     return float(np.mean(scores)) if scores else 0.0
 
 
-def _pcoa_coords(dist_mat: np.ndarray, max_axes: int = 10) -> np.ndarray:
-    """Classical PCoA positive-eigenvalue Euclidean coordinates."""
+def _pcoa_coords(dist_mat: np.ndarray) -> np.ndarray:
+    """Coordinates on every classical PCoA axis with a positive eigenvalue."""
     n = dist_mat.shape[0]
     d2 = dist_mat * dist_mat
     j = np.eye(n) - np.ones((n, n)) / float(n)
@@ -142,7 +153,7 @@ def _pcoa_coords(dist_mat: np.ndarray, max_axes: int = 10) -> np.ndarray:
     pos = eigvals > 1e-10
     if not np.any(pos):
         return np.zeros((n, 1), dtype=float)
-    keep = min(int(np.sum(pos)), max_axes)
+    keep = int(np.sum(pos))
     return eigvecs[:, :keep] * np.sqrt(eigvals[:keep])[np.newaxis, :]
 
 
@@ -254,13 +265,17 @@ def _pam_cluster(dist_mat: np.ndarray, k: int, max_iter: int = 100) -> tuple[np.
     return labels, ordered_medoids
 
 
-def _hierarchical_cluster(dist_mat: np.ndarray, coords: np.ndarray, k: int, linkage_method: str) -> np.ndarray:
-    if linkage_method == "ward":
-        z = cluster.hierarchy.linkage(coords, method="ward")
-    else:
-        cond = spatial.distance.squareform(dist_mat, checks=False)
-        z = cluster.hierarchy.linkage(cond, method="average")
-    raw = cluster.hierarchy.fcluster(z, t=k, criterion="maxclust")
+def _hierarchical_cluster(dist_mat: np.ndarray, k: int, linkage_method: str) -> np.ndarray:
+    n = dist_mat.shape[0]
+    cond = spatial.distance.squareform(dist_mat, checks=False)
+    z = cluster.hierarchy.linkage(cond, method="ward" if linkage_method == "ward" else "average")
+    # Keep the first n - k merges: always k clusters, also when merge heights tie.
+    members: dict[int, list[int]] = {i: [i] for i in range(n)}
+    for step in range(n - k):
+        members[n + step] = members.pop(int(z[step, 0])) + members.pop(int(z[step, 1]))
+    raw = np.empty(n, dtype=int)
+    for cid, idxs in members.items():
+        raw[idxs] = cid
     first_seen: dict[int, int] = {}
     for idx, cid in enumerate(raw):
         if int(cid) not in first_seen:
@@ -270,10 +285,10 @@ def _hierarchical_cluster(dist_mat: np.ndarray, coords: np.ndarray, k: int, link
     return np.array([remap[int(c)] for c in raw], dtype=int)
 
 
-def _cluster_dispatch(dist_mat: np.ndarray, coords: np.ndarray, k: int, method: str) -> tuple[np.ndarray, list[int] | None]:
+def _cluster_dispatch(dist_mat: np.ndarray, k: int, method: str) -> tuple[np.ndarray, list[int] | None]:
     if method == "pam":
         return _pam_cluster(dist_mat, k)
-    return _hierarchical_cluster(dist_mat, coords, k, method), None
+    return _hierarchical_cluster(dist_mat, k, method), None
 
 
 def _prediction_strength(
@@ -301,8 +316,8 @@ def _prediction_strength(
         c_tr = coords[tr]
         c_te = coords[te]
 
-        lbl_tr, meds_tr = _cluster_dispatch(d_tr, c_tr, k, method)
-        lbl_te, _ = _cluster_dispatch(d_te, c_te, k, method)
+        lbl_tr, meds_tr = _cluster_dispatch(d_tr, k, method)
+        lbl_te, _ = _cluster_dispatch(d_te, k, method)
 
         # Assign each test sample to nearest training cluster
         if meds_tr is not None:
@@ -339,7 +354,6 @@ def _prediction_strength(
 
 def _bootstrap_stability(
     dist_mat: np.ndarray,
-    coords: np.ndarray,
     ref_labels: np.ndarray,
     k: int,
     method: str,
@@ -358,8 +372,7 @@ def _bootstrap_stability(
         if len(uniq) <= k:
             continue
         sub_d = dist_mat[np.ix_(uniq, uniq)]
-        sub_c = coords[uniq]
-        sub_lbl, _ = _cluster_dispatch(sub_d, sub_c, k, method)
+        sub_lbl, _ = _cluster_dispatch(sub_d, k, method)
         ref_sub = ref_labels[uniq]
         aris.append(_adjusted_rand_index(ref_sub, sub_lbl))
         jaccards.append(_mean_best_jaccard(ref_sub, sub_lbl))
@@ -443,6 +456,8 @@ def run_community_types(
             counts_df, qza_uuid = _load_counts_or_qza(table_path, samples_as_rows=samples_as_rows)
         except BioExportRefused as exc:
             raise CommunityTypesRefused(str(exc)) from None
+        # PAM breaks exact ties by position: a fixed order gives the same groups for the same samples.
+        counts_df = counts_df[sorted(counts_df.columns)]
         samples = list(counts_df.columns)
         dist_mat, rel_df = _compute_distance(counts_df, metric, pseudocount)
         source_info = {
@@ -451,10 +466,15 @@ def run_community_types(
             "sha256": sha256_file(table_path),
             "qza_uuid": qza_uuid,
             "metric": metric,
+            "abundance_used": ABUNDANCE_USED[metric],
+            "sample_total_min": float(counts_df.sum(axis=0).min()),
+            "sample_total_max": float(counts_df.sum(axis=0).max()),
         }
     else:
         assert dist_path is not None
         ddf = load_distance_matrix(dist_path, CommunityTypesRefused)
+        ddf = ddf.sort_index()
+        ddf = ddf[list(ddf.index)]
         samples = list(ddf.index)
         dist_mat = ddf.to_numpy(dtype=float)
         source_info = {
@@ -512,7 +532,7 @@ def run_community_types(
 
     for m_name in methods_to_run:
         for k in ks:
-            labels, medoids = _cluster_dispatch(dist_mat, coords, k, m_name)
+            labels, medoids = _cluster_dispatch(dist_mat, k, m_name)
             labels_by_method_k[(m_name, k)] = labels
             assignments[f"{m_name}_k{k}"] = [f"CST{int(c)}" for c in labels]
 
@@ -523,7 +543,7 @@ def run_community_types(
                 dist_mat, coords, k, m_name, n_splits=ps_splits, rng=rng
             )
             boot = _bootstrap_stability(
-                dist_mat, coords, labels, k, m_name, bootstraps=bootstraps, rng=rng
+                dist_mat, labels, k, m_name, bootstraps=bootstraps, rng=rng
             )
 
             sizes = {f"CST{int(u)}": int(np.sum(labels == u)) for u in sorted(np.unique(labels))}

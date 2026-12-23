@@ -188,11 +188,11 @@ def test_figure_pcoa_from_beta_and_dist_deterministic(tmp_path: Path) -> None:
     assert sorted(r1["summary"]["ellipses_drawn"]) == ["Case", "Control"]
     assert r1["summary"]["variance_explained_axes"][0] is not None
 
-    # Check SVG text mentions PC1 %, group n=6, and 95% CI ellipse
+    # Check SVG text mentions PC1 %, group n=6, and 95% data ellipse
     svg_txt = Path(r1["artifacts"]["svg"]["path"]).read_text(encoding="utf-8")
     assert "PC1 (" in svg_txt
     assert "Control (n=6)" in svg_txt
-    assert "95% CI ellipse" in svg_txt
+    assert "95% data ellipse" in svg_txt
 
     # Also test directly from distance matrix without metadata
     r_dist = figures.run_figure_pcoa(
@@ -351,7 +351,9 @@ def test_figure_volcano_from_aldex_maaslin_and_consensus(tmp_path: Path) -> None
             "maaslin": Path(maas_res["results_table"]["path"]),
         },
         alpha=0.05,
+        rows={"maaslin": [("metadata", "diagnosis")]},
     )
+    assert cons_res["rows_selected"] == {"maaslin": ["metadata=diagnosis"]}
 
     # ALDEx -> automatic Volcano + MA (has rab_all)
     rv1 = figures.run_figure_volcano(
@@ -375,6 +377,11 @@ def test_figure_volcano_from_aldex_maaslin_and_consensus(tmp_path: Path) -> None
     )
     _verify_figure_artifacts(rv_m, expect_svg=True, expect_png=False)
     assert rv_m["parameters"]["mode"] == "volcano"
+    # One row per covariate and feature: without a choice the points would mix covariates.
+    with pytest.raises(figures.FigureRefused, match=r"--term \(.*age.*diagnosis"):
+        figures.run_figure_volcano(
+            ws, results_path=Path(maas_res["results_table"]["path"]), mode="volcano", fmt="svg", prefix="volc_mix",
+        )
 
     # da-consensus auto-detects effect_* and q_*
     rv_c = figures.run_figure_volcano(
@@ -665,3 +672,109 @@ def test_figure_refusals_strict_and_neutral(tmp_path: Path, capsys: pytest.Captu
         )
 
     assert ws.ledger.verify().ok
+
+
+@pytest.mark.parametrize("palette", ["okabe_ito", "tol_bright", "viridis"])
+def test_no_color_is_used_twice(palette: str) -> None:
+    colors = figures._palette_colors(palette, 30)
+    assert len(set(colors)) == 30
+    # "Other" in the bar plot
+    assert "#cbd5e0" not in colors
+
+
+def test_equal_or_empty_last_names_show_the_rank_above() -> None:
+    names = ["d__B;f__A;g__uncultured", "d__B;f__C;g__uncultured", "d__B;f__D;g__", "d__B;f__E;__", "d__B;f__F;g__Ok"]
+    assert figures._short_labels(names) == [
+        "f__A; g__uncultured",
+        "f__C; g__uncultured",
+        "f__D; g__",
+        "f__E; __",
+        "g__Ok",
+    ]
+    long = ["x" * 40 + "1", "x" * 40 + "2"]
+    assert figures._short_labels(long) == long
+
+
+def test_two_linked_nodes_are_one_community() -> None:
+    edges = [(0, 1, 0.9), (2, 3, -0.8), (3, 4, 0.7), (2, 4, 0.7)]
+    assert figures._detect_communities(list("abcde"), edges) == [1, 1, 0, 0, 0]
+
+
+def test_heatmap_of_a_transformed_table_keeps_the_names_visible(tmp_path: Path) -> None:
+    ws = Workspace.create(tmp_path / "ws", name="fig")
+    path = tmp_path / "clr.tsv"
+    path.write_text("id\tS1\tS2\tS3\nF1\t-1.5\t0.5\t1\nF2\t1\t-0.5\t-2\nF3\t0.5\t0\t1\n", encoding="utf-8")
+    seen = {}
+    save = figures._save_and_record
+
+    def keep(ws, *, fig, **kw):
+        seen["fig"] = fig
+        return save(ws, fig=fig, **kw)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(figures, "_save_and_record", keep)
+        res = figures.run_figure_heatmap(
+            ws, table_path=path, already_transformed=True, features=["F1", "F2", "F9"], fmt="png", dpi=80
+        )
+    assert res["summary"]["features_not_found"] == ["F9"]
+    fig = seen["fig"]
+    renderer = fig.canvas.get_renderer()
+    heat = next(ax for ax in fig.axes if ax.images)
+    bar = fig.axes[-1]
+    widest = max(t.get_window_extent(renderer).x1 for t in heat.get_yticklabels())
+    assert widest < bar.get_window_extent(renderer).x0
+
+
+def test_rarefaction_mean_shows_where_samples_are_missing(tmp_path: Path) -> None:
+    rows = pd.DataFrame(
+        {"sample": ["a", "a", "b"], "depth": [10, 20, 10], "observed_mean": [5.0, 6.0, 9.0]}
+    )
+    depths, mean, half, whole = figures._mean_curve(rows, "observed_mean", "ci95", 2)
+    assert depths.tolist() == [10, 20] and mean.tolist() == [7.0, 6.0]
+    assert whole.tolist() == [True, False] and half[0] > 0 and np.isnan(half[1])
+    ws = Workspace.create(tmp_path / "ws", name="fig")
+    rows.to_csv(tmp_path / "r.tsv", sep="\t", index=False)
+    res = figures.run_figure_rarefaction(ws, rarefaction_path=tmp_path / "r.tsv", fmt="svg")
+    assert res["summary"]["samples_per_depth"] == {"10": 2, "20": 1}
+    svg = Path(res["artifacts"]["svg"]["path"]).read_text(encoding="utf-8")
+    assert "samples that reach the depth" in svg
+    assert "'DejaVu Sans', sans-serif" in svg
+
+
+def test_figure_does_not_mix_tables_of_two_analyses(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    ws.metrics_dir.mkdir(parents=True, exist_ok=True)
+    (ws.metrics_dir / "cooccurrence_nodes.tsv").write_text("feature_id\tabove_hub_quantile\nA\tTrue\n", encoding="utf-8")
+    edges = tmp_path / "other_edges.tsv"
+    edges.write_text("source\ttarget\tcorrelation\nA\tB\t0.8\nB\tC\t0.7\n", encoding="utf-8")
+    assert "nodes_table" not in figures.run_figure_network(ws, edges_path=edges, fmt="png", dpi=72)["sources"]
+    (tmp_path / "other_nodes.tsv").write_text("feature_id\tabove_hub_quantile\nB\tTrue\n", encoding="utf-8")
+    res = figures.run_figure_network(ws, edges_path=edges, fmt="png", dpi=72, max_nodes=2)
+    assert res["sources"]["nodes_table"]["path"].endswith("other_nodes.tsv")
+    assert (res["summary"]["nodes_plotted"], res["summary"]["nodes_total"]) == (2, 3)
+    assert (res["summary"]["edges_plotted"], res["summary"]["edges_total"]) == (1, 2)
+
+    table, _, _ = _synthetic_study(tmp_path)
+    richness_extrap.run_richness_extrap(ws, table_path=table, permutations=19)
+    richness_extrap.run_richness_extrap(ws, table_path=table, permutations=19, prefix="mine")
+    mine = ws.metrics_dir / "mine_hill_curve.tsv"
+    both = figures.run_figure_richness(ws, hill_curve_path=mine, fmt="png", dpi=72)
+    assert both["sources"]["accumulation_table"]["path"].endswith("/mine_accumulation.tsv")
+    alone = tmp_path / "hill.tsv"
+    alone.write_bytes(mine.read_bytes())
+    assert "accumulation_table" not in figures.run_figure_richness(ws, hill_curve_path=alone, fmt="png", dpi=72)["sources"]
+
+
+def test_figure_lists_the_samples_without_metadata(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ws = _ws(tmp_path)
+    table, meta, _ = _synthetic_study(tmp_path)
+    lines = meta.read_text(encoding="utf-8").splitlines()
+    meta.write_text("\n".join(line for line in lines if not line.startswith("S03")) + "\n", encoding="utf-8")
+    common = {"table_path": table, "metadata_path": meta, "fmt": "png", "dpi": 72}
+    bar = figures.run_figure_taxa_bar(ws, group_col="diagnosis", **common)
+    heat = figures.run_figure_heatmap(ws, annot_cols=["diagnosis"], **common)
+    assert bar["summary"]["samples_without_metadata"] == heat["summary"]["samples_without_metadata"] == ["S03"]
+    capsys.readouterr()
+    args = ["-w", str(ws.root), "figure", "taxa-bar", "--table", str(table), "--metadata", str(meta)]
+    assert cli.main([*args, "--group-col", "diagnosis", "--format", "png", "--dpi", "72"]) == 0
+    assert "sem linha nos metadados: 1 (S03)" in capsys.readouterr().out

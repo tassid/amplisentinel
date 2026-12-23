@@ -4,7 +4,8 @@
 and sample metadata using researcher-declared prevalence filtering (`>=`),
 explicit reference group level, and one of:
 - `ancombc`: scikit-bio ANCOM-BC with optional covariate formula adjustment
-  (for example `--covariates study`), structural-zero reporting (`struc_zero`),
+  (for example `--covariates study,age`; a covariate with only numbers and more
+  than 2 distinct values enters as a number unless listed as categorical), structural-zero reporting (`struc_zero`),
   optional pseudocount sensitivity check (`0.1`, `0.5`, `1.0`), and native
   multi-group tests (`global_test`, `pairwise_test` with mdFDR, `dunnett_test`
   with mdFDR, and constrained `trend_test`).
@@ -34,8 +35,9 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
+from .choices import DIFF_ABUND_DA_METHODS as DA_METHODS
 from .common import (
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
     safe_prefix,
     sha256_file,
@@ -47,12 +49,54 @@ from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .permdisp import _bh_adjust
 from .workspace import Workspace
 
-DA_METHODS = ("ancombc", "clr_mw", "clr_welch")
 SENSITIVITY_PSEUDOCOUNTS = (0.1, 0.5, 1.0)
 
 
 class DiffAbundRefused(Exception):
     """Differential abundance calculation could not start."""
+
+
+def _covariate_types(meta: pd.DataFrame, covariates: list[str], categorical: list[str]) -> dict[str, str]:
+    """"numeric" for a covariate with only numbers and more than 2 distinct values, as `maaslin`; else "categorical"."""
+    kinds: dict[str, str] = {}
+    for cov in covariates:
+        nums = pd.to_numeric(meta[cov].astype(str).str.strip(), errors="coerce")
+        numeric = cov not in categorical and bool(np.isfinite(nums).all()) and int(nums.nunique()) > 2
+        kinds[cov] = "numeric" if numeric else "categorical"
+    return kinds
+
+
+def _ancombc_metadata(
+    meta: pd.DataFrame, group_col: str, group_order: list[str], covariate_types: dict[str, str], ordered: bool
+) -> pd.DataFrame:
+    """Columns for the ANCOM-BC formula under plain names (`grp`, `cov0`, ...), so any column name is accepted."""
+    out = pd.DataFrame(index=meta.index)
+    out["grp"] = pd.Categorical(meta[group_col].astype(str), categories=group_order, ordered=ordered)
+    design = [np.ones(len(meta))] + [(out["grp"] == lv).to_numpy(dtype=float) for lv in group_order[1:]]
+    for i, (cov, kind) in enumerate(covariate_types.items()):
+        text = meta[cov].astype(str).str.strip()
+        if kind == "numeric":
+            out[f"cov{i}"] = pd.to_numeric(text).astype(float)
+            sd = float(out[f"cov{i}"].std())
+            design.append((out[f"cov{i}"] - out[f"cov{i}"].mean()).to_numpy() / (sd or 1.0))
+        else:
+            out[f"cov{i}"] = text
+        if text.nunique() < 2:
+            raise DiffAbundRefused(f"covariável '{cov}' tem um só valor nas amostras usadas")
+        if kind == "categorical":
+            design += [(text == lv).to_numpy(dtype=float) for lv in sorted(text.unique())[1:]]
+    n_params = len(design)
+    rank = int(np.linalg.matrix_rank(np.column_stack(design)))
+    if rank < n_params:
+        raise DiffAbundRefused(
+            f"o grupo '{group_col}' e as covariáveis {list(covariate_types)} não se separam nestas amostras "
+            f"(colinearidade exata: posto={rank}, parâmetros={n_params})"
+        )
+    if len(meta) - n_params < 1:
+        raise DiffAbundRefused(
+            f"graus de liberdade residuais insuficientes (amostras={len(meta)}, parâmetros={n_params})"
+        )
+    return out
 
 
 def _direction(val: float) -> str:
@@ -167,13 +211,15 @@ def _umbrella_pattern_score(
     for p in range(1, k - 1):
         u_l, mu_l, var_l = _std_arm(list(range(p + 1)), increasing=True)
         u_r, mu_r, var_r = _std_arm(list(range(p, k)), increasing=False)
-        var_tot = var_l + var_r
+        # The two arms share the peak group, so they are not independent (Mack and Wolfe 1981).
+        cov_arms = ns[p] * sum(ns[:p]) * sum(ns[p + 1 :]) / 12.0
+        var_tot = var_l + var_r + 2.0 * cov_arms
         z_peak = ((u_l + u_r) - (mu_l + mu_r)) / float(np.sqrt(var_tot)) if var_tot > 1e-12 else 0.0
         candidates.append(("umbrella_peak", group_names[p], float(z_peak)))
 
         u_lv, mu_lv, var_lv = _std_arm(list(range(p + 1)), increasing=False)
         u_rv, mu_rv, var_rv = _std_arm(list(range(p, k)), increasing=True)
-        var_tot_v = var_lv + var_rv
+        var_tot_v = var_lv + var_rv + 2.0 * cov_arms
         z_val = (
             ((u_lv + u_rv) - (mu_lv + mu_rv)) / float(np.sqrt(var_tot_v))
             if var_tot_v > 1e-12
@@ -282,7 +328,7 @@ def _run_ancombc_table(
     group_col: str,
     reference: str,
     target_level: str,
-    covariates: list[str],
+    covariate_types: dict[str, str],
     pseudocount: float,
     alpha: float,
     p_adjust: str,
@@ -303,16 +349,9 @@ def _run_ancombc_table(
         lv for lv in sorted(meta[group_col].astype(str).unique())
         if lv not in (reference, target_level)
     ]
-    m_work = meta.copy()
-    m_work[group_col] = pd.Categorical(
-        m_work[group_col].astype(str), categories=ordered_levels, ordered=False
-    )
-    for cov in covariates:
-        m_work[cov] = m_work[cov].astype(str)
-
-    formula_terms = [group_col, *covariates]
-    formula = " + ".join(formula_terms)
-    contrast_key = f"{group_col}[T.{target_level}]"
+    m_work = _ancombc_metadata(meta, group_col, ordered_levels, covariate_types, ordered=False)
+    formula = " + ".join(m_work.columns)
+    contrast_key = f"grp[T.{target_level}]"
 
     any_multigroup = bool(global_test or pairwise or dunnett or trend_order)
     ancom_kwargs: dict[str, Any] = {
@@ -321,18 +360,18 @@ def _run_ancombc_table(
         "p_adjust": p_adjust,
     }
     if any_multigroup:
-        ancom_kwargs["grouping"] = group_col
+        ancom_kwargs["grouping"] = "grp"
 
     res_obj = ancombc(T + pseudocount, m_work, **ancom_kwargs)
     rdf = res_obj.result
     cov_levels = list(rdf.index.get_level_values("Covariate").unique())
     if contrast_key not in cov_levels:
         raise DiffAbundRefused(
-            f"contraste '{contrast_key}' não encontrado na saída do ANCOM-BC (disponíveis: {cov_levels})"
+            f"contraste '{group_col}[T.{target_level}]' não encontrado na saída do ANCOM-BC (disponíveis: {cov_levels})"
         )
     sub = rdf.xs(contrast_key, level="Covariate").copy()
 
-    sz = struc_zero(T, m_work, group_col)
+    sz = struc_zero(T, m_work, "grp")
     sz_any = sz.any(axis=1)
 
     out = pd.DataFrame(index=sub.index)
@@ -391,7 +430,7 @@ def _run_ancombc_table(
         p_rows = pd.DataFrame(
             {
                 "feature_id": pdf["FeatureID"].astype(str),
-                "contrast": pdf["Comparison"].astype(str),
+                "contrast": pdf["Comparison"].astype(str).str.replace("grp[T.", f"{group_col}[T.", regex=False),
                 "effect_size": pdf["Log(FC)"].astype(float),
                 "se": pdf["SE"].astype(float),
                 "statistic": pdf["W"].astype(float),
@@ -420,7 +459,7 @@ def _run_ancombc_table(
             {
                 "feature_id": ddf["FeatureID"].astype(str),
                 "reference": reference,
-                "contrast": ddf["Comparison"].astype(str),
+                "contrast": ddf["Comparison"].astype(str).str.replace("grp[T.", f"{group_col}[T.", regex=False),
                 "effect_size": ddf["Log(FC)"].astype(float),
                 "se": ddf["SE"].astype(float),
                 "statistic": ddf["W"].astype(float),
@@ -448,17 +487,13 @@ def _run_ancombc_table(
         trend_mask = meta[group_col].astype(str).isin(trend_order)
         trend_samples = [s for s in filtered_counts.columns if bool(trend_mask.loc[s])]
         m_trend = meta.loc[trend_samples].copy()
-        m_trend[group_col] = pd.Categorical(
-            m_trend[group_col].astype(str), categories=trend_order, ordered=True
-        )
-        for cov in covariates:
-            m_trend[cov] = m_trend[cov].astype(str)
+        m_trend_formula = _ancombc_metadata(m_trend, group_col, trend_order, covariate_types, ordered=True)
         T_trend = filtered_counts[trend_samples].T.copy()
         res_trend_obj = ancombc(
             T_trend + pseudocount,
-            m_trend,
+            m_trend_formula,
             formula=formula,
-            grouping=group_col,
+            grouping="grp",
             alpha=alpha,
             p_adjust=p_adjust,
         )
@@ -515,8 +550,9 @@ def _run_ancombc_table(
         }
 
     extra = {
-        "formula": formula,
-        "contrast": contrast_key,
+        "formula": " + ".join([group_col, *covariate_types]),
+        "contrast": f"{group_col}[T.{target_level}]",
+        "covariate_types": covariate_types,
         "p_adjust": p_adjust,
         "structural_zero_count": int(out["structural_zero"].sum()),
         "sensitivity": sens_info,
@@ -847,6 +883,7 @@ def run_diff_abund(
     reference: str | None = None,
     target_level: str | None = None,
     covariates: list[str] | None = None,
+    categorical_covariates: list[str] | None = None,
     method: str = "ancombc",
     min_prevalence: float = 0.0,
     pseudocount: float = 1.0,
@@ -883,7 +920,7 @@ def run_diff_abund(
     except CompositionalRefused as exc:
         raise DiffAbundRefused(str(exc)) from None
 
-    meta_df = read_tsv(metadata_path, DiffAbundRefused)
+    meta_df = read_metadata(metadata_path, DiffAbundRefused)
     if meta_df.empty:
         raise DiffAbundRefused("metadados vazios")
     id_col = next(
@@ -895,6 +932,14 @@ def run_diff_abund(
     meta_df = meta_df.set_index(id_col)
 
     covs = list(dict.fromkeys(covariates or []))
+    if covs and method != "ancombc":
+        raise DiffAbundRefused(f"covariates só vale para method=ancombc; {method} não ajusta por covariáveis")
+    if group_col in covs:
+        raise DiffAbundRefused(f"'{group_col}' está em group_col e em covariates")
+    categorical = list(dict.fromkeys(categorical_covariates or []))
+    unknown_cat = [c for c in categorical if c not in covs]
+    if unknown_cat:
+        raise DiffAbundRefused(f"categorical_covariates fora de covariates: {unknown_cat}")
     req_cols = [group_col, *covs]
     for col in req_cols:
         if col not in meta_df.columns:
@@ -969,7 +1014,7 @@ def run_diff_abund(
             group_col=group_col,
             reference=ref_lv,
             target_level=tgt_lv,
-            covariates=covs,
+            covariate_types=_covariate_types(aligned_meta, covs, categorical),
             pseudocount=pseudocount,
             alpha=alpha,
             p_adjust=p_adjust,

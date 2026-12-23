@@ -27,10 +27,12 @@ import pandas as pd
 from scipy import stats
 
 from .batch_audit import _bh_fdr
+from .choices import PATHWAY_ENRICH_ENRICH_MODES as ENRICH_MODES
 from .common import (
     input_file_error_message,
-    read_tsv,
+    read_labeled_tsv,
     require_finite,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -38,8 +40,6 @@ from .common import (
     write_text_atomic,
 )
 from .workspace import Workspace
-
-ENRICH_MODES = ("ora", "rank", "both")
 
 BUILTIN_LIBRARIES: dict[str, dict[str, tuple[str, list[str]]]] = {
     "kegg_nitrogen": {
@@ -109,12 +109,12 @@ def _load_gene_sets(
             raise PathwayEnrichRefused(f"arquivo GMT não encontrado: {gmt_path}")
         sources["gmt"] = {"path": str(gmt_path), "sha256": sha256_file(gmt_path)}
         try:
-            gmt_text = gmt_path.read_text(encoding="utf-8")
+            gmt_text = gmt_path.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError as exc:
             raise PathwayEnrichRefused(input_file_error_message(gmt_path, exc)) from None
         for line in gmt_text.splitlines():
-            parts = [p.strip() for p in line.split("\t") if p.strip()]
-            if len(parts) < 3:
+            parts = [p.strip() for p in line.split("\t")]  # the description can be empty; it still has its column
+            if len(parts) < 3 or not parts[0]:
                 continue
             pid, desc = parts[0], parts[1]
             members = {_normalize_fid(m) for m in parts[2:] if m}
@@ -126,7 +126,7 @@ def _load_gene_sets(
             raise PathwayEnrichRefused(f"arquivo gene-sets TSV não encontrado: {gene_sets_tsv}")
         sources["gene_sets_tsv"] = {"path": str(gene_sets_tsv), "sha256": sha256_file(gene_sets_tsv)}
         try:
-            with gene_sets_tsv.open("r", encoding="utf-8", newline="") as fh:
+            with gene_sets_tsv.open("r", encoding="utf-8-sig", newline="") as fh:
                 reader = csv.DictReader(fh, delimiter="\t")
                 cols = {c.strip().lower() for c in (reader.fieldnames or [])}
                 if not {"pathway_id", "feature_id"}.issubset(cols):
@@ -182,7 +182,7 @@ def run_pathway_enrich(
 
     gene_sets, set_sources = _load_gene_sets(library=library, gmt_path=gmt_path, gene_sets_tsv=gene_sets_tsv)
 
-    df = read_tsv(stats_path, PathwayEnrichRefused)
+    df = read_labeled_tsv(stats_path, PathwayEnrichRefused)
     if df.empty:
         raise PathwayEnrichRefused("arquivo de estatísticas vazio")
 
@@ -235,7 +235,9 @@ def run_pathway_enrich(
     if n_universe < 2:
         raise PathwayEnrichRefused(f"universo insuficiente de features: {n_universe}")
 
-    # Selected features for ORA
+    # Selected features for ORA. A feature without a q value was not tested, so it could not be selected
+    # and does not count in the background either.
+    ora_universe = set(q_map)
     ora_selected: set[str] = set()
     if mode in ("ora", "both"):
         for fid in universe_order:
@@ -272,28 +274,30 @@ def run_pathway_enrich(
         if mode in ("ora", "both"):
             hits = sorted(set(in_univ) & ora_selected)
             k_hit = len(hits)
+            k_ora = len(raw_members & ora_universe)
             n_sel = len(ora_selected)
             # Hypergeometric survival P(X >= k_hit)
             if n_sel > 0:
-                p_ora = float(stats.hypergeom.sf(k_hit - 1, n_universe, k_in_univ, n_sel)) if k_hit > 0 else 1.0
-                expected = float(n_sel * k_in_univ) / float(n_universe)
+                p_ora = float(stats.hypergeom.sf(k_hit - 1, len(ora_universe), k_ora, n_sel)) if k_hit > 0 else 1.0
+                expected = float(n_sel * k_ora) / float(len(ora_universe))
                 fold_enr = (float(k_hit) / expected) if expected > 0.0 else 0.0
                 # 2x2 odds ratio
                 a = k_hit
-                b = k_in_univ - k_hit
+                b = k_ora - k_hit
                 c = n_sel - k_hit
-                d = max(0, n_universe - a - b - c)
+                d = max(0, len(ora_universe) - a - b - c)
                 odds = (a * d) / float(b * c) if (b * c) > 0 else (float("inf") if (a * d) > 0 else 0.0)
             else:
                 p_ora = 1.0
                 fold_enr = 0.0
                 odds = 0.0
             p_ora_list.append(p_ora)
+            row["ora_set_size_tested"] = k_ora
             row["ora_hits"] = k_hit
             row["ora_selected_total"] = n_sel
             row["ora_fold_enrichment"] = round(fold_enr, 6)
             row["ora_odds_ratio"] = "inf" if isinstance(odds, float) and math.isinf(odds) else round(float(odds), 6)
-            row["ora_p_value"] = round(p_ora, 8)
+            row["ora_p_value"] = round_p(p_ora, 8)
             row["ora_hit_features"] = ",".join(hits)
         else:
             p_ora_list.append(None)
@@ -318,7 +322,7 @@ def run_pathway_enrich(
                 row["rank_mean_score_out"] = round(float(np.mean(out_scores)), 6)
                 row["rank_biserial_r"] = round(float(rbc), 6)
                 row["rank_direction"] = direction
-                row["rank_p_value"] = round(float(p_mwu), 8)
+                row["rank_p_value"] = round_p(float(p_mwu), 8)
                 row["leading_edge_features"] = ",".join(leading_edge)
             else:
                 p_rank_list.append(None)
@@ -381,6 +385,9 @@ def run_pathway_enrich(
         "gene_set_sources": set_sources,
         "universe_features_count": n_universe,
         "universe_mapped_to_any_set": mapped_features,
+        "ora_background_features_count": len(ora_universe) if mode in ("ora", "both") else None,
+        "features_without_q_value": n_universe - len(q_map) if mode in ("ora", "both") else None,
+        "features_without_score": n_universe - len(score_map) if mode in ("rank", "both") else None,
         "ora_selected_features_count": len(ora_selected) if mode in ("ora", "both") else None,
         "pathways_defined": len(gene_sets),
         "pathways_tested": len(rows),

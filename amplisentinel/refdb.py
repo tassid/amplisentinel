@@ -14,21 +14,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .choices import REFDB_DB_TYPES as DB_TYPES
 from .common import md5_file, sha256_file, utc_iso, write_json_atomic
 from .workspace import Workspace
-
-DB_TYPES = (
-    "silva",
-    "gtdb",
-    "unite",
-    "greengenes2",
-    "pr2",
-    "kraken2",
-    "card",
-    "vfdb",
-    "plasticdb",
-    "other",
-)
 
 
 class RefDBRefused(Exception):

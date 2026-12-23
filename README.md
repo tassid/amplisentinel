@@ -61,11 +61,11 @@ files of your own laboratory, with nf-core/ampliseq (default) or another pipelin
 | run of another pipeline (`pipeline` in `runs.yaml`: name, release, parameters, samplesheet columns) | working |
 | measure (DADA2 stats, cutadapt, depth, MultiQC, rules) | working |
 | measure of another pipeline (output files, MultiQC general statistics, rules) | working |
-| publish / clean (Drive, DVC, MLflow) | working |
+| publish / clean (Drive, MLflow, and DVC when the folder is a DVC repository) | working |
 | merge (QIIME 2 merge of amplicon runs, taxonomy classifier by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 74 tools, serve-all, launchd) | working |
+| MCP server (read only, 75 tools, serve-all, launchd) | working |
 | Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, publication figures, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
@@ -90,8 +90,11 @@ workspaces/cervical-cancer/
 ## Installation
 
 AmpliSentinel runs on the computer that processes the data. The Python package is
-tested by CI on macOS and Linux (Python 3.10, 3.12, 3.13). Nextflow, nf-core/ampliseq
-and the containers have not yet been validated end to end on a real run.
+tested by CI on macOS and Linux (Python 3.10, 3.12, 3.13). With Nextflow and the
+containers, the small test data of nf-core/ampliseq 3.1.0, nf-core/demo 1.2.0 and
+nf-core/mag 5.5.0 (with BUSCO, QUAST, Prokka and GTDB-Tk turned off) ran to the end on
+macOS (Apple Silicon). A full-size study, Linux with containers and a real Google Drive
+upload have not been validated end to end.
 
 ### macOS (Apple Silicon or Intel)
 
@@ -168,6 +171,7 @@ rclone config
 - Create a remote of type `drive` with scope `drive.readonly` (read only), for
   example named `gdrive`. Sign in when the browser opens. Then each run in
   `config/runs.yaml` can point to its folder: `drive_path: "gdrive:<folder>/P1"`.
+  A `drive_path` without the name of a remote uses the one named `gdrive_ro`.
 - For `publish`, create a second remote named exactly `gdrive_rw` with scope
   `drive.file` (writes only files that rclone created).
 
@@ -213,6 +217,7 @@ cd ~/amplisentinel && git pull && conda activate amplisentinel && pip install -e
 | `Cannot connect to the Docker daemon` | Colima stopped: `colima start` |
 | `command not found: brew` (Apple Silicon) | step 1 PATH lines were not run; run them and reopen the Terminal |
 | `receptor weblog não iniciado` | port 8765 in use; set another in `amplisentinel.yaml` (`run.weblog_port`) |
+| `a pasta do projeto tem espaço no caminho` | nf-core pipelines refuse spaces in paths; rename the project folder (`My_Thesis` instead of `My Thesis`). The project keeps its records |
 | dashboard port in use | `amplisentinel ui --port 8801` |
 
 ### Linux
@@ -258,7 +263,8 @@ The sample sheet is a TSV or CSV file with one row per sample:
   to `BLOCKED` when a file is missing, empty, cut, or different from the MD5 in the sheet.
 - `run` computes the MD5 again. A file that changed after `fetch` moves the run to `BLOCKED`.
 - No command copies, moves, renames or deletes your files. `clean` removes only what
-  AmpliSentinel created in `runs/<RUN>/`.
+  AmpliSentinel created in `runs/<RUN>/`, and refuses when `fastq/` holds a file that `fetch` did
+  not download or verify.
 - The containers see only the folders that Colima shares, by default your home folder. Files on an
   external disk need that disk in the `mounts` of the Colima configuration.
 - `data/samplesheets/` is not committed, because sample names and paths can be private.
@@ -289,7 +295,7 @@ runs:
 | `params` | parameters of the pipeline, written as they are; `{workspace}` becomes the workspace folder |
 | `columns` | columns of the samplesheet the pipeline expects; `{name}` is replaced by that column of your sheet, `{run}` by the run name |
 | `format` | `csv` (default) or `tsv` |
-| `publish` | which files of `results/` `publish` uploads, such as `["multiqc/*", "salmon/*.tsv"]`; `*` also crosses folders |
+| `publish` | which files of `results/` `publish` uploads, such as `["multiqc/*", "salmon/*.tsv"]`; `*` also crosses folders. Only `.qza`, `.qzv`, metrics and logs are sent without it, and `publish` tells how many files of `results/` were not sent |
 
 - The values come from the documentation of the pipeline and from you. AmpliSentinel suggests none.
 - With nf-core/ampliseq only `release`, `params` and `publish` apply, for example `cut_its: its1` or
@@ -317,6 +323,9 @@ amplisentinel steps P1        # the same steps, with what is on record for run P
 amplisentinel init            # registers runs from config/runs.yaml
 amplisentinel inventory       # data/accessions/*_runs.txt × ENA → .amplisentinel/inventory/
 amplisentinel inventory --drive   # also × Google Drive (rclone lsjson, nothing downloaded)
+amplisentinel watch --add ~/seq --run P1   # declares a folder to watch (without --run, the run is found by accession or name)
+amplisentinel watch           # lists new files, checks a run's own files and collects numbers, until Ctrl+C (--once looks once)
+amplisentinel watch --show    # what the last look found, and what was not done
 amplisentinel fetch P1        # public FASTQ → runs/P1/fastq/ with the ENA MD5, or check of your own files in place
 amplisentinel run P1          # pipeline of the run via Nextflow (default nf-core/ampliseq 3.1.0)
 amplisentinel measure P1      # DADA2/cutadapt/depth/MultiQC metrics vs config/rules.yaml
@@ -353,6 +362,25 @@ New project:
 amplisentinel new ~/pesquisa/rice --name rice --title "Rice microbiome"
 ```
 
+## Watching folders
+
+`amplisentinel watch` looks only at the folders in `.amplisentinel/watch/config.yaml`
+(written by `watch --add`), plus the results of the project's own runs.
+
+| It does | It does not |
+|---|---|
+| lists FASTQ, `.qza`, `.qzv`, tables, sequences and trees, with run, sample and mate | move, rename, change or delete a file |
+| reads in each QIIME 2 file the command and parameters that made it, so `steps <RUN>` shows them | download, start a pipeline, publish or clean |
+| checks a run's own FASTQ files (same as `fetch`) when all are there and stopped changing | choose a parameter, or write a decision or justification |
+| collects the numbers (same as `measure`) when the pipeline ends | touch a run that is BLOCKED or not registered |
+
+The list is in `.amplisentinel/watch/inventory.tsv`. `watch --list-only` never checks or
+collects. The home folder, the project's `runs/` and `.amplisentinel/` are refused.
+It works while the command or the dashboard is open and the computer is awake. To start it
+with the macOS session: `amplisentinel launchd --service watch` prints the file to install.
+That file has the full path of the project: after moving or renaming the project, install a new one.
+On macOS, the system may ask for permission to read Desktop, Documents and Downloads.
+
 ## Browser dashboard
 
 ```bash
@@ -369,6 +397,10 @@ amplisentinel -w workspaces/cervical-cancer ui      # opens http://127.0.0.1:880
   separate process. Refusals are identical. Each command is recorded in the
   ledger as `ui_command` (actor `human`) and `ui_command_finished` (exit code and
   sha256 of the output log under `.amplisentinel/ui/jobs/`).
+- Closing the terminal window does not stop a command that a button started. Ctrl+C with a
+  command running says which one and waits for it; Ctrl+C again interrupts it too.
+- The `/watch` page declares and removes watched folders, and lists the files by run. While the
+  dashboard is open it also watches; `ui --no-watch` turns this off.
 - `move` and `decide` take the text typed by the researcher. `clean` needs a
   confirmation box.
 - The Nextflow weblog receiver (same as `amplisentinel listen`) starts with the

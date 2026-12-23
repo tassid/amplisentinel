@@ -17,7 +17,6 @@ checksums, and format/integrity findings without opinions.
 
 from __future__ import annotations
 
-import datetime as dt
 import gzip
 import json
 import re
@@ -27,9 +26,13 @@ from typing import Any
 
 import pandas as pd
 
+from .choices import SUBMISSION_LAYOUTS as LAYOUTS
+from .choices import SUBMISSION_PORTALS as PORTALS
 from .common import (
+    column_separator,
     md5_file,
-    read_tsv,
+    own_file,
+    read_labeled_tsv,
     refuse_duplicate_ids,
     safe_prefix,
     sha256_file,
@@ -37,10 +40,17 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
+from .fastq_names import SampleFiles, match_samples
+from .mixs_checks import (
+    GEO_LOC_RE,
+    ONTOLOGY_RE,
+    cell_text,
+    is_declared_missing,
+    one_line,
+    parse_lat_lon,
+    validate_iso_date,
+)
 from .workspace import Workspace
-
-PORTALS = ("both", "ena", "ncbi")
-LAYOUTS = ("paired", "single")
 
 SUBMISSION_PACKAGES: dict[str, dict[str, list[str]]] = {
     "mimarks-survey": {
@@ -116,128 +126,8 @@ SUBMISSION_PACKAGES: dict[str, dict[str, list[str]]] = {
     },
 }
 
-_NA_TOKENS = {
-    "",
-    "na",
-    "n/a",
-    "nan",
-    "none",
-    "null",
-    "missing",
-    "not applicable",
-    "not collected",
-    "not provided",
-}
-_ONTOLOGY_RE = re.compile(r"\b(?:ENVO|UBERON|PO|PATO|NCBITaxon|MIXS):\d{5,9}\b")
-_GEO_LOC_RE = re.compile(r"^[A-Za-z][A-Za-z\s.'-]+(?::\s*[^\t\r\n]+)?$")
-_MIXS_LATLON_RE = re.compile(
-    r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([NS])\s+([0-9]+(?:\.[0-9]+)?)\s*([EW])\s*$",
-    re.IGNORECASE,
-)
-_DEC_LATLON_RE = re.compile(
-    r"^\s*(-?[0-9]+(?:\.[0-9]+)?)\s*[, ]\s*(-?[0-9]+(?:\.[0-9]+)?)\s*$"
-)
-_FASTQ_EXTS = (".fastq.gz", ".fq.gz", ".fastq", ".fq")
-_R1_RE = re.compile(r"(?:_R1(?:_001)?|_1)\.(?:fastq|fq)(?:\.gz)?$", re.IGNORECASE)
-_R2_RE = re.compile(r"(?:_R2(?:_001)?|_2)\.(?:fastq|fq)(?:\.gz)?$", re.IGNORECASE)
-
-
 class SubmissionRefused(Exception):
     """Submission preparation or verification could not start."""
-
-
-def _is_empty(val: Any) -> bool:
-    if val is None or (isinstance(val, float) and pd.isna(val)):
-        return True
-    return str(val).strip().lower() in _NA_TOKENS
-
-
-def _clean_str(val: Any) -> str:
-    if _is_empty(val):
-        return ""
-    return str(val).strip()
-
-
-def _parse_single_iso_date(token: str) -> tuple[bool, dt.date | None]:
-    """Validate YYYY, YYYY-MM, YYYY-MM-DD, or ISO timestamp with real calendar bounds."""
-    s = token.strip()
-    if not s:
-        return False, None
-    # Strip optional time component for date part validation
-    date_part = s.split("T", 1)[0] if "T" in s else s
-    if "T" in s:
-        time_part = s.split("T", 1)[1]
-        if not re.match(r"^\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:?\d{2})?$", time_part):
-            return False, None
-        hh = int(time_part[0:2])
-        mm = int(time_part[3:5])
-        ss = int(time_part[6:8]) if len(time_part) >= 8 and time_part[5] == ":" else 0
-        if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
-            return False, None
-
-    parts = date_part.split("-")
-    if len(parts) == 1 and re.match(r"^\d{4}$", parts[0]):
-        y = int(parts[0])
-        if 1900 <= y <= 2100:
-            return True, dt.date(y, 1, 1)
-        return False, None
-    if len(parts) == 2 and re.match(r"^\d{4}$", parts[0]) and re.match(r"^\d{2}$", parts[1]):
-        y, m = int(parts[0]), int(parts[1])
-        if 1900 <= y <= 2100 and 1 <= m <= 12:
-            return True, dt.date(y, m, 1)
-        return False, None
-    if (
-        len(parts) == 3
-        and re.match(r"^\d{4}$", parts[0])
-        and re.match(r"^\d{2}$", parts[1])
-        and re.match(r"^\d{2}$", parts[2])
-    ):
-        y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
-        if not (1900 <= y <= 2100):
-            return False, None
-        try:
-            return True, dt.date(y, m, d)
-        except ValueError:
-            return False, None
-    return False, None
-
-
-def validate_iso_date(val: str) -> bool:
-    """Validate ISO-8601 date or start/end interval with calendar checks."""
-    s = val.strip()
-    if "/" in s:
-        parts = s.split("/")
-        if len(parts) != 2:
-            return False
-        ok1, d1 = _parse_single_iso_date(parts[0])
-        ok2, d2 = _parse_single_iso_date(parts[1])
-        return bool(ok1 and ok2 and d1 is not None and d2 is not None and d1 <= d2)
-    ok, _ = _parse_single_iso_date(s)
-    return ok
-
-
-def parse_lat_lon(val: str) -> tuple[bool, float | None, float | None]:
-    """Parse MIxS (`23.5 S 46.6 W`) or decimal (`-23.5 -46.6`) coordinates with bounds."""
-    s = val.strip()
-    m = _MIXS_LATLON_RE.match(s)
-    if m:
-        lat = float(m.group(1))
-        ns = m.group(2).upper()
-        lon = float(m.group(3))
-        ew = m.group(4).upper()
-        if not (0.0 <= lat <= 90.0 and 0.0 <= lon <= 180.0):
-            return False, None, None
-        signed_lat = -lat if ns == "S" else lat
-        signed_lon = -lon if ew == "W" else lon
-        return True, round(signed_lat, 6), round(signed_lon, 6)
-    m2 = _DEC_LATLON_RE.match(s)
-    if m2:
-        lat = float(m2.group(1))
-        lon = float(m2.group(2))
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-            return False, None, None
-        return True, round(lat, 6), round(lon, 6)
-    return False, None, None
 
 
 def _check_fastq_integrity(path: Path) -> tuple[bool, bool, str | None]:
@@ -267,31 +157,38 @@ def _check_fastq_integrity(path: Path) -> tuple[bool, bool, str | None]:
         return False, False, f"corrupt_gzip: {type(exc).__name__}"
 
 
+def _check_sample_names(sample_ids: list[str], *, one_file_each: bool) -> None:
+    """Sample names become file names of the Webin manifests, so they cannot name another folder."""
+    unsafe = [sid for sid in sample_ids if sid in ("", ".", "..") or re.search(r"[/\\\x00-\x1f\x7f]", sid)]
+    if unsafe:
+        raise SubmissionRefused(
+            "nomes de amostra vazios, com barra ou com caractere de controle: "
+            + ", ".join(repr(s) for s in unsafe[:10])
+        )
+    if one_file_each:
+        spelled: dict[str, str] = {}
+        for sid in sample_ids:
+            first = spelled.setdefault(sid.casefold(), sid)
+            if first != sid:
+                raise SubmissionRefused(
+                    f"as amostras {first!r} e {sid!r} diferem só em maiúsculas; em muitos computadores o arquivo "
+                    ".manifest de uma gravaria por cima do da outra"
+                )
+
+
+def sample_id_column(columns: list[str]) -> str:
+    """Column with the sample names: the first known name, else the first column."""
+    return next(
+        (c for c in ("sample_name", "sample", "sample_id", "sample-id", "ID") if c in columns), columns[0]
+    )
+
+
 def _discover_fastqs(
-    fastq_dir: Path, sample_ids: list[str]
-) -> tuple[dict[str, tuple[Path | None, Path | None]], list[str]]:
+    fastq_dir: Path, sample_ids: list[str], *, single: bool
+) -> tuple[dict[str, SampleFiles], list[str]]:
     if not fastq_dir.is_dir():
         raise SubmissionRefused(f"pasta FASTQ não encontrada: {fastq_dir}")
-    all_files = sorted(
-        p
-        for p in fastq_dir.iterdir()
-        if p.is_file() and any(p.name.lower().endswith(ext) for ext in _FASTQ_EXTS)
-    )
-    matched: dict[str, tuple[Path | None, Path | None]] = {}
-    used_names: set[str] = set()
-    for sid in sample_ids:
-        cands = [p for p in all_files if p.name.startswith((f"{sid}_", f"{sid}."))]
-        r1 = next((p for p in cands if _R1_RE.search(p.name)), None)
-        r2 = next((p for p in cands if _R2_RE.search(p.name)), None)
-        if r1 is None and len(cands) == 1:
-            r1 = cands[0]
-        matched[sid] = (r1, r2)
-        if r1 is not None:
-            used_names.add(r1.name)
-        if r2 is not None:
-            used_names.add(r2.name)
-    orphans = [p.name for p in all_files if p.name not in used_names]
-    return matched, orphans
+    return match_samples((p.name for p in fastq_dir.iterdir() if p.is_file()), sample_ids, single=single)
 
 
 def _build_ena_webin_manifest(
@@ -333,7 +230,7 @@ def run_submission_prep(
     study_accession: str = "",
     organism: str | None = None,
     platform: str = "ILLUMINA",
-    instrument: str = "Illumina MiSeq",
+    instrument: str = "",
     library_strategy: str = "AMPLICON",
     library_source: str = "METAGENOMIC",
     library_selection: str = "PCR",
@@ -353,23 +250,22 @@ def run_submission_prep(
         raise SubmissionRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
     out_pfx = safe_prefix(prefix, SubmissionRefused) or "submission"
-    sep = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(metadata_path, SubmissionRefused, sep=sep, dtype=str, keep_default_na=True)
+    sep = column_separator(metadata_path)
+    df = read_labeled_tsv(metadata_path, SubmissionRefused, sep=sep, dtype=str, keep_default_na=True)
     if df.empty or len(df.columns) < 1:
         raise SubmissionRefused(f"arquivo de metadados vazio: {metadata_path}")
 
+    df.columns = [one_line(str(c)) for c in df.columns]
     first_col = df.columns[0]
     df = df.loc[~df[first_col].astype(str).str.strip().str.startswith("#q2:")].copy()
     if df.empty:
         raise SubmissionRefused("metadados sem amostras após remover diretiva #q2:")
 
-    id_col = next(
-        (c for c in ("sample_name", "sample", "sample_id", "sample-id", "ID") if c in df.columns),
-        first_col,
-    )
-    df[id_col] = df[id_col].astype(str).str.strip()
+    id_col = sample_id_column(list(df.columns))
+    df[id_col] = df[id_col].fillna("").astype(str).str.strip()
     refuse_duplicate_ids(df[id_col], SubmissionRefused, what="metadados")
     sample_ids = df[id_col].tolist()
+    _check_sample_names(sample_ids, one_file_each=portal in ("ena", "both"))
     n_samples = len(sample_ids)
     cols_lower = {c.lower().strip(): c for c in df.columns}
 
@@ -388,6 +284,7 @@ def run_submission_prep(
     issues: list[dict[str, str]] = []
     missing_required_total = 0
     invalid_format_total = 0
+    declared_missing: dict[str, int] = {}
 
     for _, row in df.iterrows():
         sid = str(row[id_col]).strip()
@@ -397,15 +294,18 @@ def run_submission_prep(
                 rec[col] = sid
             elif col == "organism":
                 src_c = cols_lower.get("organism")
-                val = _clean_str(row[src_c]) if src_c else ""
+                val = cell_text(row[src_c]) if src_c else ""
                 rec[col] = val or (organism.strip() if organism else "")
             else:
                 src_c = cols_lower.get(col.lower())
-                rec[col] = _clean_str(row[src_c]) if src_c else ""
+                rec[col] = cell_text(row[src_c]) if src_c else ""
         bs_rows.append(rec)
 
         for field in req_fields:
             v = rec.get(field, "")
+            if is_declared_missing(v) and field not in ("sample_name", "organism"):
+                declared_missing[field] = declared_missing.get(field, 0) + 1
+                continue
             if not v:
                 missing_required_total += 1
                 issues.append(
@@ -444,7 +344,7 @@ def run_submission_prep(
                             "detail": "expected MIxS (lat N/S lon E/W) or decimal lat/lon within [-90..90, -180..180]",
                         }
                     )
-            elif field in ("env_broad_scale", "env_local_scale", "env_medium") and not _ONTOLOGY_RE.search(v):
+            elif field in ("env_broad_scale", "env_local_scale", "env_medium") and not ONTOLOGY_RE.search(v):
                 invalid_format_total += 1
                 issues.append(
                     {
@@ -455,7 +355,7 @@ def run_submission_prep(
                         "detail": "expected ontology CURIE such as ENVO:00000000 or UBERON:0000000",
                     }
                 )
-            elif field == "geo_loc_name" and not _GEO_LOC_RE.match(v):
+            elif field == "geo_loc_name" and not GEO_LOC_RE.match(v):
                 invalid_format_total += 1
                 issues.append(
                     {
@@ -468,46 +368,54 @@ def run_submission_prep(
                 )
 
     # FASTQ matching, checksums, and gzip integrity
-    fq_map: dict[str, tuple[Path | None, Path | None]] = {}
+    fq_map: dict[str, SampleFiles] = {}
     orphan_fastqs: list[str] = []
     if fastq_dir is not None:
-        fq_map, orphan_fastqs = _discover_fastqs(fastq_dir, sample_ids)
+        fq_map, orphan_fastqs = _discover_fastqs(fastq_dir, sample_ids, single=layout == "single")
 
     checksum_rows: list[dict[str, Any]] = []
     fastq_by_sample: dict[str, dict[str, dict[str, Any]]] = {}
     seen_files: dict[str, int] = {}
     missing_r1 = 0
     missing_r2 = 0
+    several_candidates = 0
     corrupt_fastqs = 0
     bad_header_fastqs = 0
 
-    for sid in sample_ids:
-        r1_p, r2_p = fq_map.get(sid, (None, None))
-        fastq_by_sample[sid] = {}
-        if fastq_dir is not None:
-            if r1_p is None:
-                missing_r1 += 1
-                issues.append(
-                    {
-                        "sample_name": sid,
-                        "field": "fastq_1",
-                        "check_code": "missing_fastq_r1",
-                        "value": "",
-                        "detail": "no matching R1 FASTQ file in fastq_dir",
-                    }
-                )
-            if layout == "paired" and r2_p is None:
-                missing_r2 += 1
-                issues.append(
-                    {
-                        "sample_name": sid,
-                        "field": "fastq_2",
-                        "check_code": "missing_fastq_r2",
-                        "value": "",
-                        "detail": "no matching R2 FASTQ file in fastq_dir for paired layout",
-                    }
-                )
+    def _fastq_issue(sid: str, mate: str, code: str, value: str, detail: str) -> None:
+        issues.append(
+            {"sample_name": sid, "field": f"fastq_{mate}", "check_code": code, "value": value, "detail": detail}
+        )
 
+    for sid in sample_ids:
+        files = fq_map.get(sid, SampleFiles())
+        fastq_by_sample[sid] = {}
+        found: dict[str, Path] = {}
+        for mate, names in (("1", files.r1), ("2", files.r2)):
+            if fastq_dir is None:
+                continue
+            if layout == "single" and mate == "2":
+                if names:
+                    _fastq_issue(sid, mate, "r2_not_used_in_single_layout", ", ".join(names),
+                                 "R2 file in fastq_dir, layout declared as single")
+                continue
+            if not names:
+                if mate == "1":
+                    missing_r1 += 1
+                else:
+                    missing_r2 += 1
+                _fastq_issue(sid, mate, f"missing_fastq_r{mate}", "", f"no matching R{mate} FASTQ file in fastq_dir")
+            elif len(names) > 1:
+                several_candidates += 1
+                _fastq_issue(sid, mate, "several_fastq_files_for_one_mate", ", ".join(names),
+                             f"{len(names)} files read as R{mate} of this sample; none was written in the tables")
+            else:
+                found[f"R{mate}"] = fastq_dir / names[0]
+                if names[0] in files.extra_text:
+                    _fastq_issue(sid, mate, "fastq_name_has_other_text", names[0],
+                                 "the file name has more text between the sample name and the mate")
+
+        r1_p, r2_p = found.get("R1"), found.get("R2")
         mates = [("R1", r1_p)] + ([("R2", r2_p)] if layout == "paired" else [])
         for mate, fpath in mates:
             if fpath is None:
@@ -519,7 +427,7 @@ def run_submission_prep(
                 issues.append(
                     {
                         "sample_name": sid,
-                        "field": f"fastq_{mate.lower()}",
+                        "field": f"fastq_{mate[1]}",
                         "check_code": "corrupt_or_empty_fastq",
                         "value": fpath.name,
                         "detail": err_detail or "gzip/file integrity failed",
@@ -530,7 +438,7 @@ def run_submission_prep(
                 issues.append(
                     {
                         "sample_name": sid,
-                        "field": f"fastq_{mate.lower()}",
+                        "field": f"fastq_{mate[1]}",
                         "check_code": "invalid_fastq_header",
                         "value": fpath.name,
                         "detail": "first byte of decompressed stream is not '@'",
@@ -634,7 +542,8 @@ def run_submission_prep(
         }
 
     # ENA Sample sheet, Webin reads table, and per-sample Webin-CLI .manifest files
-    webin_manifest_count = 0
+    webin_rows: list[dict[str, str]] = []
+    other_manifests: list[str] = []
     if portal in ("ena", "both"):
         ena_sample_rows: list[dict[str, Any]] = []
         ena_read_rows: list[dict[str, str]] = []
@@ -644,19 +553,18 @@ def run_submission_prep(
         for rec in bs_rows:
             sid = rec["sample_name"]
             lat_v, lon_v = latlon_parsed.get(sid, (None, None))
+            no_coord = rec.get("lat_lon", "") if is_declared_missing(rec.get("lat_lon", "")) else ""
+            place = rec.get("geo_loc_name", "")
+            country, _, region = (place, "", "") if is_declared_missing(place) else place.partition(":")
             ena_sample_rows.append(
                 {
                     "sample_alias": sid,
                     "scientific_name": rec.get("organism", ""),
                     "collection date": rec.get("collection_date", ""),
-                    "geographic location (country and/or sea)": rec.get("geo_loc_name", "").split(":", 1)[0].strip(),
-                    "geographic location (region and locality)": (
-                        rec.get("geo_loc_name", "").split(":", 1)[1].strip()
-                        if ":" in rec.get("geo_loc_name", "")
-                        else ""
-                    ),
-                    "geographic location (latitude)": "" if lat_v is None else str(lat_v),
-                    "geographic location (longitude)": "" if lon_v is None else str(lon_v),
+                    "geographic location (country and/or sea)": country.strip(),
+                    "geographic location (region and locality)": region.strip(),
+                    "geographic location (latitude)": no_coord if lat_v is None else str(lat_v),
+                    "geographic location (longitude)": no_coord if lon_v is None else str(lon_v),
                     "broad-scale environmental context": rec.get("env_broad_scale", ""),
                     "local-scale environmental context": rec.get("env_local_scale", ""),
                     "environmental medium": rec.get("env_medium", ""),
@@ -694,8 +602,17 @@ def run_submission_prep(
                 r2_name=r2_name,
             )
             m_path = manifest_dir / f"{sid}.manifest"
-            write_text_atomic(m_path, m_text)
-            webin_manifest_count += 1
+            webin_rows.append(
+                {"sample_name": sid, "filename": m_path.name, "sha256": write_text_atomic(m_path, m_text)}
+            )
+
+        written = {r["filename"] for r in webin_rows}
+        other_manifests = sorted(p.name for p in manifest_dir.glob("*.manifest") if p.name not in written)
+        idx_path = target_dir / "ena_webin_manifests.tsv"
+        artifacts["ena_webin_manifests"] = {
+            "path": str(idx_path),
+            "sha256": write_text_atomic(idx_path, pd.DataFrame(webin_rows).to_csv(sep="\t", index=False)),
+        }
 
         ena_s_path = target_dir / "ena_samples.tsv"
         artifacts["ena_samples"] = {
@@ -723,14 +640,17 @@ def run_submission_prep(
         "fastq_files_checksummed": len(checksum_rows),
         "missing_required_count": missing_required_total,
         "invalid_format_count": invalid_format_total,
+        "declared_missing_by_field": declared_missing,
         "missing_fastq_r1_count": missing_r1,
         "missing_fastq_r2_count": missing_r2,
+        "several_fastq_candidates_count": several_candidates,
         "corrupt_or_empty_fastq_count": corrupt_fastqs,
         "invalid_fastq_header_count": bad_header_fastqs,
         "duplicate_fastq_filenames": dup_filenames,
         "orphan_fastq_files": orphan_fastqs,
         "orphan_fastq_count": len(orphan_fastqs),
-        "webin_manifests_written": webin_manifest_count,
+        "webin_manifests_written": len(webin_rows),
+        "webin_manifests_not_from_this_run": other_manifests,
         "total_issues_count": len(issues),
     }
 
@@ -750,6 +670,11 @@ def run_submission_prep(
         "library_strategy": library_strategy,
         "library_source": library_source,
         "library_selection": library_selection,
+        "blank_declarations": [
+            name for name, value in (("study_accession", study_accession), ("instrument", instrument))
+            if not value.strip()
+        ],
+        "id_column": str(id_col),
         "out_dir": str(target_dir),
         "fastq_dir": str(fastq_dir.resolve()) if fastq_dir is not None else None,
         "summary": summary,
@@ -775,8 +700,21 @@ def run_submission_prep(
     )
     return {
         "output": {"path": str(out_path), "sha256": out_sha},
+        "issues": issues,
         **payload,
     }
+
+
+def _own_folder(ws: Workspace, folder: Path, artifacts: dict[str, Any]) -> Path:
+    """`folder` in this project when the manifest was written before the project folder was moved or copied."""
+    for info in artifacts.values():
+        parts = Path(str((info or {}).get("path") or "")).parts if isinstance(info, dict) else ()
+        if ws.home.name in parts:
+            old = Path(*parts[: len(parts) - 1 - parts[::-1].index(ws.home.name)])
+            for root in (old, old.resolve()):
+                if folder.is_relative_to(root):
+                    return ws.root / folder.relative_to(root)
+    return folder
 
 
 def run_submission_verify(
@@ -806,7 +744,7 @@ def run_submission_verify(
     for name, info in sorted(artifacts_map.items()):
         if not isinstance(info, dict) or not info.get("path"):
             continue
-        p = Path(info["path"])
+        p = own_file(ws, Path(info["path"]))
         exp_sha = str(info.get("sha256") or "")
         if not p.is_file():
             artifact_mismatches += 1
@@ -829,8 +767,26 @@ def run_submission_verify(
             }
         )
 
+    webin_checked = 0
+    webin_mismatches: list[dict[str, Any]] = []
+    index_path = (artifacts_map.get("ena_webin_manifests") or {}).get("path")
+    index = own_file(ws, Path(index_path)) if index_path else None
+    if index is not None and index.is_file():
+        idx_df = read_labeled_tsv(index, SubmissionRefused, dtype=str)
+        for row in idx_df.itertuples():
+            p = index.with_suffix("") / str(row.filename)
+            webin_checked += 1
+            exists = p.is_file()
+            ok = exists and sha256_file(p) == str(row.sha256)
+            if not ok:
+                webin_mismatches.append(
+                    {"sample_name": str(row.sample_name), "path": str(p), "exists": exists, "sha256_match": False}
+                )
+
     fq_dir_raw = str(fastq_dir) if fastq_dir is not None else manifest.get("fastq_dir")
     fq_dir_path = Path(fq_dir_raw) if fq_dir_raw else None
+    if fastq_dir is None and fq_dir_path is not None:
+        fq_dir_path = _own_folder(ws, fq_dir_path, artifacts_map)
 
     fastq_checks: list[dict[str, Any]] = []
     fastq_missing = 0
@@ -838,8 +794,9 @@ def run_submission_verify(
     fastq_corrupt = 0
 
     chk_info = artifacts_map.get("fastq_checksums")
-    if isinstance(chk_info, dict) and chk_info.get("path") and Path(chk_info["path"]).is_file():
-        chk_df = read_tsv(Path(chk_info["path"]), SubmissionRefused)
+    chk_path = own_file(ws, Path(chk_info["path"])) if isinstance(chk_info, dict) and chk_info.get("path") else None
+    if chk_path is not None and chk_path.is_file():
+        chk_df = read_labeled_tsv(chk_path, SubmissionRefused)
         if not chk_df.empty:
             if fq_dir_path is None or not fq_dir_path.is_dir():
                 raise SubmissionRefused(
@@ -895,6 +852,7 @@ def run_submission_verify(
     prep_issues = int((manifest.get("summary") or {}).get("total_issues_count") or 0)
     integrity_ok = (
         artifact_mismatches == 0
+        and not webin_mismatches
         and fastq_missing == 0
         and fastq_checksum_mismatches == 0
         and fastq_corrupt == 0
@@ -911,6 +869,8 @@ def run_submission_verify(
         "integrity_ok": bool(integrity_ok),
         "artifacts_checked": len(artifact_checks),
         "artifact_mismatches": artifact_mismatches,
+        "webin_manifests_checked": webin_checked,
+        "webin_manifest_mismatches": len(webin_mismatches),
         "fastqs_checked": len(fastq_checks),
         "fastqs_missing": fastq_missing,
         "fastq_checksum_mismatches": fastq_checksum_mismatches,
@@ -929,6 +889,8 @@ def run_submission_verify(
             "integrity_ok": bool(integrity_ok),
             "artifacts_checked": len(artifact_checks),
             "artifact_mismatches": artifact_mismatches,
+            "webin_manifests_checked": webin_checked,
+            "webin_manifest_mismatches": len(webin_mismatches),
             "fastqs_checked": len(fastq_checks),
             "fastqs_missing": fastq_missing,
             "fastq_checksum_mismatches": fastq_checksum_mismatches,

@@ -167,6 +167,17 @@ def test_reconciliation_flags_md5_mismatch_and_missing_file(tmp_path):
     assert summary["equal"] == 1
 
 
+@pytest.mark.parametrize(("drive_path", "folder"), [
+    ("gdrive:Estudos 2026/P1", "gdrive:Estudos 2026/P1"),
+    ("gdrive_ro:P1", "gdrive_ro:P1"),
+    ("Estudos/P1", "gdrive_ro:Estudos/P1"),
+    ("Estudo: parte 1/P1", "Estudo: parte 1/P1"),
+    ("Estudos 2026: parte 1/P1", "gdrive_ro:Estudos 2026: parte 1/P1"),
+])
+def test_drive_path_can_name_its_remote(drive_path, folder):
+    assert reconcile.drive_folder(drive_path) == folder
+
+
 def test_reconciliation_only_lists_drive_never_downloads(tmp_path):
     ws = make_workspace(tmp_path, RUNS_WITH_DRIVE)
     rclone = FakeRclone(listing=[])

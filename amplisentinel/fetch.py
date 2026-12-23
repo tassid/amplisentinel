@@ -8,7 +8,7 @@
    (amplisentinel.yaml). Too little space refuses the fetch with no state change.
 3. Moves the run PENDING -> FETCHING (a run already in FETCHING is resumed).
 4. Gets each file into <workspace>/runs/<RUN>/fastq/:
-   - from Google Drive with `rclone copyto gdrive_ro:...` when the run has a
+   - from Google Drive with `rclone copyto <remote>:...` when the run has a
      `drive_path` and exactly one file with that name is there;
    - otherwise from ENA over HTTPS, into `<file>.part`, resumed with an HTTP
      Range request when the .part file already exists. A transfer that ends
@@ -37,6 +37,9 @@ import json
 import math
 import os
 import shutil
+import ssl
+import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -46,7 +49,10 @@ from pathlib import Path
 
 from . import inventory as inv
 from . import reconcile
+from .common import space_in_folder
 from .ext import Runner, ToolError, call, save_log, subprocess_runner
+from .ledger import replacing
+from .locks import one_command_per_run
 from .runs import ConfigError, RunConfig
 from .samplesheet import SamplesheetError, inspect_file, read_samplesheet
 from .workspace import Workspace
@@ -70,6 +76,53 @@ class DownloadError(Exception):
 
 # Failures of network and file I/O that are recorded literally instead of raised.
 TRANSFER_ERRORS = (OSError, ValueError, http.client.HTTPException, DownloadError)
+
+# Pauses, in seconds, before the same download goes on after the connection fell.
+RETRY_WAITS_S = (5, 15, 45, 90)
+
+
+class ShortTransfer(DownloadError):
+    """The connection closed before the whole file arrived."""
+
+
+def _connection_fell(exc: Exception) -> bool:
+    """True for what a new connection can solve; a file the server does not have is not."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (408, 429) or exc.code >= 500
+    return isinstance(exc, (ShortTransfer, urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError,
+                            http.client.HTTPException))
+
+
+def download_whole(url: str, part: Path, size: int, downloader: Downloader, *, retry: bool = True) -> list[str]:
+    """Download into `part`, going on from where it stopped when the connection falls.
+
+    The pauses start again when bytes arrived. Returns the literal text of the
+    interruptions. The last error is raised with them in `interruptions`.
+    """
+    interruptions: list[str] = []
+    failures = 0
+    while True:
+        before = _local_size(part)
+        try:
+            downloader(url, part)
+            # A connection closed early can end the read with no exception.
+            got = _local_size(part)
+            if got < size:
+                raise ShortTransfer(
+                    f"transferência terminou com {got} de {size} bytes informados pelo ENA; "
+                    f"arquivo parcial mantido em {part}"
+                )
+            return interruptions
+        except TRANSFER_ERRORS as exc:
+            interruptions.append(f"{type(exc).__name__}: {exc}")
+            failures = 1 if _local_size(part) > before else failures + 1
+            if not retry or not _connection_fell(exc) or failures > len(RETRY_WAITS_S):
+                exc.interruptions = interruptions
+                raise
+            wait = RETRY_WAITS_S[failures - 1]
+            print(f"{part.name.removesuffix('.part')}: conexão interrompida em {_local_size(part)} de {size} bytes; "
+                  f"continua em {wait} s", file=sys.stderr, flush=True)
+            time.sleep(wait)
 
 
 @dataclass(frozen=True)
@@ -183,11 +236,9 @@ def _local_size(path: Path) -> int:
 
 
 def _write_json_atomic(path: Path, data: dict) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    with replacing(path) as tmp:
+        tmp.write_text(text, encoding="utf-8")
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -276,7 +327,7 @@ def _finish(ws: Workspace, run: str, manifest: dict, *, equal: int) -> dict:
     }
 
 
-def _fetch_own_files(ws: Workspace, run: str, rc: RunConfig) -> dict:
+def _fetch_own_files(ws: Workspace, run: str, rc: RunConfig, inspected: dict[Path, dict] | None = None) -> dict:
     """Check the researcher's own files where they are."""
     try:
         data = read_samplesheet(ws.root, rc.samplesheet or "")
@@ -293,7 +344,7 @@ def _fetch_own_files(ws: Workspace, run: str, rc: RunConfig) -> dict:
     )
     entries: list[dict] = []
     problems: list[dict] = []
-    checked: dict[Path, dict] = {}
+    checked: dict[Path, dict] = dict(inspected or {})
     for f in data.files:
         if f.path not in checked:
             checked[f.path] = inspect_file(f.path)
@@ -332,6 +383,7 @@ def _fetch_own_files(ws: Workspace, run: str, rc: RunConfig) -> dict:
     return _finish(ws, run, manifest, equal=sum(e["equal"] is True for e in entries))
 
 
+@one_command_per_run(FetchRefused)
 def run_fetch(
     ws: Workspace,
     run: str,
@@ -342,8 +394,12 @@ def run_fetch(
     runner: Runner = subprocess_runner,
     downloader: Downloader = http_download,
     free_bytes: FreeBytes = disk_free,
+    inspected: dict[Path, dict] | None = None,
 ) -> dict:
-    """Fetch and check one run. Returns a summary; raises FetchRefused before any state change."""
+    """Fetch and check one run. Returns a summary; raises FetchRefused before any state change.
+
+    `inspected` holds results of `inspect_file` that the caller already has, by path.
+    """
     if via not in ("direct", "fetchngs"):
         raise FetchRefused(f"--via aceita direct ou fetchngs, não {via}")
     if source not in ("auto", "drive", "ena"):
@@ -355,7 +411,7 @@ def run_fetch(
     if rc.samplesheet:
         if via != "direct" or source != "auto":
             raise FetchRefused(f"corrida {run}: --via e --source valem só para dados públicos (accessions)")
-        return _fetch_own_files(ws, run, rc)
+        return _fetch_own_files(ws, run, rc, inspected)
     if not rc.accessions:
         raise FetchRefused(
             f"corrida {run}: falta 'accessions' (dados públicos) ou 'samplesheet' (seus arquivos) em config/runs.yaml"
@@ -368,6 +424,9 @@ def run_fetch(
     cfg = settings(ws)
     if via == "fetchngs" and not cfg.fetchngs_release:
         raise FetchRefused("--via fetchngs exige fetch.fetchngs_release em amplisentinel.yaml (release travada)")
+    notice = space_in_folder(ws.root) if via == "fetchngs" else None
+    if notice:
+        raise FetchRefused(f"corrida {run}: {notice}")
 
     current = _startable_state(ws, run)
 
@@ -411,7 +470,7 @@ def run_fetch(
         problems.extend(extra)
     else:
         drive: list[reconcile.DriveFile] | None = None
-        listing_failed = False
+        listing_failed = server_down = False
         if rc.drive_path and source in ("auto", "drive") and any(not (fastq_dir / f.name).exists() for f in files):
             try:
                 drive, _ = reconcile.list_drive(ws, rc.drive_path, runner, context={"run": run})
@@ -429,7 +488,7 @@ def run_fetch(
                     problems.append({"accession": f.accession, "file": f.name,
                                      "reason": f"{len(matches)} arquivos com esse nome no Drive"})
                     continue
-                remote = f"{reconcile.DRIVE_REMOTE}:{rc.drive_path}/{matches[0].path}"
+                remote = f"{reconcile.drive_folder(rc.drive_path)}/{matches[0].path}"
                 try:
                     call(ws, ["rclone", "copyto", remote, str(final)],
                          version_argv=["rclone", "version"], runner=runner, context={"run": run})
@@ -439,21 +498,20 @@ def run_fetch(
                 continue
             part = fastq_dir / f"{f.name}.part"
             try:
-                downloader(f.url, part)
-                # A connection closed early can end the read with no exception.
-                size = _local_size(part)
-                if size < f.bytes:
-                    raise DownloadError(
-                        f"transferência terminou com {size} de {f.bytes} bytes informados pelo ENA; "
-                        f"arquivo parcial mantido em {part}"
-                    )
+                interruptions = download_whole(f.url, part, f.bytes, downloader, retry=not server_down)
             except TRANSFER_ERRORS as exc:  # kept literally in a log file
-                log = save_log(ws, "ena-download.stderr", f"{f.url}\n{type(exc).__name__}: {exc}".encode())
+                server_down = server_down or _connection_fell(exc)  # the other files get one attempt each
+                text = "\n".join([f.url, *getattr(exc, "interruptions", [])])
+                log = save_log(ws, "ena-download.stderr", text.encode())
                 problems.append({"accession": f.accession, "file": f.name,
                                  "reason": "download do ENA interrompido", "log": log})
                 continue
             os.replace(part, final)
             origin[f.name] = {"source": "ena", "location": f.url}
+            if interruptions:
+                text = "\n".join([f.url, *interruptions])
+                origin[f.name]["interruptions"] = {
+                    "count": len(interruptions), "log": save_log(ws, "ena-download.stderr", text.encode())}
 
     entries: list[dict] = []
     for f in files:
@@ -471,10 +529,12 @@ def run_fetch(
             "md5_obtained": obtained,
             "equal": obtained == f.md5,
         }
+        if "interruptions" in got:
+            entry["interruptions"] = got["interruptions"]
         entries.append(entry)
         if obtained is not None:
             ws.ledger.append("file_verified", {"run": run, **{k: entry[k] for k in (
-                "file", "source", "bytes", "md5_expected", "md5_obtained", "equal")}})
+                "file", "source", "bytes", "md5_expected", "md5_obtained", "equal", "interruptions") if k in entry}})
             if obtained != f.md5:
                 problems.append({"accession": f.accession, "file": f.name, "reason": "MD5 local diferente do ENA"})
         elif not any(p.get("file") == f.name for p in problems):

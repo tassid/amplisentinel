@@ -21,7 +21,9 @@ class FakeMergeTools:
         self.calls.append(list(argv))
         if argv[1] in ("version", "--version"):
             return CallResult(0, b"docker version 27.3.1\n", b"")
-        for flag in ("--o-merged-table", "--o-merged-data", "--o-classification", "--o-out-fp"):
+        if "replay-supplement" in argv:  # the flags of the real command, which takes one file or folder
+            assert argv.count("--in-fp") == 1 and Path(argv[argv.index("--in-fp") + 1]).is_dir()
+        for flag in ("--o-merged-table", "--o-merged-data", "--o-classification", "--out-fp"):
             if flag in argv:
                 p = Path(argv[argv.index(flag) + 1])
                 p.parent.mkdir(parents=True, exist_ok=True)

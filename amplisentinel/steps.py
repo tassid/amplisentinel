@@ -2,14 +2,16 @@
 
 `amplisentinel steps` shows the path that the QIIME 2 tutorials teach one command at
 a time, next to the AmpliSentinel command that covers each step. For a run it
-also shows which steps have a record: a ledger event or a file in results/.
+also shows which steps have a record: a ledger event, a file in results/ or a
+QIIME 2 file that `amplisentinel watch` listed for that run.
 
 Texts say what a step does, receives and produces, and which choice belongs to
 the researcher. They never give a value for a choice, never judge a result and
 never say what to do next (CLAUDE.md: data, not opinions).
 
 Output file names come from the documentation of nf-core/ampliseq 3.1.0 and
-nf-core/mag 5.0.0. Another release can use other names; then the step shows
+nf-core/mag 5.0.0, checked against the output lists in the tests of nf-core/mag
+5.0.0 and 5.5.0. Another release can use other names; then the step shows
 "sem registro" although the pipeline did it.
 """
 
@@ -19,8 +21,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .nextflow_log import pipeline_errors, pipeline_warnings
 from .queries import QueryError, _check_run, _source
 from .runs import AMPLISEQ, RunConfig
+from .watch_files import inventory_path, load_inventory
 from .workspace import Workspace
 
 MAG = "nf-core/mag"
@@ -30,6 +34,11 @@ NOT_RECORDED = "sem registro"
 SKIPPED = "desligada"
 NOT_APPLICABLE = "não se aplica"
 BLOCKED = "BLOCKED"
+RECORDED_MEANING = ("com registro = existe evento no ledger, arquivo em results/ ou arquivo do QIIME 2 listado pelo vigia. "
+                    "Não diz se o resultado serve.")
+
+WARNINGS_TITLE = "avisos que o pipeline escreveu, no texto original"
+ERRORS_TITLE = "erros que o pipeline escreveu na última execução, no texto original"
 
 STATE_MEANING = {
     "PENDING": "corrida registrada; nenhum arquivo conferido ainda",
@@ -37,7 +46,7 @@ STATE_MEANING = {
     "MD5_OK": "arquivos conferidos; o pipeline ainda não começou",
     "PROCESSING": "o pipeline começou; as métricas ainda não foram extraídas",
     "MEASURED": "métricas extraídas e comparadas com config/rules.yaml",
-    "PUBLISHED": "resultados copiados para fora deste computador e conferidos",
+    "PUBLISHED": "arquivos copiados para fora deste computador e conferidos",
     "CLEANED": "FASTQ e arquivos temporários locais apagados depois da cópia conferida",
     "BLOCKED": "parada; só sai com uma justificativa escrita pela pesquisadora",
 }
@@ -133,7 +142,8 @@ STORE = Step(
     "cópia conferida no destino configurado",
     commands=("amplisentinel publish <CORRIDA>", "amplisentinel clean <CORRIDA>"),
     choice="quando apagar os FASTQ locais",
-    note="clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.",
+    note="publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish "
+    "de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.",
     events=("published", "cleaned"),
 )
 
@@ -181,9 +191,10 @@ AMPLICON: tuple[Step, ...] = (
         choice="onde cortar as leituras R1 e R2",
         params=("trunclenf", "trunclenr", "trunc_qmin", "trunc_rmin", "max_ee", "max_ee_r"),
         note="Sem trunclenf e trunclenr, o nf-core/ampliseq calcula os dois cortes a partir de trunc_qmin e trunc_rmin. "
+        "Os valores usados ficam em truncLen, no arquivo filterAndTrim.args.txt. "
         "Uma corrida de sequenciamento por vez: corridas diferentes só se juntam depois, em juntar.",
         events=("experiment_recorded",),
-        files=("dada2/ASV_table.tsv", "dada2/DADA2_stats.tsv"),
+        files=("dada2/ASV_table.tsv", "dada2/DADA2_stats.tsv", "dada2/args/filterAndTrim.args.txt"),
     ),
     Step(
         "taxonomia", "pipeline", "Nome dos organismos",
@@ -250,8 +261,8 @@ AMPLICON: tuple[Step, ...] = (
         skip=("skip_alpha_rarefaction", "skip_qiime", "skip_qiime_downstream"),
         note="No nf-core/ampliseq, a profundidade é a da menor amostra acima de "
         "diversity_rarefaction_depth; amostras abaixo dele ficam fora da diversidade. "
-        "O valor que o pipeline usou está no nome do arquivo 'Use the sampling depth of ...'.",
-        files=("qiime2/diversity/Use the sampling depth of *", "qiime2/alpha-rarefaction/index.html"),
+        "O valor que o pipeline usou está no nome do arquivo que contém 'sampling depth of ...'.",
+        files=("qiime2/diversity/*sampling depth of*", "qiime2/alpha-rarefaction/index.html"),
     ),
     Step(
         "diversidade", "pipeline", "Diversidade",
@@ -329,7 +340,9 @@ METAGENOME: tuple[Step, ...] = (
         params=("clip_tool", "reads_minlength"),
         skip=("skip_shortread_qc",),
         note="mosh é o nome do comando qiime no tutorial MOSHPIT. Aqui não há primer: o DNA inteiro foi sequenciado, não uma região só.",
-        files=("QC_shortreads/fastqc/*", "QC_shortreads/fastp/*/*"),
+        files=("QC_shortreads/fastqc/*", "QC_shortreads/fastp/*/*", "QC_shortreads/adapterremoval/*/*",
+               "QC_shortreads/trimmomatic/*/*", "QC_longreads/NanoPlot/*/*", "QC_longreads/Filtlong/*",
+               "QC_longreads/Nanoq/*"),
     ),
     Step(
         "hospedeiro", "pipeline", "Retirada do hospedeiro",
@@ -361,7 +374,9 @@ METAGENOME: tuple[Step, ...] = (
         choice="ferramentas e tamanho mínimo do contig",
         params=("binning_map_mode", "min_contig_size"),
         skip=("skip_binning",),
-        files=("GenomeBinning/MetaBAT2/**/*.gz", "GenomeBinning/MaxBin2/**/*.gz", "GenomeBinning/CONCOCT/**/*.gz"),
+        files=("GenomeBinning/MetaBAT2/**/*.gz", "GenomeBinning/MaxBin2/**/*.gz", "GenomeBinning/CONCOCT/**/*.gz",
+               "GenomeBinning/SemiBin2/**/*.gz", "GenomeBinning/COMEBin/**/*.gz", "GenomeBinning/MetaBinner/**/*.gz",
+               "GenomeBinning/DASTool/**/*.gz"),
     ),
     Step(
         "mags", "pipeline", "Medida de cada genoma",
@@ -399,7 +414,7 @@ METAGENOME: tuple[Step, ...] = (
         choice="qual banco de funções",
         params=("metaeuk_db", "metaeuk_mmseqs_db"),
         skip=("skip_prokka",),
-        files=("Annotation/Prokka/*/*", "Annotation/Prodigal/*"),
+        files=("Annotation/Prokka/**/*", "Annotation/Prodigal/**/*", "Annotation/MetaEuk/**/*"),
     ),
     MEASURE_OTHER,
     STORE,
@@ -491,9 +506,69 @@ def _file_records(results: Path, patterns: tuple[str, ...], root: Path) -> list[
     return records
 
 
+# Commands that show any table, so their record does not tell which step it was.
+ANY_STEP = {"metadata tabulate"}
+# QIIME 2 commands that belong to a step and are not in the text of the step.
+MORE_QIIME = {
+    "arquivos": ("demux emp-paired", "demux subsample-single", "demux subsample-paired",
+                 "cutadapt demux-single", "cutadapt demux-paired"),
+    "primers": ("cutadapt trim-single",),
+    "asv": ("dada2 denoise-pyro", "dada2 denoise-ccs", "deblur denoise-other"),
+    "taxonomia": ("feature-classifier classify-consensus-blast", "feature-classifier classify-consensus-vsearch",
+                  "feature-classifier classify-hybrid-vsearch-sklearn"),
+    "filtros": ("feature-table filter-seqs", "taxa filter-seqs"),
+    "arvore": ("phylogeny align-to-tree-mafft-iqtree", "phylogeny align-to-tree-mafft-raxml", "phylogeny fasttree",
+               "phylogeny iqtree", "phylogeny raxml", "phylogeny midpoint-root"),
+    "profundidade": ("feature-table rarefy",),
+    "diversidade": ("diversity core-metrics", "diversity alpha", "diversity beta", "diversity alpha-phylogenetic",
+                    "diversity beta-phylogenetic"),
+    "diferencas": ("composition ancombc", "composition ancombc2"),
+}
+
+
+def _qiime_steps(path: str) -> dict[str, str]:
+    """{QIIME 2 command: step id}. A command written in two steps belongs to none."""
+    found: dict[str, set[str]] = {}
+    for step in PATHS[path].steps:
+        if step.id == MEASURE.id:  # these numbers come from `measure`, not from QIIME 2
+            continue
+        for command in [c.split(" ", 1)[1] for c in step.qiime] + list(MORE_QIIME.get(step.id, ())):
+            found.setdefault(command, set()).add(step.id)
+    return {command: next(iter(ids)) for command, ids in found.items() if len(ids) == 1 and command not in ANY_STEP}
+
+
+def step_of_command(path: str, command: str) -> str | None:
+    """Step of one command recorded in a QIIME 2 file, such as `dada2 denoise-paired`."""
+    if command.startswith("tools import"):
+        sequences = "SampleData[" in command or " EMP" in command or "MultiplexedSingle" in command \
+            or "MultiplexedPaired" in command
+        command = "tools import" if sequences else command
+    return _qiime_steps(path).get(command)
+
+
+def _qiime_records(files: list[dict], path: str) -> dict[str, list[dict]]:
+    """{step id: records} from the QIIME 2 files that `watch` listed for one run."""
+    out: dict[str, dict[str, dict]] = {}
+    own = [(f["qiime2"]["made_by"], f, True) for f in files if f["qiime2"]["made_by"]]
+    used = [(c, f, False) for f in files for c in f["qiime2"]["history"]]
+    for command, f, is_own in own + used:
+        step = step_of_command(path, command)
+        if step is None:
+            continue
+        rec = out.setdefault(step, {}).get(command)
+        if rec is None:
+            out[step][command] = {"kind": "qiime2", "command": command, "path": f["path"], "count": 1,
+                                  "uuid": f["qiime2"]["uuid"] if is_own else None, "in_history": not is_own}
+        elif rec["in_history"] is not is_own:
+            continue
+        else:
+            rec["count"] += 1
+    return {step: [recs[c] for c in sorted(recs)] for step, recs in out.items()}
+
+
 def _run_status(ws: Workspace, run: str, rc: RunConfig, step: Step, last: dict[str, dict], state: str,
-                amplicon_runs: int) -> tuple[str, list[dict]]:
-    records = [_event_record(last[name]) for name in step.events if name in last]
+                amplicon_runs: int, seen: list[dict]) -> tuple[str, list[dict]]:
+    records = [_event_record(last[name]) for name in step.events if name in last] + seen
     if step.id == "juntar" and amplicon_runs < 2 and not records:
         return NOT_APPLICABLE, []
     if step.id == "planilha" and rc.metadata:
@@ -575,11 +650,16 @@ def steps_report(ws: Workspace, run: str | None = None, path: str | None = None)
     own, project = _last_events(entries, run)
     amplicon_runs = sum(1 for r in configured.values() if r.pipeline.is_ampliseq)
     data = steps_map(own_path)
+    watched = [f for f in load_inventory(ws) if f["run"] == run and f.get("qiime2")]
+    seen = _qiime_records(watched, own_path)
     for item, step in zip(data["steps"], PATHS[own_path].steps, strict=True):
-        status, records = _run_status(ws, run, rc, step, project if step.project else own, state, amplicon_runs)
+        status, records = _run_status(ws, run, rc, step, project if step.project else own, state, amplicon_runs,
+                                      seen.get(step.id, []))
         item["status"] = status
         item["records"] = records
         item["declared"] = _declared(rc, step)
+    notices = pipeline_warnings(ws.root / "runs" / run)
+    failures = pipeline_errors(ws.root / "runs" / run)
     data.update({
         "workspace": ws.name,
         "run": run,
@@ -591,7 +671,11 @@ def steps_report(ws: Workspace, run: str | None = None, path: str | None = None)
             str((e.get("data") or {}).get("process")) for e in entries
             if e.get("event") == "process_completed" and (e.get("data") or {}).get("run") == run
         }),
-        "sources": [_source(ws.runs_file), _source(ws.ledger.path)],
+        "pipeline_warnings": notices["messages"],
+        "pipeline_errors": failures["messages"],
+        "sources": [_source(ws.runs_file), _source(ws.ledger.path)]
+        + ([_source(Path(notices["source"]["path"]))] if notices["messages"] or failures["messages"] else [])
+        + ([_source(inventory_path(ws))] if watched else []),
     })
     return data
 
@@ -623,7 +707,18 @@ def record_text(rec: dict) -> str:
         result = f", resultado {rec['result']}" if rec.get("result") else ""
         return f"ledger {rec['event']} em {rec['ts']}{result} (hash {str(rec['hash'])[:12]})"
     more = f" (e mais {rec['count'] - 1})" if rec["count"] > 1 else ""
+    if rec["kind"] == "qiime2":
+        where = "histórico de" if rec["in_history"] else "arquivo"
+        return f"QIIME 2 {rec['command']}: {where} {rec['path']}{more}"
     return f"arquivo {rec['path']}{more}"
+
+
+def warning_lines(messages: list[dict[str, str]], indent: str = "") -> list[str]:
+    out = []
+    for message in messages:
+        first, *rest = message["text"].splitlines()
+        out += [f"{indent}{message['at']}  {first}"] + [f"{indent}          {line}".rstrip() for line in rest]
+    return out
 
 
 def render_map(data: dict[str, Any]) -> str:
@@ -644,9 +739,14 @@ def render_map(data: dict[str, Any]) -> str:
             mark = "*" if s["researcher_choice"] else " "
             tail = f"[{s['status']}]" if run else (s["researcher_choice"] or "")
             out.append(f"  {s['number']:>2} {mark} {s['title'].ljust(width)}  {tail}".rstrip())
+        if phase["id"] == "pipeline":
+            for title, key in ((ERRORS_TITLE, "pipeline_errors"), (WARNINGS_TITLE, "pipeline_warnings")):
+                if data.get(key):
+                    out.append(f"  {title}:")
+                    out += warning_lines(data[key], "    ")
     out += ["", f"* = tem uma escolha sua. Detalhe de uma etapa: amplisentinel steps {run + ' ' if run else ''}--step <número ou nome>"]
     if run:
-        out.append("com registro = existe evento no ledger ou arquivo em results/. Não diz se o resultado serve.")
+        out.append(RECORDED_MEANING)
         out += [f"fonte: {s['path']}" + (f" (sha256 {s['sha256'][:12]})" if s.get("sha256") else "")
                 for s in data["sources"]]
     return "\n".join(out)
