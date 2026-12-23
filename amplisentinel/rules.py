@@ -148,10 +148,14 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Groups of pipelines whose metric names are only known after they run. The key is
+# the metric name of `amplisentinel show metrics <RUN>` plus _min or _max.
+OPEN_GROUPS = ("output", "multiqc")
+
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")
 DECONTAM_METHODS = ("auto", "frequency", "prevalence", "combined", "minimum", "either", "both")
 DEBLUR_KEYS = ("trim_length",)
-TOP_GROUPS = tuple(sorted([*METRIC_GROUPS.keys(), "decontam", "deblur"]))
+TOP_GROUPS = tuple(sorted([*METRIC_GROUPS.keys(), *OPEN_GROUPS, "decontam", "deblur"]))
 
 
 def _check_num(val: object, where: str) -> float:
@@ -223,8 +227,12 @@ def parse_rules(data: object) -> dict[str, dict[str, Any]]:
                 out["deblur"] = parsed
             continue
 
-        accepted = METRIC_GROUPS[group]
-        bad = sorted(str(k) for k in body if k not in accepted)
+        if group in OPEN_GROUPS:
+            wrong = sorted(str(k) for k in body if not isinstance(k, str) or not k.endswith(("_min", "_max")))
+            if wrong:
+                raise ConfigError(f"rules.yaml {group}: a chave precisa terminar em _min ou _max: {wrong}")
+        accepted = METRIC_GROUPS.get(group, ())
+        bad = sorted(str(k) for k in body if group not in OPEN_GROUPS and k not in accepted)
         if bad:
             raise ConfigError(
                 f"rules.yaml {group}: chave desconhecida {bad}; aceitas: {', '.join(accepted)}"

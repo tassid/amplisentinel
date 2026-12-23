@@ -1,0 +1,713 @@
+"""Ordered steps of one analysis, in plain words, with what is on record for a run.
+
+`amplisentinel steps` shows the path that the QIIME 2 tutorials teach one command at
+a time, next to the AmpliSentinel command that covers each step. For a run it
+also shows which steps have a record: a ledger event or a file in results/.
+
+Texts say what a step does, receives and produces, and which choice belongs to
+the researcher. They never give a value for a choice, never judge a result and
+never say what to do next (CLAUDE.md: data, not opinions).
+
+Output file names come from the documentation of nf-core/ampliseq 3.1.0 and
+nf-core/mag 5.0.0. Another release can use other names; then the step shows
+"sem registro" although the pipeline did it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from .queries import QueryError, _check_run, _source
+from .runs import AMPLISEQ, RunConfig
+from .workspace import Workspace
+
+MAG = "nf-core/mag"
+
+RECORDED = "com registro"
+NOT_RECORDED = "sem registro"
+SKIPPED = "desligada"
+NOT_APPLICABLE = "não se aplica"
+BLOCKED = "BLOCKED"
+
+STATE_MEANING = {
+    "PENDING": "corrida registrada; nenhum arquivo conferido ainda",
+    "FETCHING": "arquivos sendo baixados ou conferidos",
+    "MD5_OK": "arquivos conferidos; o pipeline ainda não começou",
+    "PROCESSING": "o pipeline começou; as métricas ainda não foram extraídas",
+    "MEASURED": "métricas extraídas e comparadas com config/rules.yaml",
+    "PUBLISHED": "resultados copiados para fora deste computador e conferidos",
+    "CLEANED": "FASTQ e arquivos temporários locais apagados depois da cópia conferida",
+    "BLOCKED": "parada; só sai com uma justificativa escrita pela pesquisadora",
+}
+
+
+@dataclass(frozen=True)
+class Phase:
+    id: str
+    title: str
+    text: str
+    command: str = ""
+
+
+@dataclass(frozen=True)
+class Step:
+    """`params` are pipeline parameters and `fields` are keys of runs.yaml."""
+
+    id: str
+    phase: str
+    title: str
+    does: str
+    receives: str
+    produces: str
+    qiime: tuple[str, ...] = ()
+    commands: tuple[str, ...] = ()
+    choice: str = ""
+    fields: tuple[str, ...] = ()
+    params: tuple[str, ...] = ()
+    skip: tuple[str, ...] = ()
+    note: str = ""
+    events: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
+    project: bool = False
+
+
+BEFORE = Phase(
+    "antes", "Antes de rodar",
+    "Você prepara. As escolhas marcadas com * nas fases seguintes são escritas em "
+    "config/runs.yaml antes de rodar, porque o pipeline não para no meio para perguntar.",
+)
+DURING = Phase(
+    "pipeline", "O pipeline faz sozinho",
+    "Um comando só. Nos tutoriais do QIIME 2, cada etapa desta fase é um comando à parte.",
+    "amplisentinel run <CORRIDA>",
+)
+AFTER = Phase("depois", "Depois de rodar", "Cada linha é um comando seu.")
+
+SHEET = Step(
+    "planilha", "antes", "Planilha das amostras",
+    "Lista as amostras e o que se sabe de cada uma (grupo, paciente, local, data).",
+    "as anotações do laboratório ou do artigo",
+    "uma tabela TSV: uma linha por amostra, primeira coluna com o nome da amostra",
+    qiime=("qiime metadata tabulate",),
+    commands=("amplisentinel validate-metadata --metadata <ARQUIVO>",),
+    choice="quais colunas descrevem o estudo",
+    fields=("metadata",),
+    note="O nome da amostra precisa ser idêntico na planilha e nos arquivos, e não pode repetir. "
+    "Editores de planilha podem trocar datas e números ao salvar.",
+)
+FILES = Step(
+    "arquivos", "antes", "Arquivos FASTQ",
+    "Reúne as leituras do sequenciador e confere se cada arquivo está inteiro.",
+    "os códigos de acesso públicos (accessions) ou os seus arquivos (samplesheet)",
+    "FASTQ conferidos, um ou dois por amostra",
+    qiime=("qiime tools import", "qiime demux emp-single"),
+    commands=("amplisentinel fetch <CORRIDA>",),
+    choice="de onde vêm os arquivos",
+    fields=("accessions", "samplesheet"),
+    note="Um arquivo por amostra é single-end; dois (R1 e R2) é paired-end. Se um arquivo só mistura "
+    "todas as amostras (multiplexado), a separação (demux) vem antes desta etapa e fica fora do AmpliSentinel.",
+    events=("fetch_completed",),
+)
+MEASURE = Step(
+    "conferir", "depois", "Números da corrida",
+    "Lê quantas leituras sobraram em cada etapa e compara com as regras que você escreveu.",
+    "os resultados do pipeline e config/rules.yaml",
+    "métricas da corrida em .amplisentinel/metrics/",
+    qiime=("qiime feature-table summarize", "qiime metadata tabulate"),
+    commands=("amplisentinel measure <CORRIDA>",),
+    choice="os limites de cada regra",
+    note="As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.",
+    events=("metrics_recorded",),
+)
+MEASURE_OTHER = replace(
+    MEASURE,
+    does="Lê os números dos relatórios do pipeline (arquivos entregues e MultiQC) e compara com as regras que você escreveu.",
+    qiime=(),
+)
+STORE = Step(
+    "guardar", "depois", "Guardar",
+    "Copia os resultados para fora deste computador e confere a cópia. Depois, clean libera espaço.",
+    "resultados com métricas extraídas",
+    "cópia conferida no destino configurado",
+    commands=("amplisentinel publish <CORRIDA>", "amplisentinel clean <CORRIDA>"),
+    choice="quando apagar os FASTQ locais",
+    note="clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.",
+    events=("published", "cleaned"),
+)
+
+AMPLICON_PHASES = (
+    BEFORE, DURING, AFTER,
+    Phase("estudo", "Perguntas do estudo", "Trabalha com o projeto inteiro, não com uma corrida só."),
+)
+AMPLICON: tuple[Step, ...] = (
+    SHEET,
+    FILES,
+    Step(
+        "qualidade", "pipeline", "Qualidade das leituras",
+        "Mostra a nota de confiança de cada posição das leituras.",
+        "FASTQ",
+        "gráficos de qualidade",
+        qiime=("qiime demux summarize",),
+        commands=("amplisentinel qc-profile <CORRIDA>",),
+        skip=("skip_fastqc",),
+        note="Nos tutoriais, você olha este gráfico e só então escolhe onde cortar as leituras. "
+        "Aqui o corte é declarado antes de run; qc-profile lê os FASTQ logo depois de fetch.",
+        events=("qc_profile_recorded",),
+        files=("fastqc/*_fastqc.html", "dada2/QC/*_qual_stats.pdf"),
+    ),
+    Step(
+        "primers", "pipeline", "Retirada dos primers",
+        "Corta do começo das leituras o primer usado no laboratório.",
+        "FASTQ e a sequência dos primers",
+        "leituras sem primer",
+        qiime=("qiime cutadapt trim-paired",),
+        commands=("amplisentinel primers <CORRIDA>",),
+        choice="região e primers, que vêm do protocolo do laboratório ou do artigo",
+        fields=("region", "primers.forward", "primers.reverse"),
+        params=("retain_untrimmed",),
+        skip=("skip_cutadapt",),
+        note="Alguns tutoriais fazem isto com cutadapt, outros dentro do DADA2 (--p-trim-left). É a mesma etapa.",
+        files=("cutadapt/cutadapt_summary.tsv",),
+    ),
+    Step(
+        "asv", "pipeline", "Das leituras às ASVs",
+        "Corrige erros do sequenciador, junta R1 com R2 e retira quimeras. Cada sequência única que sobra é uma ASV.",
+        "leituras sem primer",
+        "tabela de contagem (ASVs x amostras), sequências das ASVs e leituras que sobraram por amostra",
+        qiime=("qiime dada2 denoise-paired", "qiime dada2 denoise-single", "qiime deblur denoise-16S"),
+        commands=("amplisentinel run <CORRIDA> --denoiser deblur",),
+        choice="onde cortar as leituras R1 e R2",
+        params=("trunclenf", "trunclenr", "trunc_qmin", "trunc_rmin", "max_ee", "max_ee_r"),
+        note="Sem trunclenf e trunclenr, o nf-core/ampliseq calcula os dois cortes a partir de trunc_qmin e trunc_rmin. "
+        "Uma corrida de sequenciamento por vez: corridas diferentes só se juntam depois, em juntar.",
+        events=("experiment_recorded",),
+        files=("dada2/ASV_table.tsv", "dada2/DADA2_stats.tsv"),
+    ),
+    Step(
+        "taxonomia", "pipeline", "Nome dos organismos",
+        "Compara cada ASV com um banco de referência e dá um nome a ela.",
+        "sequências das ASVs e o banco",
+        "tabela ASV para linhagem",
+        qiime=("qiime feature-classifier classify-sklearn",),
+        commands=("amplisentinel taxonomy-check --taxonomy <ARQUIVO>",),
+        choice="qual banco de referência e qual versão",
+        params=("dada_ref_taxonomy", "qiime_ref_taxonomy", "qiime_classifier", "sintax_ref_taxonomy", "kraken2_ref_taxonomy"),
+        skip=("skip_taxonomy",),
+        note="Os tutoriais discordam na ordem: uns dão nome antes da árvore e da diversidade, outros no fim. "
+        "As duas ordens usam as mesmas ASVs; só o filtro por organismo precisa do nome antes.",
+        files=("dada2/ASV_tax*.tsv", "qiime2/taxonomy/taxonomy.tsv", "sintax/ASV_tax_sintax.*.tsv",
+               "kraken2/ASV_tax.*.tsv", "vsearch_lca/ASV_tax_vsearch_lca.*.tsv"),
+    ),
+    Step(
+        "filtros", "pipeline", "Filtros",
+        "Tira da tabela os organismos fora do estudo e as ASVs abaixo do mínimo declarado.",
+        "tabela de contagem e nomes",
+        "tabela filtrada",
+        qiime=("qiime taxa filter-table", "qiime feature-table filter-features", "qiime feature-table filter-samples"),
+        commands=("amplisentinel decontam <CORRIDA>",),
+        choice="o que sai e quais são os mínimos",
+        fields=("negative_controls",),
+        params=("exclude_taxa", "min_frequency", "min_samples"),
+        skip=("skip_qiime", "skip_qiime_downstream"),
+        note="Daqui em diante há duas tabelas, com e sem filtro. Em alguns tutoriais, um comando seguinte volta a usar a "
+        "tabela sem filtro. Sem exclude_taxa, o nf-core/ampliseq retira mitocôndria e cloroplasto.",
+        events=("decontam_recorded",),
+        files=("qiime2/abundance_tables/count_table_filter_stats.tsv", "qiime2/abundance_tables/filtered-table.qza"),
+    ),
+    Step(
+        "composicao", "pipeline", "Quem está em cada amostra",
+        "Desenha a proporção de cada organismo por amostra.",
+        "tabela filtrada, nomes e planilha",
+        "gráfico de barras e tabelas por nível (filo, família, gênero)",
+        qiime=("qiime taxa barplot", "qiime taxa collapse"),
+        commands=("amplisentinel collapse-taxa", "amplisentinel figure taxa-bar"),
+        choice="qual coluna agrupa as barras",
+        params=("metadata_category_barplot",),
+        skip=("skip_barplot", "skip_qiime", "skip_qiime_downstream"),
+        files=("qiime2/barplot/index.html",),
+    ),
+    Step(
+        "arvore", "pipeline", "Árvore de parentesco",
+        "Estima o parentesco entre as ASVs.",
+        "sequências das ASVs",
+        "uma árvore",
+        qiime=("qiime phylogeny align-to-tree-mafft-fasttree",),
+        skip=("skip_qiime", "skip_qiime_downstream"),
+        note="Só Faith PD e UniFrac usam a árvore. Shannon e Bray-Curtis não usam.",
+        files=("qiime2/phylogenetic_tree/tree.nwk",),
+    ),
+    Step(
+        "profundidade", "pipeline", "Mesma profundidade para todas",
+        "Sorteia o mesmo número de leituras em cada amostra, para comparar amostras de tamanhos diferentes.",
+        "tabela filtrada",
+        "curvas de rarefação e a profundidade usada",
+        qiime=("qiime diversity alpha-rarefaction",),
+        commands=("amplisentinel rarefaction-curve --table <ARQUIVO>",),
+        choice="quantas leituras por amostra",
+        params=("diversity_rarefaction_depth",),
+        skip=("skip_alpha_rarefaction", "skip_qiime", "skip_qiime_downstream"),
+        note="No nf-core/ampliseq, a profundidade é a da menor amostra acima de "
+        "diversity_rarefaction_depth; amostras abaixo dele ficam fora da diversidade. "
+        "O valor que o pipeline usou está no nome do arquivo 'Use the sampling depth of ...'.",
+        files=("qiime2/diversity/Use the sampling depth of *", "qiime2/alpha-rarefaction/index.html"),
+    ),
+    Step(
+        "diversidade", "pipeline", "Diversidade",
+        "Alfa: variedade dentro de uma amostra. Beta: diferença entre duas amostras. Testa os grupos da planilha.",
+        "tabela na mesma profundidade, árvore e planilha",
+        "índices por amostra, distâncias entre amostras, gráfico PCoA e testes por grupo",
+        qiime=("qiime diversity core-metrics-phylogenetic", "qiime diversity alpha-group-significance",
+               "qiime diversity beta-group-significance"),
+        commands=("amplisentinel alpha", "amplisentinel beta", "amplisentinel phylo", "amplisentinel permdisp"),
+        choice="quais colunas da planilha são comparadas",
+        params=("metadata_category", "qiime_adonis_formula"),
+        skip=("skip_diversity_indices", "skip_qiime", "skip_qiime_downstream"),
+        note="Os testes por grupo tratam as amostras como independentes. Amostras repetidas da mesma pessoa têm "
+        "comandos próprios: qiime longitudinal no QIIME 2 e longitudinal aqui.",
+        files=("qiime2/diversity/alpha_diversity/*/index.html", "qiime2/diversity/beta_diversity/*/index.html"),
+    ),
+    Step(
+        "diferencas", "pipeline", "Quem muda entre os grupos",
+        "Testa organismo por organismo se a abundância difere entre os grupos.",
+        "tabela filtrada (sem o sorteio de profundidade), nomes e planilha",
+        "tabela com um resultado por organismo",
+        qiime=("qiime composition add-pseudocount", "qiime composition ancom"),
+        commands=("amplisentinel diff-abund", "amplisentinel aldex", "amplisentinel maaslin",
+                  "amplisentinel da-consensus"),
+        choice="método, grupos e nível (gênero, espécie, ASV)",
+        params=("ancom", "ancombc", "ancombc_formula", "ancombc2", "ancombc2_formula"),
+        skip=("skip_qiime", "skip_qiime_downstream"),
+        note="No nf-core/ampliseq esta etapa só roda quando um dos parâmetros ancom* está declarado.",
+        files=("qiime2/ancom/*/index.html", "qiime2/ancombc*/differentials/*/index.html", "qiime2/ancombc2*/*/*.tsv"),
+    ),
+    MEASURE,
+    STORE,
+    Step(
+        "juntar", "estudo", "Juntar as corridas",
+        "Une as tabelas de todas as corridas e dá nome às ASVs com um banco só.",
+        "corridas de amplicon em PUBLISHED ou CLEANED",
+        "uma tabela, uma lista de sequências e uma taxonomia do projeto",
+        qiime=("qiime feature-table merge", "qiime feature-table merge-seqs"),
+        commands=("amplisentinel region-compat", "amplisentinel merge"),
+        choice="juntar ou não corridas de regiões diferentes; o classificador",
+        note="Só existe com mais de uma corrida de amplicon.",
+        events=("merge",),
+        project=True,
+    ),
+    Step(
+        "analises", "estudo", "Análises do projeto",
+        "Repete diversidade e diferenças com o projeto inteiro e separa o efeito do estudo do efeito do grupo.",
+        "tabela do projeto e planilha",
+        "tabelas em .amplisentinel/metrics/ e figuras",
+        qiime=("qiime diversity adonis", "qiime longitudinal linear-mixed-effects", "qiime tools export"),
+        commands=("amplisentinel between", "amplisentinel alpha", "amplisentinel beta", "amplisentinel diff-abund",
+                  "amplisentinel figure", "amplisentinel report"),
+        choice="a pergunta, os grupos e o método",
+        events=("between_metrics", "alpha_diversity_recorded", "alpha_lmm_recorded", "beta_diversity_recorded",
+                "phylo_diversity_recorded", "diff_abund_recorded", "aldex_recorded", "maaslin_recorded",
+                "longitudinal_recorded", "figure_recorded"),
+        project=True,
+    ),
+)
+
+METAGENOME_PHASES = (
+    BEFORE, DURING, AFTER,
+    Phase("estudo", "Perguntas do estudo", "Trabalha com as tabelas que o pipeline entregou."),
+)
+METAGENOME: tuple[Step, ...] = (
+    SHEET,
+    FILES,
+    Step(
+        "limpeza", "pipeline", "Qualidade e limpeza",
+        "Mostra a qualidade e corta adaptadores e pontas de baixa confiança.",
+        "FASTQ",
+        "leituras limpas",
+        qiime=("mosh demux summarize", "mosh cutadapt trim-paired"),
+        choice="ferramenta e limites do corte",
+        params=("clip_tool", "reads_minlength"),
+        skip=("skip_shortread_qc",),
+        note="mosh é o nome do comando qiime no tutorial MOSHPIT. Aqui não há primer: o DNA inteiro foi sequenciado, não uma região só.",
+        files=("QC_shortreads/fastqc/*", "QC_shortreads/fastp/*/*"),
+    ),
+    Step(
+        "hospedeiro", "pipeline", "Retirada do hospedeiro",
+        "Tira as leituras que pertencem à pessoa, planta ou animal de onde veio a amostra.",
+        "leituras limpas e o genoma do hospedeiro",
+        "leituras sem hospedeiro",
+        qiime=("mosh quality-control filter-reads", "mosh annotate filter-reads-pangenome"),
+        choice="qual genoma de hospedeiro",
+        params=("host_genome", "host_fasta"),
+        note="No nf-core/mag esta etapa só roda quando host_genome ou host_fasta está declarado.",
+        files=("QC_shortreads/remove_host/*",),
+    ),
+    Step(
+        "montagem", "pipeline", "Montagem",
+        "Emenda leituras curtas em trechos longos, chamados contigs, e mede os contigs.",
+        "leituras sem hospedeiro",
+        "contigs e relatório QUAST",
+        qiime=("mosh assembly assemble-megahit", "mosh assembly evaluate-quast"),
+        choice="montador; cada amostra sozinha ou grupos juntos",
+        params=("coassemble_group", "skip_megahit", "skip_spades"),
+        files=("Assembly/*/*.gz", "Assembly/*/QC/*/QUAST/*"),
+    ),
+    Step(
+        "genomas", "pipeline", "Separação em genomas",
+        "Agrupa contigs que parecem vir do mesmo organismo. Cada grupo é um MAG.",
+        "contigs e as leituras alinhadas a eles",
+        "um FASTA por genoma",
+        qiime=("mosh assembly index-contigs", "mosh assembly map-reads", "mosh annotate bin-contigs-metabat"),
+        choice="ferramentas e tamanho mínimo do contig",
+        params=("binning_map_mode", "min_contig_size"),
+        skip=("skip_binning",),
+        files=("GenomeBinning/MetaBAT2/**/*.gz", "GenomeBinning/MaxBin2/**/*.gz", "GenomeBinning/CONCOCT/**/*.gz"),
+    ),
+    Step(
+        "mags", "pipeline", "Medida de cada genoma",
+        "Mede quanto do genoma foi recuperado e quanto veio de outro organismo.",
+        "genomas",
+        "completude e contaminação por genoma",
+        qiime=("mosh annotate evaluate-busco", "mosh annotate filter-mags"),
+        commands=("amplisentinel mags",),
+        choice="ferramenta, e os limites para manter um genoma",
+        params=("binqc_tool",),
+        skip=("skip_binqc",),
+        note="O tutorial MOSHPIT também junta genomas repetidos (mosh annotate dereplicate-mags) e estima a abundância "
+        "de cada um. A documentação do nf-core/mag 5.0.0 não lista a etapa de juntar repetidos.",
+        files=("GenomeBinning/bin_summary.tsv", "GenomeBinning/QC/*"),
+    ),
+    Step(
+        "taxonomia", "pipeline", "Nome dos organismos",
+        "Compara genomas com um banco de referência.",
+        "genomas e o banco",
+        "tabela genoma para linhagem",
+        qiime=("mosh annotate classify-kraken2", "mosh annotate estimate-bracken", "mosh annotate classify-kaiju"),
+        choice="qual banco e qual versão",
+        params=("gtdb_db", "cat_db"),
+        note="No tutorial MOSHPIT o nome pode ser dado às leituras, sem montagem, ou aos genomas. "
+        "São dois caminhos, não duas etapas seguidas.",
+        files=("Taxonomy/GTDB-Tk/gtdbtk_summary.tsv", "Taxonomy/CAT/*"),
+    ),
+    Step(
+        "funcao", "pipeline", "Genes e funções",
+        "Procura genes nos genomas e diz a função conhecida de cada um.",
+        "genomas ou contigs e o banco de funções",
+        "lista de genes e funções",
+        qiime=("mosh annotate search-orthologs-diamond", "mosh annotate map-eggnog", "mosh annotate extract-annotations"),
+        commands=("amplisentinel functional", "amplisentinel pathway-enrich"),
+        choice="qual banco de funções",
+        params=("metaeuk_db", "metaeuk_mmseqs_db"),
+        skip=("skip_prokka",),
+        files=("Annotation/Prokka/*/*", "Annotation/Prodigal/*"),
+    ),
+    MEASURE_OTHER,
+    STORE,
+    Step(
+        "analises", "estudo", "Análises do projeto",
+        "Compara amostras e grupos a partir da tabela de organismos ou de funções.",
+        "tabela de contagem e planilha",
+        "tabelas em .amplisentinel/metrics/ e figuras",
+        qiime=("mosh taxa barplot", "mosh diversity beta", "mosh tools export"),
+        commands=("amplisentinel alpha", "amplisentinel beta", "amplisentinel diff-abund", "amplisentinel figure",
+                  "amplisentinel report"),
+        choice="a pergunta, os grupos e o método",
+        events=("mags_audited", "functional_recorded", "alpha_diversity_recorded", "beta_diversity_recorded",
+                "diff_abund_recorded", "figure_recorded"),
+        project=True,
+    ),
+)
+
+OTHER_PHASES = (
+    BEFORE,
+    Phase("pipeline", DURING.title, "Um comando só, com todas as etapas internas do pipeline.", DURING.command),
+    AFTER,
+)
+OTHER: tuple[Step, ...] = (
+    SHEET,
+    FILES,
+    Step(
+        "rodar", "pipeline", "Pipeline declarado",
+        "Roda o pipeline escolhido em config/runs.yaml. As etapas internas estão na documentação dele.",
+        "FASTQ conferidos e os parâmetros declarados",
+        "resultados em runs/<CORRIDA>/results/",
+        choice="pipeline, versão e parâmetros",
+        events=("run_completed",),
+    ),
+    MEASURE_OTHER,
+    STORE,
+)
+
+
+@dataclass(frozen=True)
+class Route:
+    id: str
+    title: str
+    phases: tuple[Phase, ...]
+    steps: tuple[Step, ...]
+
+
+PATHS: dict[str, Route] = {
+    "amplicon": Route("amplicon", "Amplicon (16S, ITS, 18S), com nf-core/ampliseq", AMPLICON_PHASES, AMPLICON),
+    "metagenome": Route("metagenome", "Metagenoma (DNA inteiro), com nf-core/mag", METAGENOME_PHASES, METAGENOME),
+    "other": Route("other", "Outro pipeline declarado em config/runs.yaml", OTHER_PHASES, OTHER),
+}
+
+
+def path_of(rc: RunConfig | None) -> str:
+    if rc is None or rc.pipeline.name == AMPLISEQ:
+        return "amplicon"
+    return "metagenome" if rc.pipeline.name == MAG else "other"
+
+
+def _declared(rc: RunConfig, step: Step) -> dict[str, Any]:
+    """Value of every researcher choice of this step in runs.yaml. None means not declared."""
+    values: dict[str, Any] = {}
+    for name in step.fields:
+        if name.startswith("primers."):
+            values[name] = getattr(rc.primers, name.split(".")[1])
+        else:
+            value = getattr(rc, name)
+            values[name] = list(value) or None if isinstance(value, tuple) else value
+    for name in (*step.params, *step.skip):
+        values[f"pipeline.params.{name}"] = rc.pipeline.params.get(name)
+    return values
+
+
+def _event_record(entry: dict) -> dict:
+    data = entry.get("data") or {}
+    rec = {"kind": "ledger", "event": entry.get("event"), "ts": entry.get("ts"), "hash": entry.get("hash")}
+    if isinstance(data.get("result"), str):
+        rec["result"] = data["result"]
+    return rec
+
+
+def _file_records(results: Path, patterns: tuple[str, ...], root: Path) -> list[dict]:
+    records = []
+    for pattern in patterns:
+        found = sorted(p for p in results.glob(pattern) if p.is_file())
+        if found:
+            records.append({"kind": "file", "path": found[0].relative_to(root).as_posix(), "count": len(found)})
+    return records
+
+
+def _run_status(ws: Workspace, run: str, rc: RunConfig, step: Step, last: dict[str, dict], state: str,
+                amplicon_runs: int) -> tuple[str, list[dict]]:
+    records = [_event_record(last[name]) for name in step.events if name in last]
+    if step.id == "juntar" and amplicon_runs < 2 and not records:
+        return NOT_APPLICABLE, []
+    if step.id == "planilha" and rc.metadata:
+        path = ws.root / rc.metadata
+        if path.is_file():
+            records.append({"kind": "file", "path": rc.metadata, "count": 1})
+    records += _file_records(ws.root / "runs" / run / "results", step.files, ws.root)
+    if state == BLOCKED and any(r.get("result") == BLOCKED for r in records):
+        return BLOCKED, records
+    if records:
+        return RECORDED, records
+    if any(rc.pipeline.params.get(name) is True for name in step.skip):
+        return SKIPPED, []
+    return NOT_RECORDED, []
+
+
+def _last_events(entries: list[dict], run: str) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Last event of each name: the ones of this run, and the ones of the whole project."""
+    own: dict[str, dict] = {}
+    project: dict[str, dict] = {}
+    for e in entries:
+        name = str(e.get("event"))
+        project[name] = e
+        if (e.get("data") or {}).get("run") == run:
+            own[name] = e
+    return own, project
+
+
+def _step_dict(number: int, step: Step) -> dict[str, Any]:
+    return {
+        "number": number,
+        "id": step.id,
+        "phase": step.phase,
+        "title": step.title,
+        "does": step.does,
+        "receives": step.receives,
+        "produces": step.produces,
+        "researcher_choice": step.choice or None,
+        "note": step.note or None,
+        "qiime2_commands": list(step.qiime),
+        "amplisentinel_commands": list(step.commands),
+        "scope": "project" if step.project else "run",
+    }
+
+
+def steps_map(path: str = "amplicon") -> dict[str, Any]:
+    """The ordered steps of one path, without the data of any run."""
+    if path not in PATHS:
+        raise QueryError(f"caminho desconhecido: {path} (aceitos: {', '.join(PATHS)})")
+    p = PATHS[path]
+    return {
+        "path": p.id,
+        "title": p.title,
+        "phases": [{"id": f.id, "title": f.title, "text": f.text, "command": f.command or None} for f in p.phases],
+        "steps": [_step_dict(n, s) for n, s in enumerate(p.steps, start=1)],
+    }
+
+
+def steps_report(ws: Workspace, run: str | None = None, path: str | None = None) -> dict[str, Any]:
+    """The map, and for a run what is declared in runs.yaml and what is on record."""
+    if run is None:
+        paths = [path] if path else sorted({path_of(rc) for rc in ws.runs().values()}) or ["amplicon"]
+        return {
+            "workspace": ws.name,
+            "run": None,
+            "maps": [steps_map(p) for p in paths],
+            "source": _source(ws.runs_file),
+        }
+    _check_run(ws, run)
+    configured = ws.runs()
+    if run not in configured:
+        raise QueryError(f"corrida {run} não está em config/runs.yaml")
+    rc = configured[run]
+    own_path = path_of(rc)
+    if path and path != own_path:
+        raise QueryError(f"corrida {run} segue o caminho {own_path} (pipeline {rc.pipeline.name})")
+    state = ws.state.get(run)
+    entries = ws.ledger.entries()
+    own, project = _last_events(entries, run)
+    amplicon_runs = sum(1 for r in configured.values() if r.pipeline.is_ampliseq)
+    data = steps_map(own_path)
+    for item, step in zip(data["steps"], PATHS[own_path].steps, strict=True):
+        status, records = _run_status(ws, run, rc, step, project if step.project else own, state, amplicon_runs)
+        item["status"] = status
+        item["records"] = records
+        item["declared"] = _declared(rc, step)
+    data.update({
+        "workspace": ws.name,
+        "run": run,
+        "state": state,
+        "state_meaning": STATE_MEANING.get(state),
+        "pipeline": rc.pipeline.name,
+        "pipeline_run": _event_record(own["run_completed"]) if "run_completed" in own else None,
+        "processes_completed": sorted({
+            str((e.get("data") or {}).get("process")) for e in entries
+            if e.get("event") == "process_completed" and (e.get("data") or {}).get("run") == run
+        }),
+        "sources": [_source(ws.runs_file), _source(ws.ledger.path)],
+    })
+    return data
+
+
+def find_step(data: dict[str, Any], key: str) -> dict[str, Any]:
+    for item in data["steps"]:
+        if key in (str(item["number"]), item["id"]):
+            return item
+    accepted = ", ".join(f"{s['number']}={s['id']}" for s in data["steps"])
+    raise QueryError(f"etapa desconhecida: {key} (aceitas: {accepted})")
+
+
+def _with_run(text: str, run: str | None) -> str:
+    return text.replace("<CORRIDA>", run) if run else text
+
+
+def value_text(value: Any) -> str:
+    if value is None:
+        return "não declarado"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value)
+    return str(value)
+
+
+def record_text(rec: dict) -> str:
+    if rec["kind"] == "ledger":
+        result = f", resultado {rec['result']}" if rec.get("result") else ""
+        return f"ledger {rec['event']} em {rec['ts']}{result} (hash {str(rec['hash'])[:12]})"
+    more = f" (e mais {rec['count'] - 1})" if rec["count"] > 1 else ""
+    return f"arquivo {rec['path']}{more}"
+
+
+def render_map(data: dict[str, Any]) -> str:
+    """One line per step, grouped by phase. `*` marks a choice of the researcher."""
+    run = data.get("run")
+    out = [f"caminho: {data['title']}"]
+    if run:
+        out.append(f"corrida: {run}   estado: {data['state']} ({data['state_meaning']})")
+    width = max(len(s["title"]) for s in data["steps"])
+    for phase in data["phases"]:
+        out += ["", phase["title"].upper()]
+        if phase["command"]:
+            out.append(f"  comando: {_with_run(phase['command'], run)}")
+            if data.get("pipeline_run"):
+                out.append(f"  última execução: {record_text(data['pipeline_run'])}")
+        out.append(f"  {phase['text']}")
+        for s in (x for x in data["steps"] if x["phase"] == phase["id"]):
+            mark = "*" if s["researcher_choice"] else " "
+            tail = f"[{s['status']}]" if run else (s["researcher_choice"] or "")
+            out.append(f"  {s['number']:>2} {mark} {s['title'].ljust(width)}  {tail}".rstrip())
+    out += ["", f"* = tem uma escolha sua. Detalhe de uma etapa: amplisentinel steps {run + ' ' if run else ''}--step <número ou nome>"]
+    if run:
+        out.append("com registro = existe evento no ledger ou arquivo em results/. Não diz se o resultado serve.")
+        out += [f"fonte: {s['path']}" + (f" (sha256 {s['sha256'][:12]})" if s.get("sha256") else "")
+                for s in data["sources"]]
+    return "\n".join(out)
+
+
+def render_step(data: dict[str, Any], item: dict[str, Any]) -> str:
+    run = data.get("run")
+    out = [
+        f"etapa {item['number']} de {len(data['steps'])}: {item['title']} ({item['id']})",
+        f"o que faz: {item['does']}",
+        f"recebe: {item['receives']}",
+        f"entrega: {_with_run(item['produces'], run)}",
+    ]
+    if item["researcher_choice"]:
+        out.append(f"escolha sua: {item['researcher_choice']}")
+    if item["note"]:
+        out.append(f"onde confunde: {item['note']}")
+    if item["phase"] == "pipeline":
+        out.append(f"quem faz: o pipeline, dentro de {_with_run(DURING.command, run)}")
+    if item["amplisentinel_commands"]:
+        label = "comandos avulsos" if item["phase"] == "pipeline" else "comandos"
+        out += [f"{label}:"] + [f"  {_with_run(c, run)}" for c in item["amplisentinel_commands"]]
+    if item["qiime2_commands"]:
+        out += ["no QIIME 2:"] + [f"  {c}" for c in item["qiime2_commands"]]
+    if run:
+        if item["declared"]:
+            out += ["em config/runs.yaml:"] + [f"  {k}: {value_text(v)}" for k, v in item["declared"].items()]
+        out.append(f"registro: {item['status']}")
+        out += [f"  {record_text(r)}" for r in item["records"]]
+    return "\n".join(out)
+
+
+def render_markdown() -> str:
+    """docs/etapas.md. tests/test_steps.py fails when the file differs from this text."""
+    out = [
+        "# As etapas, em ordem",
+        "",
+        "Este arquivo é gerado por `amplisentinel steps --format md`. Os textos ficam em `amplisentinel/steps.py`.",
+        "",
+        ("Para ver em que ponto uma corrida está: `amplisentinel steps <CORRIDA>`. "
+         "Para o detalhe de uma etapa: `amplisentinel steps <CORRIDA> --step asv`."),
+        "",
+        "No QIIME 2, `.qza` guarda dados e `.qzv` guarda um gráfico ou relatório para abrir em <https://view.qiime2.org>.",
+    ]
+    for key in PATHS:
+        data = steps_map(key)
+        out += ["", f"## {data['title']}"]
+        for phase in data["phases"]:
+            text = phase["text"].replace("As escolhas marcadas com *", "As escolhas da pesquisadora")
+            out += ["", f"### {phase['title']}", "", text]
+            if phase["command"]:
+                out += ["", f"Comando: `{phase['command']}`"]
+            out += ["", "| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |",
+                    "|---|---|---|---|---|---|"]
+            for s in (x for x in data["steps"] if x["phase"] == phase["id"]):
+                qiime = "<br>".join(f"`{c}`" for c in s["qiime2_commands"])
+                out.append(f"| {s['number']} | {s['title']} (`{s['id']}`) | {s['does']} | {s['produces']} | "
+                           f"{s['researcher_choice'] or ''} | {qiime} |")
+        notes = [s for s in data["steps"] if s["note"]]
+        if notes and key != "other":
+            out += ["", "Onde confunde:", ""]
+            out += [f"- **{s['title']}:** {s['note']}" for s in notes]
+    return "\n".join(out) + "\n"
+

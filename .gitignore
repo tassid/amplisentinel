@@ -11,3 +11,6 @@ __pycache__/
 .venv/
 runs/
 *.part
+
+# Sheets of own data: sample names and paths can be private.
+workspaces/*/data/samplesheets/

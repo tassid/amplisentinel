@@ -25,6 +25,7 @@ from typing import Any
 
 from . import __version__, report
 from .common import sha256_file, utc_iso, write_json_atomic
+from .runs import AMPLISEQ
 from .workspace import Workspace
 
 RAW_SEQUENCE_SUFFIXES = (
@@ -567,7 +568,14 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
     if {"export", "merge", "experiment_recorded"} & event_types:
         keys.add("bolyen2019qiime2")
     if {"environment", "run_completed", "process_started", "process_completed"} & event_types:
-        keys.add("straub2020ampliseq")
+        # Entries without `pipeline` are from before other pipelines were accepted.
+        used = {
+            ((e.get("data") or {}).get("pipeline") or {}).get("name", AMPLISEQ)
+            for e in entries
+            if e.get("event") == "environment"
+        }
+        if not used or AMPLISEQ in used:
+            keys.add("straub2020ampliseq")
     if "db_rda_recorded" in event_types:
         keys.add("legendre1999dbrda")
     if "mantel_recorded" in event_types:

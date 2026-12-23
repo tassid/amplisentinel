@@ -22,6 +22,8 @@ from typing import Any
 from .common import sha256_file, utc_iso, write_json_atomic
 from .measure import _eval_rule
 from .rules import load_rules
+from .runs import RunConfig
+from .samplesheet import SamplesheetError, own_fastq_files, resolve_path
 from .workspace import Workspace
 
 IUPAC_BASES: dict[str, str] = {
@@ -171,6 +173,20 @@ def _discover_fastq_files(fastq_dir: Path) -> list[Path]:
     return files
 
 
+def own_files(ws: Workspace, rc: RunConfig) -> dict[Path, str]:
+    """FASTQ files declared in the researcher's sample sheet, with the mate of each one."""
+    try:
+        files = own_fastq_files(ws.root, rc.samplesheet or "")
+    except SamplesheetError as exc:
+        raise PrimersRefused(str(exc)) from None
+    missing = [str(p) for p in files if not p.is_file()]
+    if missing:
+        raise PrimersRefused(f"arquivos da samplesheet não encontrados: {', '.join(missing)}")
+    if not files:
+        raise PrimersRefused(f"nenhuma coluna fastq_1 ou fastq_2 em {rc.samplesheet}")
+    return files
+
+
 def inspect_fastq_primers(
     fastq_files: list[Path],
     *,
@@ -180,8 +196,12 @@ def inspect_fastq_primers(
     max_error_rate: float = 0.1,
     start_window: int = 35,
     scan_catalog: bool = True,
+    mates: dict[Path, str] | None = None,
 ) -> dict[str, Any]:
-    """Inspect FASTQ files for declared primers, read-through, catalog primers, and adapters."""
+    """Inspect FASTQ files for declared primers, read-through, catalog primers, and adapters.
+
+    `mates` gives R1, R2 or SE per file; without it the file name decides.
+    """
     if max_reads < 1:
         raise PrimersRefused("max_reads precisa ser >= 1")
     if not (0.0 <= max_error_rate <= 0.5):
@@ -214,7 +234,7 @@ def inspect_fastq_primers(
     adapter_totals: dict[str, int] = {e["name"]: 0 for e in adapter_entries}
 
     for path in fastq_files:
-        mate = _detect_mate(path.name)
+        mate = mates[path] if mates else _detect_mate(path.name)
         reads_checked = 0
         fwd_5p = 0
         fwd_any = 0
@@ -384,13 +404,16 @@ def run_primers(
         if rc is None:
             raise PrimersRefused(f"corrida desconhecida neste workspace: {run}")
         target_dir = ws.root / "runs" / run / "fastq"
+        if rc.samplesheet:
+            target_dir = resolve_path(ws.root, rc.samplesheet)
     else:
         target_dir = fastq_dir
 
     fwd = forward_primer if forward_primer is not None else (rc.primers.forward if rc else None)
     rev = reverse_primer if reverse_primer is not None else (rc.primers.reverse if rc else None)
 
-    fastq_files = _discover_fastq_files(target_dir)
+    mates = own_files(ws, rc) if fastq_dir is None and rc is not None and rc.samplesheet else None
+    fastq_files = list(mates) if mates else _discover_fastq_files(target_dir)
     result = inspect_fastq_primers(
         fastq_files,
         forward_primer=fwd,
@@ -399,6 +422,7 @@ def run_primers(
         max_error_rate=max_error_rate,
         start_window=start_window,
         scan_catalog=scan_catalog,
+        mates=mates,
     )
 
     rules = load_rules(ws.rules_file)

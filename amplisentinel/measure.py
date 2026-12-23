@@ -1,4 +1,4 @@
-"""Stage 5: measure worker reading nf-core/ampliseq 3.1.0 outputs with pandas.
+"""Stage 5: measure worker reading the outputs of one run with pandas.
 
 `amplisentinel measure <RUN>` extracts neutral numeric metrics from DADA2, cutadapt,
 ASV lengths, taxonomy, per-sample depth, and MultiQC `multiqc_data/`, compares
@@ -6,12 +6,17 @@ each value strictly against thresholds written by the researcher in
 `config/rules.yaml`, writes `.amplisentinel/metrics/<RUN>.json`, and transitions the
 run to `MEASURED` (or `BLOCKED` if any rule evaluates to `below` or `above`).
 Empty `rules.yaml` produces `no_rule` only and never blocks.
+
+These metrics are for nf-core/ampliseq 3.1.0. For any other pipeline the values
+are the number and size of the output files (`output.*`) and every numeric
+column of the MultiQC general statistics table (`multiqc.*`).
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +30,9 @@ from .common import (
     sha256_file,
     utc_iso,
     write_json_atomic,
+    write_text_atomic,
 )
-from .rules import load_rules
+from .rules import OPEN_GROUPS, load_rules
 from .workspace import Workspace
 
 
@@ -168,7 +174,9 @@ def _parse_multiqc(mqc_dir: Path) -> tuple[dict[str, tuple[float, str, dict]], d
         src = {"path": str(path), "sha256": sha256_file(path)}
         col_map = {str(c).lower(): str(c) for c in df.columns}
         for low, orig in col_map.items():
-            if "total_sequences" in low or low == "total sequences":
+            if low == "total sequences":
+                # Only multiqc_fastqc.txt has the count in reads. MultiQC can write
+                # the column of the general statistics in millions.
                 vals = _num_series(df[orig]).dropna()
                 if not vals.empty and "quality.fastqc_total_sequences_mean" not in out:
                     out["quality.fastqc_total_sequences_mean"] = (float(vals.mean()), "reads", src)
@@ -180,8 +188,6 @@ def _parse_multiqc(mqc_dir: Path) -> tuple[dict[str, tuple[float, str, dict]], d
                 vals = _num_series(df[orig]).dropna()
                 if not vals.empty and "quality.fastqc_avg_sequence_length" not in out:
                     out["quality.fastqc_avg_sequence_length"] = (float(vals.mean()), "bp", src)
-        if out:
-            break
     return out, {}
 
 
@@ -336,8 +342,72 @@ def _extract_run_values(
     return values, samples, len_dist
 
 
+def _metric_name(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _extract_generic_values(
+    run: str,
+    outdir: Path,
+    rules: dict[str, dict[str, Any]],
+    listing_path: Path | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Metrics that exist for any pipeline: output files and MultiQC general statistics.
+
+    `listing_path` receives the list of output files, which is then the source of
+    `output.*`. A dry run passes None and writes nothing.
+    """
+    files = sorted(p for p in outdir.rglob("*") if p.is_file()) if outdir.is_dir() else []
+    if not files:
+        raise MeasureRefused(f"corrida {run}: nenhum arquivo de resultado em {outdir}")
+    sizes = [(p.relative_to(outdir).as_posix(), p.stat().st_size) for p in files]
+    source: dict[str, Any] = {"path": str(outdir)}
+    if listing_path is not None:
+        text = "path\tbytes\n" + "".join(f"{name}\t{size}\n" for name, size in sizes)
+        source = {"path": str(listing_path), "sha256": write_text_atomic(listing_path, text)}
+
+    values: dict[str, dict[str, Any]] = {}
+    samples: dict[str, dict[str, Any]] = {}
+    _add_metric(values, rules, "output.files", float(len(sizes)), "files", source)
+    _add_metric(values, rules, "output.bytes", float(sum(size for _, size in sizes)), "bytes", source)
+
+    tables = [p for p in files if p.name == "multiqc_general_stats.txt"]
+    for path in tables:
+        df = read_tsv(path, MeasureRefused)
+        if df.empty or df.shape[1] < 2:
+            continue
+        src = {"path": str(path), "sha256": sha256_file(path)}
+        # With more than one table the folder is part of the name, so none is hidden.
+        prefix = _metric_name(path.parent.relative_to(outdir).as_posix()) + "_" if len(tables) > 1 else ""
+        ids = df.iloc[:, 0].astype(str)
+        used: set[str] = set()
+        for column in df.columns[1:]:
+            numbers = pd.to_numeric(df[column], errors="coerce")
+            if numbers.notna().sum() == 0 or numbers.notna().sum() != df[column].notna().sum():
+                continue  # text column
+            base = name = prefix + _metric_name(str(column))
+            suffix = 2
+            while name in used:
+                name, suffix = f"{base}_{suffix}", suffix + 1
+            used.add(name)
+            known = numbers.dropna()
+            for stat, number in (("min", known.min()), ("median", known.median()), ("max", known.max())):
+                if math.isfinite(number):
+                    _add_metric(values, rules, f"multiqc.{name}_{stat}", float(number), "", src)
+            for sample, number in zip(ids, numbers):
+                if pd.notna(number) and math.isfinite(number):
+                    samples.setdefault(sample, {})[name] = _round(number)
+    return values, samples
+
+
+def _rules_without_metric(values: dict[str, dict[str, Any]], rules: dict[str, dict[str, Any]]) -> list[str]:
+    """Rules of `output` and `multiqc` that no metric of this run answered."""
+    refs = [f"{group}.{key}" for group in OPEN_GROUPS for key in (rules.get(group) or {})]
+    return sorted(ref for ref in refs if ref not in values and ref.rsplit("_", 1)[0] not in values)
+
+
 def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
-    """Read ampliseq outputs for `run`, compare against rules.yaml, and record metrics."""
+    """Read the pipeline outputs of `run`, compare against rules.yaml, and record metrics."""
     runs = ws.runs()
     if run not in runs:
         raise MeasureRefused(f"corrida desconhecida neste workspace: {run}")
@@ -352,7 +422,15 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
 
     rules = load_rules(ws.rules_file)
     outdir = ws.root / "runs" / run / "results"
-    values, samples, len_dist = _extract_run_values(run, outdir, rules)
+    pipeline = runs[run].pipeline
+    len_dist: dict[str, int] = {}
+    if pipeline.is_ampliseq:
+        values, samples, len_dist = _extract_run_values(run, outdir, rules)
+        unanswered: list[str] = []
+    else:
+        listing_path = ws.metrics_dir / f"{run}_output_files.tsv"
+        values, samples = _extract_generic_values(run, outdir, rules, listing_path)
+        unanswered = _rules_without_metric(values, rules)
 
     violations = [
         {"metric": k, "value": v["value"], "rule": v["rule"], "result": v["result"], "source": v["source"]}
@@ -364,11 +442,13 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
     metrics_path = ws.metrics_dir / f"{run}.json"
     report = {
         "run": run,
+        "pipeline": pipeline.name,
         "generated_at": utc_iso(),
         "rules_source": file_info(ws.rules_file),
         "values": values,
         "samples": samples,
         "asv_length_distribution": len_dist,
+        "rules_without_metric": unanswered,
         "result": next_state,
     }
     m_sha = write_json_atomic(metrics_path, report)
@@ -381,6 +461,7 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
             "rules_source": report["rules_source"],
             "result": next_state,
             "violations": violations,
+            "rules_without_metric": unanswered,
         },
     )
     if violations:
@@ -396,7 +477,11 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
         run_name=f"{run}-measured",
         params={"run": run, "state": next_state},
         metrics=numeric_metrics,
-        tags={"run": run, "stage": "measure", "denoiser": "dada2"},
+        tags={
+            "run": run,
+            "stage": "measure",
+            **({"denoiser": "dada2"} if pipeline.is_ampliseq else {"pipeline": pipeline.name}),
+        },
         artifacts=[metrics_path],
     )
     return {
@@ -404,6 +489,7 @@ def measure_run(ws: Workspace, run: str) -> dict[str, Any]:
         "state": next_state,
         "metrics_count": len(values),
         "violations": violations,
+        "rules_without_metric": unanswered,
         "metrics": {"path": str(metrics_path), "sha256": m_sha},
         "mlflow": mlflow_info,
     }
@@ -458,7 +544,10 @@ def dry_run_measure(
         metrics_source = file_info(recorded_path)
     else:
         outdir = ws.root / "runs" / run / "results"
-        values, _, _ = _extract_run_values(run, outdir, rules)
+        if runs[run].pipeline.is_ampliseq:
+            values, _, _ = _extract_run_values(run, outdir, rules)
+        else:
+            values, _ = _extract_generic_values(run, outdir, rules)
         source_mode = "raw_results"
         metrics_source = {"path": str(outdir), "exists": outdir.exists()}
 

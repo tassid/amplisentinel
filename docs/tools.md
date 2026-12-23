@@ -12,7 +12,7 @@ public data services and the AI interface, listed at the end.
 | cutadapt | Primer removal; % reads with primer | MIT |
 | scikit-bio | PERMANOVA (R² by project vs by diagnosis) | BSD-3-Clause |
 | QIIME 2 Provenance Replay | replay-supplement for each experiment | BSD-3-Clause |
-| Nextflow | Workflow engine; -resume, trace, -with-weblog events | Apache-2.0 |
+| Nextflow | Workflow engine; -resume, trace, weblog events | Apache-2.0 |
 | nf-core/ampliseq | DADA2 + QIIME 2 pipeline, one sequencing run at a time | MIT |
 | MultiQC | Quality report | GPL-3.0 |
 | Colima | Docker Engine in a light VM on macOS, Rosetta for amd64 images | MIT (Lima, Docker CLI and Engine: Apache-2.0) |

@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use AmpliSentinel (amplisentinel) in your research, please cite it using this metadata."
-title: "AmpliSentinel: auditable experiment manager for multi-run amplicon processing"
+title: "AmpliSentinel: auditable experiment manager for multi-run sequencing projects"
 type: software
 authors:
   - family-names: Anzolin

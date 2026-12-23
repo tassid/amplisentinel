@@ -89,4 +89,4 @@ def test_merge_requires_all_runs_published_or_cleaned_and_valid_silva_md5(tmp_pa
     ws_bad = _setup_merge_ws(tmp_path / "bad", bad_md5=True)
     res = merge.run_merge(ws_bad, runner=FakeMergeTools())
     assert res["status"] == "BLOCKED"
-    assert "MD5 do SILVA" in res["reason"]
+    assert "MD5 do classificador" in res["reason"]

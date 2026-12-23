@@ -135,7 +135,12 @@ def build(
     runner: Runner = subprocess_runner,
 ) -> dict:
     """Write reconciliation.tsv for all runs and record it in the ledger."""
-    runs = ws.runs()
+    configured = ws.runs()
+    # The researcher's own files have no ENA record to compare with.
+    own_data = sorted(name for name, cfg in configured.items() if cfg.samplesheet)
+    runs = {name: cfg for name, cfg in configured.items() if name not in own_data}
+    if own_data and not runs:
+        raise WorkspaceError("todas as corridas usam 'samplesheet'; a conferência com o Drive vale só para accessions")
     accessions_by_run: dict[str, list[str]] = {}
     for name, cfg in runs.items():
         if not cfg.accessions:
@@ -184,6 +189,7 @@ def build(
         "present_in_drive": sum(r["present_in_drive"] == "yes" for r in rows),
         "equal": sum(r["equal"] == "yes" for r in rows),
         "runs_without_drive_path": without_drive,
+        "runs_with_own_data": own_data,
         "drive_listings": drive_logs,
         "output": {"path": str(out_path), "sha256": digest},
         "ena_cache": {"path": str(cache_path), "sha256": _sha256_file(cache_path)},

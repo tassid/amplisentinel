@@ -64,7 +64,7 @@ def test_mcp_tools_are_read_only_and_scoped(tmp_path):
         tools = await server.list_tools()
         names = {t.name for t in tools}
         assert names == {
-            "workspace", "status", "run_detail", "run_metrics",
+            "workspace", "status", "run_detail", "analysis_steps", "run_metrics",
             "inventory", "ledger_tail", "ledger_verify", "errors",
             "reconciliation", "fetch_manifest", "process_events",
             "between_metrics", "folds",

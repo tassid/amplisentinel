@@ -1,4 +1,4 @@
-"""Stage 4: local HTTP listener for Nextflow `-with-weblog` events.
+"""Stage 4: local HTTP listener for Nextflow process events (weblog).
 
 `amplisentinel listen` binds strictly to `127.0.0.1` using Python's standard
 library and appends `process_started`, `process_completed`, and `process_failed`
@@ -119,7 +119,7 @@ def make_server(
     port: int | None = None,
     default_run: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Create the local-only HTTP server for Nextflow `-with-weblog`."""
+    """Create the local-only HTTP server for Nextflow process events."""
     if host != LOOPBACK:
         raise ValueError(f"amplisentinel listen aceita apenas {LOOPBACK}, não {host}")
     resolved_port = settings(ws).weblog_port if port is None else port

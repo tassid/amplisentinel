@@ -49,7 +49,7 @@ class FakeRunTools:
         tool = argv[0]
         if tool == "nextflow":
             if argv[1] == "-version":
-                return CallResult(0, b"N E X T F L O W version 26.10.0\n", b"")
+                return CallResult(0, b"\n      N E X T F L O W\n      version 26.10.0 build 0\n", b"")
             if "inspect" in argv:
                 payload = {
                     "processes": [
@@ -219,7 +219,7 @@ def test_exact_nextflow_command_and_environment_logged_before_run(tmp_path):
 
     env = entries[env_idx]["data"]
     assert env["ampliseq_release"] == "3.1.0"
-    assert env["nextflow_version"] == "N E X T F L O W version 26.10.0"
+    assert env["nextflow_version"] == "N E X T F L O W version 26.10.0 build 0"
     assert env["colima_version"] == "colima version 0.8.1"
     assert env["docker_version"] == "docker version 27.3.1"
     assert env["vm_config"]["vmType"] == "vz"
@@ -240,8 +240,28 @@ def test_exact_nextflow_command_and_environment_logged_before_run(tmp_path):
     assert "-with-trace" in nf_cmd
     assert "-with-report" in nf_cmd
     assert "-with-timeline" in nf_cmd
-    assert nf_cmd[nf_cmd.index("-with-weblog") + 1] == "http://127.0.0.1:8999/events"
+    # Nextflow 26 refuses -with-weblog, so the events go through the plugin.
+    assert "-with-weblog" not in nf_cmd
+    weblog = ws.root / "runs" / "S1" / "ampliseq" / "weblog.config"
+    assert nf_cmd[nf_cmd.index("-c") + 1] == str(weblog)
+    text = weblog.read_text(encoding="utf-8")
+    # A plugins block here would replace the plugin versions declared by the pipeline.
+    assert "plugins" not in text and "url = 'http://127.0.0.1:8999/events?run=S1'" in text
     assert ws.ledger.verify().ok
+
+
+def test_process_events_need_no_change_in_the_pipeline_plugins(tmp_path):
+    config = tmp_path / "weblog.config"
+    old, new = "N E X T F L O W version 24.10.4 build 5934", "N E X T F L O W version 26.10.6 build 0"
+    assert run.weblog_setup(old, "http://u", config, {}) == (["-with-weblog", "http://u"], {})
+    assert run.weblog_setup(new, "http://u", config, {"NXF_OFFLINE": "true"}) == ([], {})
+    assert run.weblog_setup(new, "http://u", config, {"NXF_PLUGINS_DEFAULT": "false"}) == ([], {})
+    assert not config.exists()
+    argv = ["-c", str(config)]
+    assert run.weblog_setup(new, "http://u", config, {}) == (argv, {"NXF_PLUGINS_DEFAULT": "nf-weblog@1.3.0"})
+    assert run.weblog_setup(None, "http://u", config, {"NXF_PLUGINS_DEFAULT": "nf-x@1.0.0"}) == (
+        argv, {"NXF_PLUGINS_DEFAULT": "nf-x@1.0.0,nf-weblog@1.3.0"}
+    )
 
 
 def test_podman_engine_uses_podman_profile(tmp_path):
@@ -341,7 +361,7 @@ def test_resource_limits_absent_or_partial(tmp_path):
     ws = make_ready_ws(tmp_path / "none")
     tools = FakeRunTools()
     run.run_ampliseq(ws, "S1", runner=tools, environ={})
-    assert not any("-c" in c for c in tools.calls)
+    assert not any("resources.config" in part for c in tools.calls for part in c)
     assert not (ws.root / "runs" / "S1" / "ampliseq" / "resources.config").exists()
 
     ws_cpu = make_ready_ws(tmp_path / "cpu", meta_extra="run:\n  max_cpus: 2\n")
@@ -361,11 +381,24 @@ def test_cli_run_exit_codes(tmp_path, monkeypatch):
     assert main(["-w", str(ws.root), "run", "NOPE"]) == 2
 
     tools = FakeRunTools()
-    original = run.run_ampliseq
+    original = run.run_pipeline
 
     def patched(ws_, run_name, **kw):
         return original(ws_, run_name, runner=tools, environ={}, **kw)
 
-    monkeypatch.setattr(run, "run_ampliseq", patched)
+    monkeypatch.setattr(run, "run_pipeline", patched)
     assert main(["-w", str(ws.root), "run", "S1"]) == 0
     assert main(["-w", str(ws.root), "verify"]) == 0
+
+
+def test_images_are_read_when_nextflow_prints_log_lines_around_the_json() -> None:
+    payload = json.dumps({"processes": [{"name": "FASTQC", "container": "quay.io/x/fastqc:1"}]}, indent=4)
+    noisy = f"[PIPELINE] nf-core/demo 1.2.0 | profile=docker\n[WORKDIR] /w\n{payload}\n\n[SUCCESS] completed=0\n"
+    assert run.parse_inspect_images(noisy.encode()) == ["quay.io/x/fastqc:1"]
+    assert run.parse_inspect_images(payload.encode()) == ["quay.io/x/fastqc:1"]
+    assert run.parse_inspect_images(b"[PIPELINE] only log lines\n") == []
+    assert run.parse_inspect_images(b"[X]\n{ cut\n") == []
+
+
+def test_images_of_other_projects_are_never_recorded_for_a_run() -> None:
+    assert run.resolve_images([], {"quay.io/qiime2/qiime2:2026.4": "sha256:aa"}) == []

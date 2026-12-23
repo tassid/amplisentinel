@@ -9,6 +9,8 @@ never touches or overwrites DADA2 outputs (`runs/<RUN>/results/` or
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .common import (
     file_info,
     log_mlflow_run,
@@ -19,7 +21,8 @@ from .common import (
 )
 from .ext import Runner, ToolError, call, subprocess_runner
 from .rules import load_rules
-from .run import RunRefused, _load_samplesheet_rows, settings
+from .run import RunRefused, _load_manifest, _load_samplesheet_rows, settings
+from .samplesheet import changed_since_fetch
 from .workspace import Workspace
 
 
@@ -71,6 +74,8 @@ def run_deblur(
             f"{run} está em {current}; --denoiser deblur exige MD5_OK, PROCESSING, MEASURED ou PUBLISHED"
         )
 
+    if not rc.pipeline.is_ampliseq:
+        raise RunRefused(f"corrida {run}: --denoiser deblur vale só para amplicon; pipeline declarado: {rc.pipeline.name}")
     if not rc.region:
         raise RunRefused(f"corrida {run}: falta 'region' em config/runs.yaml")
     if not rc.primers.forward or not rc.primers.reverse:
@@ -86,6 +91,11 @@ def run_deblur(
         raise RunRefused("deblur.trim_length precisa ser inteiro >= -1")
 
     rows, paired = _load_samplesheet_rows(ws, run, rc)
+    if rc.samplesheet:
+        changed = changed_since_fetch(ws.root, rc.samplesheet, _load_manifest(ws, run))
+        if changed:
+            listing = "; ".join(f"{c['file']}: {c['reason']}" for c in changed)
+            raise RunRefused(f"corrida {run}: arquivos mudaram depois do fetch: {listing}")
 
     stamp = utc_stamp()
     experiment_id = f"{run}-deblur-{stamp}"
@@ -103,7 +113,12 @@ def run_deblur(
 
     run_dir = ws.root / "runs" / run
     engine = cfg.container_engine
-    base_docker = [engine, "run", "--rm", "-v", f"{run_dir}:{run_dir}", image]
+    mounts = ["-v", f"{run_dir}:{run_dir}"]
+    if rc.samplesheet:  # the researcher's files are outside run_dir; read only
+        folders = sorted({str(Path(row[c]).parent) for row in rows for c in ("fastq_1", "fastq_2") if row.get(c)})
+        for folder in folders:
+            mounts.extend(["-v", f"{folder}:{folder}:ro"])
+    base_docker = [engine, "run", "--rm", *mounts, image]
     fmt = "PairedEndFastqManifestPhred33V2" if paired else "SingleEndFastqManifestPhred33V2"
     imp_type = "SampleData[PairedEndSequencesWithQuality]" if paired else "SampleData[SequencesWithQuality]"
 

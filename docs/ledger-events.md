@@ -18,24 +18,25 @@ documented here when their stage lands.
 | `state_change` | `amplisentinel move` | `run`, `from`, `to`, `justification` |
 | `decision` | `amplisentinel decide` (`actor: human`) | `run`, `text` |
 | `inventory_built` | `amplisentinel inventory` | `projects`, `accessions`, `not_found`, `files` (path to sha256) |
-| `reconciliation_built` | `amplisentinel inventory --drive` | `runs`, `accessions`, `files`, `present_in_drive`, `equal`, `runs_without_drive_path`, `drive_listings` (per run: `drive_path`, `stdout` path and sha256, `version`), `output` (path and sha256 of `reconciliation.tsv`), `ena_cache` (path and sha256) |
+| `reconciliation_built` | `amplisentinel inventory --drive` | `runs`, `accessions`, `files`, `present_in_drive`, `equal`, `runs_without_drive_path`, `runs_with_own_data` (left out: no ENA record), `drive_listings` (per run: `drive_path`, `stdout` path and sha256, `version`), `output` (path and sha256 of `reconciliation.tsv`), `ena_cache` (path and sha256) |
 | `tool_call` | any external tool, through `amplisentinel/ext/` | `command` (exact argv), `tool`, `version` (first line of `<tool> version`), `exit_code`, `stdout` and `stderr` (path and sha256) |
 | `error` | an external tool that exits non-zero | `tool`, `command`, `exit_code`, `stderr` (path and sha256), plus `run` when the call belongs to a run. The text is in that file, byte for byte |
-| `error` | `amplisentinel fetch` | `run`, `stage: fetch`, and either `files` (list of `accession`, `file`, `reason`, optional `log` path and sha256), `reason: espaço em disco` with the disk fields of `fetch_started`, or `reason: metadados do ENA` with `log` |
-| `fetch_started` | `amplisentinel fetch` | `run`, `via` (`direct` or `fetchngs`), `source` (`auto`, `drive`, `ena`), `files`, `fastq_dir`, `resumed`, `bytes_total`, `bytes_remaining`, `disk_slack`, `disk_required`, `disk_free` |
-| `file_verified` | `amplisentinel fetch` | `run`, `file`, `source` (`drive`, `ena`, `fetchngs`, `local`), `bytes`, `md5_expected` (ENA), `md5_obtained`, `equal` |
-| `fetch_completed` | `amplisentinel fetch` | `run`, `manifest` (path and sha256 of `fetch_manifest.json`), `files`, `equal`, `result` (`MD5_OK` or `BLOCKED`) |
-| `environment` | `amplisentinel run` | `run`, `ampliseq_release`, `nextflow_version`, `container_engine`, `container_engine_version`, `docker_version`, `colima_version`, `vm_config` (`name`, `status`, `vmType`, `rosetta`), `images` (list of `image`, `digest`), `conda_env` (`available`, `path`, `sha256` or `exit_code`/`stderr`), `samplesheet` and `params` (path and sha256), `resources` (path and sha256 of `resources.config`, `max_cpus`, `max_memory_gb`, or null) |
+| `error` | `amplisentinel fetch` | `run`, `stage: fetch`, and either `files` (list of `accession`, `file`, `reason`, optional `log` path and sha256), `reason: espaço em disco` with the disk fields of `fetch_started`, or `reason: metadados do ENA` with `log`. For own files each item also has `sample` |
+| `error` | `amplisentinel run`, own files changed after `fetch` | `run`, `stage: run`, `reason`, `files` (list of `file`, `reason`, `expected`, `obtained`) |
+| `fetch_started` | `amplisentinel fetch` | `run`, `via` (`direct` or `fetchngs`), `source` (`auto`, `drive`, `ena`), `files`, `fastq_dir`, `resumed`, `bytes_total`, `bytes_remaining`, `disk_slack`, `disk_required`, `disk_free`. For own files: `run`, `via`, `source: samplesheet`, `files`, `samplesheet` (path and sha256), `resumed` |
+| `file_verified` | `amplisentinel fetch` | `run`, `file`, `source` (`drive`, `ena`, `fetchngs`, `local`), `bytes`, `md5_expected` (ENA), `md5_obtained`, `equal`. For own files `source` is `samplesheet`, `sample` and `location` are added, `md5_expected` is the one in the sheet, and it and `equal` are null when the sheet has none |
+| `fetch_completed` | `amplisentinel fetch` | `run`, `manifest` (path and sha256 of `fetch_manifest.json`), `files`, `equal`, `result` (`MD5_OK` or `BLOCKED`), and `without_reference_md5` for own files |
+| `environment` | `amplisentinel run` | `run`, `pipeline` (`name`, `release`), `ampliseq_release` (null for other pipelines), `nextflow_version`, `container_engine`, `container_engine_version`, `docker_version`, `colima_version`, `vm_config` (`name`, `status`, `vmType`, `rosetta`), `images` (list of `image`, `digest`), `conda_env` (`available`, `path`, `sha256` or `exit_code`/`stderr`), `samplesheet` and `params` (path and sha256), `resources` (path and sha256 of `resources.config`, `max_cpus`, `max_memory_gb`, or null) |
 | `run_completed` | `amplisentinel run` | `run`, `result` (`PROCESSING` or `BLOCKED`), `manifest` (path and sha256 of `run_manifest.json`), `outdir`, `images`, `artifacts` (trace/report/timeline/nextflow_log paths and sha256), or `error_log` when `BLOCKED` |
 | `experiment_recorded` | `amplisentinel run --denoiser deblur` | `run`, `experiment_id`, `denoiser` (`deblur`), `status` (`COMPLETED` or `FAILED`), `qiime2_image`, `parameters`, `artifacts` (paths and sha256), `experiment` (path and sha256 of `experiment.json`), `mlflow`, or `error_log` |
 | `process_started` | `amplisentinel listen` | `run`, `process`, `task_id`, `hash`, `tag`, `status`, `exit_code`, `run_name`, `utc_time` |
 | `process_completed` | `amplisentinel listen` | `run`, `process`, `task_id`, `hash`, `tag`, `status`, `exit_code`, `run_name`, `utc_time` |
 | `process_failed` | `amplisentinel listen` | `run`, `process`, `task_id`, `hash`, `tag`, `status`, `exit_code`, `run_name`, `utc_time` |
-| `metrics_recorded` | `amplisentinel measure` | `run`, `metrics` (path and sha256 of `.amplisentinel/metrics/<RUN>.json`), `rules_source`, `result` (`MEASURED` or `BLOCKED`), `violations` |
+| `metrics_recorded` | `amplisentinel measure` | `run`, `metrics` (path and sha256 of `.amplisentinel/metrics/<RUN>.json`), `rules_source`, `result` (`MEASURED` or `BLOCKED`), `violations`, `rules_without_metric` (rules of `output` and `multiqc` that no metric of the run has) |
 | `decontam_recorded` | `amplisentinel decontam` | `run`, `image`, `method`, `threshold`, `negative_controls`, `table_before` and `table_after` (path and sha256), `flagged_asvs` (`asv_id`, `score`), `manifest` (path and sha256) |
 | `published` | `amplisentinel publish` | `run`, `remote_root`, `files`, `manifest` (path and sha256 of `publish_manifest.json`), `dvc`, `mlflow` |
-| `cleaned` | `amplisentinel clean` | `run`, `deleted_count`, `deleted_files` (`path`, `bytes`, `md5`, `sha256`), `manifest` (path and sha256 of `clean_manifest.json`) |
-| `merge` | `amplisentinel merge` | `run` (`merge`), `runs`, `regions_by_run`, `strategy`, `qiime2_image`, `silva_classifier` (`path`, `md5`, `sha256`), `artifacts` (including `replay_supplement`), `manifest` (path and sha256) |
+| `cleaned` | `amplisentinel clean` | `run`, `deleted_count`, `deleted_files` (`path`, `bytes`, `md5`, `sha256`), `links_removed` (links whose target was kept), `manifest` (path and sha256 of `clean_manifest.json`) |
+| `merge` | `amplisentinel merge` | `run` (`merge`), `runs`, `runs_left_out` (run to pipeline), `regions_by_run`, `strategy`, `qiime2_image`, `classifier` (`path`, `md5`, `sha256`), `silva_classifier` (same content, only when the configuration uses the older key names), `artifacts` (including `replay_supplement`), `manifest` (path and sha256) |
 | `between_metrics` | `amplisentinel between` | `run` (`between`), `seed`, `permutations`, `metric`, `sqrt_dist`, `sources` (`input`, `metadata`), `results` (`study`, `diagnosis` with `R2`, `pseudo_F`, `p_value`), `stratified` (`ss_type`, `terms_order`, `strata_col`, `dropped_count`, `terms`), `output` (path and sha256 of `.amplisentinel/metrics/between.json`) |
 | `permdisp_metrics` | `amplisentinel permdisp` | `run` (`permdisp`), `group_col`, `strata_col`, `center`, `bias_adjust`, `metric`, `seed`, `permutations`, `F_statistic`, `p_value`, `groups`, `pairwise_count`, `sources`, `distances_table`, `output` (path and sha256 of `.amplisentinel/metrics/permdisp.json`) |
 | `primers_inspected` | `amplisentinel primers` | `run`, `fastq_dir`, `files_checked`, `total_reads_checked`, `declared_primers`, `rule_evaluation`, `catalog_detected`, `adapters_detected`, `output` (path and sha256 of `.amplisentinel/metrics/primers_<RUN>.json`) |
@@ -126,6 +127,11 @@ documented here when their stage lands.
   `equal`; and the `problems` that led to `BLOCKED`.
 - `source: local` means the file was already in `fastq/` and was checked as it
   is. Fetch never deletes or overwrites a file.
+- A run with `samplesheet` downloads and copies nothing. Its `fetch_manifest.json`
+  has `source: samplesheet`, `samplesheet` (path and sha256), `file_columns`,
+  `rows` (the sheet with absolute paths) and, per file, `file`, `sample`,
+  `column`, `location`, `bytes`, `md5_expected`, `md5_obtained`, `equal`. Every
+  `.gz` file is decompressed to its end, so a cut file is found.
 
 ## run
 
@@ -135,11 +141,27 @@ documented here when their stage lands.
   - `params.yaml`: `input`, `outdir`, `primer_fwd`, `primer_rev`, optional
     `metadata`, and `sequencing_type: illumina_se` for single-end runs. No
     truncation, trimming, or threshold parameters are added by AmpliSentinel.
+- A run with another `pipeline` in `runs.yaml` uses `runs/<RUN>/pipeline/` instead
+  of `runs/<RUN>/ampliseq/`: `samplesheet.csv` (or `.tsv`) with the declared
+  `columns`, and `params.yaml` with `input`, `outdir` and the declared `params`.
+- Own files have their MD5 computed again before Nextflow starts. When one
+  differs from the last `fetch`, the run goes to `BLOCKED` and nothing is executed.
 - Results go to `<workspace>/runs/<RUN>/results/` and Nextflow work files go to
   `<workspace>/runs/<RUN>/work/`. Trace, report, and timeline files go to
   `<workspace>/runs/<RUN>/ampliseq/pipeline_info/`.
 - `run_manifest.json` (in `runs/<RUN>/`) records the command, generated inputs,
   image digests, produced artifacts, or `error_log` when `BLOCKED`.
+
+## measure of other pipelines
+
+- `output.files` and `output.bytes` come from `.amplisentinel/metrics/<RUN>_output_files.tsv`,
+  the list of the files in `results/` with their sizes.
+- `multiqc.<column>_min`, `_median` and `_max` come from `multiqc_general_stats.txt`. The
+  column name is in lower case with `_` in place of other characters. With more than
+  one such file in `results/`, the folder is added before the column name.
+- A table row can be one FASTQ file and not one sample, as MultiQC writes it.
+- The numbers have the scale of the MultiQC file. MultiQC can write read counts in millions:
+  4,000 reads are `0.004` in `multiqc.fastqc_total_sequences_*`. A rule uses the same scale.
 
 ## amplisentinel.yaml keys read by fetch and run
 
@@ -148,7 +170,7 @@ documented here when their stage lands.
 | `fetch.disk_slack` | free space needed = bytes still to download x this factor (default 1.2, must be >= 1) |
 | `fetch.fetchngs_release` | nf-core/fetchngs release for `--via fetchngs`; required for that option |
 | `run.ampliseq_release` | nf-core/ampliseq release passed via `-r` (default `3.1.0`) |
-| `run.weblog_port` | local port for Nextflow `-with-weblog http://127.0.0.1:<port>/events` (default `8765`) |
+| `run.weblog_port` | local port that receives the Nextflow process events (default `8765`). Nextflow 25.10 or later sends them with the nf-weblog plugin (added through `NXF_PLUGINS_DEFAULT`, which keeps the plugins of the pipeline); older versions with `-with-weblog`. With `NXF_OFFLINE=true` no event is sent |
 | `run.qiime2_image` | digest-pinned QIIME 2 image (`...@sha256:...`) required for `--denoiser deblur` |
 | `run.decontam_image` | digest-pinned R decontam image (`...@sha256:...`) required for `amplisentinel decontam` |
 | `container_engine` | `docker` (default) or `podman`, passed as `-profile` |
