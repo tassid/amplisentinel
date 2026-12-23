@@ -32,7 +32,7 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
-from .common import safe_prefix, utc_iso, write_json_atomic, write_text_atomic
+from .common import round_p, safe_prefix, utc_iso, write_json_atomic, write_text_atomic
 from .decontam_py import DecontamPyRefused
 from .decontam_py import _load_metadata_sha as _load_metadata
 from .workspace import Workspace
@@ -256,7 +256,7 @@ def _mantel_spearman(
     p_val = float((exceed + 1) / (permutations + 1))
     return {
         "spearman_r": round(float(r_obs), 6),
-        "p_value": round(p_val, 6),
+        "p_value": round_p(p_val, 6),
         "permutations": int(permutations),
     }
 
@@ -579,6 +579,8 @@ def run_niche_audit(
         fri_section = {
             "functional_table": func_meta,
             "samples_aligned": len(fri_samples),
+            "samples_not_in_functional_table": [s for s in active_samples if s not in func_df.columns],
+            "samples_with_zero_functional_total": [s for i, s in enumerate(common_f) if i not in set(f_nonzero)],
             "functional_features": int(func_mat_f.shape[0]),
             "pairs_count": int(iu_f[0].size),
             "taxonomic_bc_summary": _quantiles(dt_vec),

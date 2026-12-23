@@ -28,7 +28,9 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
+from .choices import BATCH_AUDIT_ADJUST_MODES as ADJUST_MODES
 from .common import (
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -38,8 +40,6 @@ from .common import (
 from .compositional import ZERO_METHODS, CompositionalRefused, compute_clr
 from .decontam_py import DecontamPyRefused, _load_metadata
 from .workspace import Workspace
-
-ADJUST_MODES = ("none", "clr_center", "clr_zscore")
 
 
 class BatchAuditRefused(Exception):
@@ -59,7 +59,7 @@ def _bh_fdr(pvals: list[float | None]) -> list[float | None]:
         q = min(running_min, float(pvals[idx]) * m / float(rank))  # type: ignore[arg-type]
         q = max(0.0, min(1.0, q))
         running_min = q
-        out[idx] = round(q, 8)
+        out[idx] = round_p(q, 8)
     return out
 
 
@@ -86,7 +86,7 @@ def _one_way_eta2(values: np.ndarray, labels: np.ndarray) -> tuple[float, float 
     df_w = n - k
     f_stat = (ss_between / df_b) / (ss_within / df_w)
     p_val = float(stats.f.sf(f_stat, df_b, df_w))
-    return round(eta2, 6), round(float(f_stat), 6), round(p_val, 8)
+    return round(eta2, 6), round(float(f_stat), 6), round_p(p_val, 8)
 
 
 def _aitchison_permanova(
@@ -157,7 +157,7 @@ def _aitchison_permanova(
         "groups": int(k),
         "R2": round(r2_obs, 6),
         "pseudo_F": None if math.isinf(f_obs) else round(f_obs, 6),
-        "p_value": round(p_val, 6),
+        "p_value": round_p(p_val, 6),
         "permutations": int(permutations),
     }
 
@@ -238,7 +238,7 @@ def _kbet_local_mixing(
         "k_neighbors": int(k_eff),
         "alpha": float(alpha),
         "rejection_rate": round(rej_rate, 6),
-        "median_p_value": round(float(np.median(pvals)), 6),
+        "median_p_value": round_p(float(np.median(pvals)), 6),
         "entropy_ratio": round(ent_ratio, 6),
     }
 
@@ -394,7 +394,7 @@ def _cramers_v(a: np.ndarray, b: np.ndarray) -> tuple[float | None, float | None
     n = float(ct.to_numpy().sum())
     denom = n * float(min(ct.shape[0] - 1, ct.shape[1] - 1))
     v = math.sqrt(max(0.0, float(chi2_stat)) / denom) if denom > 0 else 0.0
-    return round(v, 6), round(float(p_val), 8), sorted(single_class_batches)
+    return round(v, 6), round_p(float(p_val), 8), sorted(single_class_batches)
 
 
 def run_batch_audit(

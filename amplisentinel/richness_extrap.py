@@ -7,7 +7,9 @@ Computes per-sample asymptotic richness estimators from count tables:
   Good's coverage (`1 - f1 / N`).
 - Pooled coverage-based interpolation and extrapolation curves for Hill numbers
   `q=0` (richness), `q=1` (exponential Shannon), and `q=2` (inverse Simpson)
-  following Chao et al. (2014) / Hsieh et al. (2016) up to `--extrap-factor * N`.
+  following Chao et al. (2014) / Hsieh et al. (2016) up to `--extrap-factor * N`,
+  with the same formulas as the R package iNEXT 3 (`size_m` reads drawn from the
+  pooled counts; interpolation is exact for the three orders).
 - Sample-based species accumulation curve: exact Mao Tau analytical mean plus
   deterministic permutation mean, SD, and 95% quantile interval (`--permutations`,
   `--seed`).
@@ -24,7 +26,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.special import gammaln
+from scipy.integrate import quad
+from scipy.special import digamma, gammaln, xlogy
 
 from .common import (
     require_finite,
@@ -98,14 +101,11 @@ def compute_sample_estimators(counts: np.ndarray, *, rare_cutoff: int = 10) -> d
             var_c = 0.0
     chao1_se = float(np.sqrt(max(var_c, 0.0)))
 
-    # iChao1 (Chiu et al. 2014)
-    if f4 > 0:
-        extra = (float(f3) / (4.0 * float(f4))) * max(
-            float(f1) - (float(f2) * float(f3)) / (2.0 * float(f4)), 0.0
-        )
-        ichao1 = chao1 + extra
-    else:
-        ichao1 = chao1
+    # iChao1 (Chiu et al. 2014); without quadrupletons f4 + 1 replaces f4, as in SpadeR
+    f4_used = float(f4) if f4 > 0 else 1.0
+    ichao1 = chao1 + (float(f3) / (4.0 * f4_used)) * max(
+        float(f1) - (float(f2) * float(f3)) / (2.0 * f4_used), 0.0
+    )
 
     # ACE (Chao & Lee 1992)
     rare = x[x <= rare_cutoff]
@@ -152,29 +152,50 @@ def _shannon_chao_asym(x: np.ndarray, n: int, f1: int, f2: int) -> float:
     """Asymptotic Shannon entropy estimator (Chao, Wang & Jost 2013)."""
     if n <= 1:
         return 0.0
-    # Harmonic sum term: sum_{i: x_i <= n-1} (x_i / n) * (psi(n) - psi(x_i))
-    from scipy.special import digamma
-
     mask = x < n
     h_part = float(np.sum((x[mask] / float(n)) * (digamma(float(n)) - digamma(x[mask].astype(float)))))
     if f1 == 0:
-        return max(h_part, 0.0)
+        return h_part
     if f2 > 0:
         a = (2.0 * float(f2)) / (float((n - 1) * f1) + 2.0 * float(f2))
     else:
-        a = 2.0 / (float((n - 1) * (f1 - 1)) + 2.0) if f1 > 1 else 1.0
-    if a >= 1.0 - 1e-12:
-        return max(h_part, 0.0)
-    # Series sum_{r=1}^{n-1} (1/r) * (1 - a)^r
-    r = np.arange(1, min(n, 5000), dtype=float)
-    series = float(np.sum(((1.0 - a) ** r) / r))
-    h_tail = (float(f1) / float(n)) * ((1.0 - a) ** (1 - n)) * (-np.log(max(a, 1e-15)) - series)
-    if not np.isfinite(h_tail) or h_tail < 0.0:
-        # Stable Chao-Shen fallback for large n
-        c_hat = max(1.0 - float(f1) / float(n), 1e-12)
-        p_adj = c_hat * (x / float(n))
-        return float(-np.sum((p_adj * np.log(p_adj)) / np.maximum(1.0 - (1.0 - p_adj) ** n, 1e-15)))
-    return max(h_part + h_tail, 0.0)
+        a = 2.0 / (float((n - 1) * (f1 - 1)) + 2.0)
+    if a >= 1.0:
+        return h_part
+    # (1-a)^(1-n) * (-log(a) - sum_{r=1}^{n-1} (1-a)^r / r) = sum_{j>=0} (1-a)^(j+1) / (n+j),
+    # written as an integral: every term counts for any n and nothing cancels out.
+    def integrand(u: float) -> float:
+        return np.exp(-u) / (n * a - n * (1.0 - a) * np.expm1(-u / n))
+
+    # The integrand has a corner of width n*a at zero when f2 is much smaller than f1.
+    corner = min(n * a, 1.0)
+    near, _ = quad(integrand, 0.0, corner, epsabs=0.0, epsrel=1e-12, limit=200)
+    middle, _ = quad(lambda t: integrand(np.exp(t)) * np.exp(t), np.log(corner), 0.0, epsabs=0.0, epsrel=1e-12, limit=200) if corner < 1.0 else (0.0, 0.0)
+    far, _ = quad(integrand, 1.0, 60.0, epsabs=0.0, epsrel=1e-12, limit=200)
+    return h_part + (float(f1) / float(n)) * (1.0 - a) * (near + middle + far)
+
+
+def _rarefied_shannon(sizes: np.ndarray, freq: np.ndarray, n: int, m: int) -> float:
+    """Expected Shannon entropy of ``m`` reads drawn without replacement (Chao et al. 2014).
+
+    ``sizes`` are the distinct counts and ``freq`` how many features have each.
+    The number of reads a feature keeps is hypergeometric; terms farther than
+    12 standard deviations (plus 40 reads) from its mean are below 1e-30.
+    """
+    log_cnm = float(_log_comb(n, m))
+    share = m / n
+    total = 0.0
+    for size, times in zip(sizes, freq):
+        mean = size * share
+        spread = 12.0 * np.sqrt(mean * (1.0 - share)) + 40.0
+        k_low = max(1, m - (n - int(size)), int(mean - spread))
+        k_high = min(int(size), m, int(mean + spread) + 1)
+        if k_low > k_high:
+            continue
+        k = np.arange(k_low, k_high + 1, dtype=float)
+        prob = np.exp(_log_comb(float(size), k) + _log_comb(float(n - size), m - k) - log_cnm)
+        total += float(times) * float(np.sum(-(k / m) * np.log(k / m) * prob))
+    return max(total, 0.0)
 
 
 def compute_hill_ie_curve(
@@ -192,14 +213,10 @@ def compute_hill_ie_curve(
 
     f1 = int(np.sum(x == 1))
     f2 = int(np.sum(x == 2))
-    f0 = (float(f1 * f1) / (2.0 * float(f2))) if f2 > 0 else (
-        float(f1 * max(f1 - 1, 0)) / 2.0
+    f0 = (float(n - 1) / float(n)) * (
+        (float(f1 * f1) / (2.0 * float(f2))) if f2 > 0 else (float(f1 * max(f1 - 1, 0)) / 2.0)
     )
-    a_cov = (
-        (float((n - 1) * f1) / (float((n - 1) * f1) + 2.0 * float(f2)))
-        if (f1 > 0 and (f1 + f2) > 0)
-        else 0.0
-    )
+    a_cov = (float(n) * f0) / (float(n) * f0 + float(f1)) if f1 > 0 else 0.0
     c_obs = 1.0 - (float(f1) / float(n)) * a_cov if f1 > 0 else 1.0
 
     # Observed Hill numbers
@@ -209,7 +226,16 @@ def compute_hill_ie_curve(
     simpson_sum = float(np.sum(x * (x - 1))) / float(n * (n - 1))
     q2_obs = 1.0 / float(np.sum(p * p))
 
-    h_asym = max(_shannon_chao_asym(x, n, f1, f2), h_obs)
+    # q=1 extrapolation runs from the observed value to the asymptotic one at the
+    # rate given by the last rarefaction step, as in iNEXT 3 (Hsieh et al. 2016).
+    sizes, freq = np.unique(x, return_counts=True)
+    q1_asym = float(np.exp(_shannon_chao_asym(x, n, f1, f2)))
+    # One read fewer: a feature with `size` reads loses it with probability size/n.
+    entropy_part = -xlogy(sizes / (n - 1), sizes / (n - 1))
+    entropy_part_less = -xlogy((sizes - 1) / (n - 1), (sizes - 1) / (n - 1))
+    lost = sizes / n
+    q1_before = float(np.exp(np.sum(freq * (lost * entropy_part_less + (1.0 - lost) * entropy_part))))
+    q1_rate = (q1_obs - q1_before) / (q1_asym - q1_before) if q1_asym > q1_before else 0.0
 
     # Build grid: interpolation points in [1, n-1], observed n, extrapolation points in (n, extrap_factor*n]
     interp_pts = np.unique(np.round(np.linspace(1, n, steps + 1)).astype(np.int64))
@@ -260,28 +286,8 @@ def compute_hill_ie_curve(
             else:
                 c_m = 1.0
 
-            # Rarefied Hill q=1: exact hypergeometric when m <= 400, else smooth monotone log-bridge
-            if m == 1:
-                q1_m = 1.0
-            elif m <= 400:
-                k_vals = np.arange(1, m + 1, dtype=float)
-                k_weights = -(k_vals / float(m)) * np.log(k_vals / float(m))
-                # E[f_k(m)] = sum_i C(x_i, k) C(n - x_i, m - k) / C(n, m)
-                log_cnm = float(_log_comb(n, m))
-                h_m = 0.0
-                for k_int, kw in zip(range(1, m + 1), k_weights):
-                    valid = (x >= k_int) & ((n - x) >= (m - k_int))
-                    if np.any(valid):
-                        xv = x[valid]
-                        probs_k = np.exp(
-                            _log_comb(xv, k_int) + _log_comb(n - xv, m - k_int) - log_cnm
-                        )
-                        h_m += kw * float(np.sum(probs_k))
-                q1_m = float(np.exp(max(h_m, 0.0)))
-            else:
-                # Smooth analytical interpolation anchored at (q0_m, q1_obs, q2_m)
-                frac = np.log(float(m)) / np.log(float(n))
-                q1_m = float(np.clip(np.exp(frac * h_obs), q2_m, q0_m))
+            # Exact rarefaction for q=1 (Chao et al. 2014 Table 1)
+            q1_m = float(np.exp(_rarefied_shannon(sizes, freq, n, m)))
 
             rows.append(
                 {
@@ -302,14 +308,8 @@ def compute_hill_ie_curve(
             else:
                 q0_m = float(s_obs)
 
-            # Extrapolation q=1 (asymptotic Shannon approach)
-            dh = max(h_asym - h_obs, 0.0)
-            if dh > 1e-12 and f1 > 0:
-                base1 = max(1.0 - float(f1) / (float(n) * dh + float(f1)), 0.0)
-                h_m = h_obs + dh * (1.0 - (base1 ** m_star))
-            else:
-                h_m = h_obs
-            q1_m = float(np.exp(h_m))
+            # Extrapolation q=1
+            q1_m = q1_obs + (q1_asym - q1_obs) * (1.0 - (1.0 - q1_rate) ** m_star)
 
             # Extrapolation q=2 (exact Chao et al. 2014 Table 1)
             denom_q2 = (1.0 / float(m)) + (float(m - 1) / float(m)) * simpson_sum

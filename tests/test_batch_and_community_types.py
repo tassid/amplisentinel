@@ -295,3 +295,72 @@ def test_community_types_precomputed_dist_and_refusals(tmp_path: Path) -> None:
         community_types.run_community_types(ws, dist_path=dp, k_range="2..6")  # k == n_samples
     with pytest.raises(community_types.CommunityTypesRefused):
         community_types.run_community_types(ws, dist_path=dp, k_range="1..2")
+
+
+# 12 samples x 5 taxa, made up. Bray-Curtis on these values (no rarefaction).
+_R_COUNTS = np.array(
+    [
+        [30, 12, 5, 0, 9], [28, 3, 14, 6, 1], [4, 25, 9, 2, 17], [7, 31, 2, 11, 8],
+        [16, 15, 13, 4, 3], [2, 6, 40, 12, 5], [21, 9, 22, 1, 0], [5, 18, 7, 26, 4],
+        [11, 2, 19, 8, 33], [3, 10, 6, 29, 12], [24, 8, 3, 5, 20], [6, 14, 31, 0, 10],
+    ],
+    dtype=float,
+)
+# cluster::pam, hclust(ward.D2) and hclust(average) on vegan::vegdist, R 4.
+_R_PAM = {
+    2: ([1, 1, 1, 2, 1, 2, 1, 2, 1, 2, 1, 1], 3.4748817),
+    3: ([1, 1, 2, 3, 1, 2, 1, 3, 2, 3, 1, 2], 2.8439482),
+    4: ([1, 2, 3, 4, 2, 3, 2, 4, 1, 4, 1, 3], 2.3175139),
+}
+_R_WARD = {
+    2: [1, 1, 2, 2, 1, 2, 1, 2, 2, 2, 1, 2],
+    3: [1, 1, 2, 2, 1, 3, 1, 2, 3, 2, 1, 3],
+    4: [1, 1, 2, 2, 1, 3, 1, 4, 3, 4, 1, 3],
+}
+_R_UPGMA = {
+    2: [1, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1],
+    3: [1, 1, 2, 2, 1, 3, 1, 2, 3, 2, 1, 3],
+    4: [1, 1, 2, 2, 1, 3, 1, 2, 4, 2, 1, 3],
+}
+
+
+def test_pam_and_ward_match_r_cluster_pam_and_hclust_ward_d2() -> None:
+    from scipy.spatial.distance import pdist, squareform
+
+    dist = squareform(pdist(_R_COUNTS, metric="braycurtis"))
+    for k in (2, 3, 4):
+        labels, medoids = community_types._pam_cluster(dist, k)
+        assert labels.tolist() == _R_PAM[k][0]
+        assert dist[:, medoids].min(axis=1).sum() == pytest.approx(_R_PAM[k][1], abs=1e-6)
+        assert community_types._hierarchical_cluster(dist, k, "ward").tolist() == _R_WARD[k]
+        assert community_types._hierarchical_cluster(dist, k, "average").tolist() == _R_UPGMA[k]
+
+
+def test_hierarchical_clusters_keep_k_when_merge_heights_tie() -> None:
+    dist = np.ones((6, 6)) - np.eye(6)
+    for method in ("ward", "average"):
+        for k in (2, 3, 4):
+            labels = community_types._hierarchical_cluster(dist, k, method)
+            assert len(np.unique(labels)) == k
+
+
+@pytest.mark.parametrize("source", ["table", "dist"])
+def test_sample_order_in_the_file_does_not_change_the_groups(tmp_path: Path, source: str) -> None:
+    """PAM breaks exact ties (groups of two) by position; the order in the file must not decide."""
+    rng = np.random.default_rng(3)
+    ids = [f"S{j:02d}" for j in range(24)]
+    table = pd.DataFrame(rng.poisson(rng.lognormal(3, 1.6, 40)[:, None] * rng.gamma(2, 0.5, (40, 24))),
+                         index=pd.Index([f"f{i}" for i in range(40)], name="feature_id"), columns=ids)
+    seen = set()
+    for n in range(4):
+        order = list(np.random.default_rng(n).permutation(ids))
+        ws = _init_ws(tmp_path / str(n))
+        if source == "table":
+            args = {"table_path": _write_tsv(tmp_path / f"t{n}.tsv", table[order])}
+        else:
+            dist, _ = community_types._compute_distance(table[order], "jsd", 0.5)
+            args = {"dist_path": _write_tsv(tmp_path / f"d{n}.tsv", pd.DataFrame(dist, index=order, columns=order))}
+        community_types.run_community_types(ws, k_range="2..6", bootstraps=2, ps_splits=2, **args)
+        out = next((ws.root / ".amplisentinel").rglob("community_types_assignments.tsv"))
+        seen.add(out.read_text(encoding="utf-8"))
+    assert len(seen) == 1

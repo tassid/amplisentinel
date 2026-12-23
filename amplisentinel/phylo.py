@@ -54,7 +54,7 @@ def _load_tree_text(tree_path: Path) -> tuple[str, str | None]:
         except UnicodeDecodeError as exc:
             raise PhyloRefused(input_file_error_message(tree_path, exc)) from None
     try:
-        return tree_path.read_text(encoding="utf-8"), None
+        return tree_path.read_text(encoding="utf-8-sig"), None
     except UnicodeDecodeError as exc:
         raise PhyloRefused(input_file_error_message(tree_path, exc)) from None
 
@@ -69,7 +69,8 @@ def _validate_and_prepare_tree(
     if not tree_text.strip():
         raise PhyloRefused("arquivo Newick vazio")
     try:
-        tree = TreeNode.read(io.StringIO(tree_text))
+        # ASV_1 stays ASV_1, as in QIIME 2; the default of Newick turns it into "ASV 1", which is in no table
+        tree = TreeNode.read(io.StringIO(tree_text), convert_underscores=False)
     except Exception as exc:  # noqa: BLE001
         raise PhyloRefused(f"erro ao ler árvore Newick: {exc}") from None
 
@@ -119,6 +120,17 @@ def _validate_and_prepare_tree(
         "zero_length_branches": zero_len,
     }
     return tree, info
+
+
+def _whole_counts(mat: np.ndarray) -> np.ndarray:
+    """The same proportions in whole numbers: the diversity functions cut decimals, and 0.4 would be an absence.
+
+    The factor is one for the whole table, so UniFrac, which uses proportions within each sample, does not change.
+    """
+    if np.array_equal(mat, np.round(mat)):
+        return mat
+    scaled = np.rint(mat * (2.0**50 / float(mat.sum(axis=0).max())))
+    return np.where(mat > 0.0, np.maximum(scaled, 1.0), 0.0)
 
 
 def run_phylo(
@@ -188,11 +200,13 @@ def run_phylo(
         sub_int = int_mat[:, keep_mask]
         eff_iterations = int(iterations)
     else:
-        kept_names = sample_names
-        dropped = []
+        # A sample with no reads has no proportions, and its weighted UniFrac would be a number without meaning.
+        keep_mask = sub_totals > 0.0
+        kept_names = [s for s, k in zip(sample_names, keep_mask) if k]
+        dropped = [s for s, k in zip(sample_names, keep_mask) if not k]
         if len(kept_names) < 3:
-            raise PhyloRefused("análise filogenética exige pelo menos 3 amostras")
-        sub_int = sub_mat
+            raise PhyloRefused(f"análise filogenética exige pelo menos 3 amostras com leituras (há {len(kept_names)})")
+        sub_int = _whole_counts(sub_mat[:, keep_mask])
         eff_iterations = 1
 
     rng = np.random.default_rng(int(seed))
@@ -273,6 +287,8 @@ def run_phylo(
         "generated_at": utc_iso(),
         "depth": int(depth),
         "rarefied": depth > 0,
+        "table_has_decimals": not np.array_equal(sub_mat, np.round(sub_mat)),
+        "weighted_unifrac_normalized": False,
         "iterations": eff_iterations,
         "seed": int(seed),
         "samples_total": len(sample_names),

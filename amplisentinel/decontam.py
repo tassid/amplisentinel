@@ -13,11 +13,20 @@ from typing import Any
 
 import pandas as pd
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    read_labeled_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .ext import Runner, ToolError, call, subprocess_runner
 from .rules import load_rules
 from .run import settings
 from .workspace import Workspace
+
+# In decontam these methods need the DNA concentration of each sample, which this step does not read.
+NEEDS_CONCENTRATION = ("frequency", "combined", "minimum", "either", "both")
 
 
 class DecontamRefused(Exception):
@@ -47,7 +56,7 @@ def _r_script(
 ) -> str:
     return (
         "suppressPackageStartupMessages(library(decontam))\n"
-        f'meta <- read.csv("{controls_tsv.as_posix()}", header=TRUE, sep="\\t", stringsAsFactors=FALSE)\n'
+        f'meta <- read.csv("{controls_tsv.as_posix()}", header=TRUE, sep="\\t", colClasses="character")\n'
         f'ab_tsv <- read.csv("{asv_table.as_posix()}", header=TRUE, sep="\\t", check.names=FALSE)\n'
         "ab <- t(as.matrix(ab_tsv[,-1, drop=FALSE]))\n"
         "colnames(ab) <- ab_tsv[,1]\n"
@@ -107,6 +116,14 @@ def run_decontam(
             "flagged_asvs": [],
         }
 
+    method = str(dec_cfg["method"])
+    if method in NEEDS_CONCENTRATION:
+        raise DecontamRefused(
+            f"config/rules.yaml decontam.method: {method} usa a concentração de DNA de cada amostra, "
+            "e esta etapa só passa os negative_controls ao decontam; nada foi executado. "
+            "`amplisentinel decontam-py` lê uma coluna de concentração"
+        )
+
     cfg = settings(ws)
     image = _decontam_image(ws)
 
@@ -115,9 +132,15 @@ def run_decontam(
         raise DecontamRefused(f"corrida {run}: tabela de ASVs não encontrada: {asv_table}")
 
     before_sha = sha256_file(asv_table)
-    ab_df = read_tsv(asv_table, DecontamRefused)
+    ab_df = read_labeled_tsv(asv_table, DecontamRefused)
     sample_cols = [str(c) for c in ab_df.columns[1:]]
     neg_set = set(rc.negative_controls)
+
+    absent = [c for c in rc.negative_controls if c not in sample_cols]
+    if len(absent) == len(rc.negative_controls):
+        raise DecontamRefused(
+            f"corrida {run}: nenhum dos negative_controls ({', '.join(absent)}) é coluna de {asv_table}"
+        )
 
     dec_dir = ws.root / "runs" / run / "decontam"
     dec_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +153,6 @@ def run_decontam(
     out_table = dec_dir / "decontaminated.tsv"
     out_details = dec_dir / "decontaminated_details.tsv"
     script_path = dec_dir / "run_decontam.R"
-    method = str(dec_cfg["method"])
     threshold = float(dec_cfg["threshold"])
     write_text_atomic(
         script_path,
@@ -178,7 +200,7 @@ def run_decontam(
         }
 
     after_sha = sha256_file(out_table)
-    det_df = read_tsv(out_details, DecontamRefused)
+    det_df = read_labeled_tsv(out_details, DecontamRefused)
     id_col = det_df.columns[0]
     flagged: list[dict[str, Any]] = []
     for _, row in det_df.iterrows():
@@ -196,6 +218,7 @@ def run_decontam(
         "method": method,
         "threshold": threshold,
         "negative_controls": list(rc.negative_controls),
+        "controls_not_in_table": absent,
         "table_before": {"path": str(asv_table), "sha256": before_sha},
         "table_after": {"path": str(out_table), "sha256": after_sha},
         "details": {"path": str(out_details), "sha256": sha256_file(out_details)},
@@ -211,6 +234,7 @@ def run_decontam(
             "method": method,
             "threshold": threshold,
             "negative_controls": list(rc.negative_controls),
+            "controls_not_in_table": absent,
             "table_before": manifest["table_before"],
             "table_after": manifest["table_after"],
             "flagged_asvs": flagged,
@@ -224,5 +248,6 @@ def run_decontam(
         "table_before": manifest["table_before"],
         "table_after": manifest["table_after"],
         "flagged_asvs": flagged,
+        "controls_not_in_table": absent,
         "manifest": {"path": str(manifest_path), "sha256": m_sha},
     }

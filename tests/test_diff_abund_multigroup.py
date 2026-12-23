@@ -302,3 +302,20 @@ def test_multigroup_cli_and_refusals(tmp_path, capsys):
             method="clr_mw",
             global_test=True,
         )
+
+
+def test_umbrella_score_has_unit_variance_without_an_effect() -> None:
+    # Mack and Wolfe (1981): the arms on both sides of the peak share the peak group
+    rng = np.random.default_rng(3)
+    names = ["a", "b", "c"]
+    sizes = [6, 14, 6]
+    scores = []
+    for _ in range(4000):
+        low, peak, high = np.split(rng.permutation(26).astype(float), np.cumsum(sizes)[:-1])
+        u = diff_abund._mann_whitney_u_greater(low, peak) + diff_abund._mann_whitney_u_greater(high, peak)
+        scores.append(u)
+    # A clear peak: the pattern score must be U standardized by the variance seen in random orders
+    groups = [np.arange(6.0), np.arange(100.0, 114.0), np.arange(20.0, 26.0)]
+    pattern, at, score = diff_abund._umbrella_pattern_score(groups, names)
+    assert (pattern, at) == ("umbrella_peak", "b")
+    assert score == pytest.approx((168.0 - 84.0) / np.std(scores), rel=0.04)

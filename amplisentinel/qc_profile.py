@@ -231,7 +231,10 @@ def compute_qc_profile(
 
     for path in fastq_files:
         mate = mates[path] if mates else _detect_mate(path.name)
-        recs = list(iter_fastq_records(path, max_reads=max_reads))
+        try:
+            recs = list(iter_fastq_records(path, max_reads=max_reads))
+        except PrimersRefused as exc:
+            raise QcProfileRefused(str(exc)) from None
         grouped_records[mate].extend(recs)
         file_entries.append(
             {

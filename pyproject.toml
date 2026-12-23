@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,10 +7,11 @@ name = "amplisentinel"
 version = "0.3.0"
 description = "Auditable experiment manager for multi-run sequencing projects. Reports data, never opinions."
 readme = "README.md"
-license = { text = "BSD-3-Clause" }
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 authors = [{ name = "Tassiane Anzolin" }]
 requires-python = ">=3.10"
-dependencies = ["pyyaml>=6", "pandas>=2.0"]
+dependencies = ["pyyaml>=6", "numpy>=1.26", "pandas>=2.0", "scipy>=1.11", "scikit-bio>=0.6"]
 
 [project.urls]
 Homepage = "https://github.com/tassid/amplisentinel"
@@ -21,7 +22,7 @@ Issues = "https://github.com/tassid/amplisentinel/issues"
 figures = ["matplotlib>=3.8"]
 mcp = ["mcp>=2.3"]
 ml = ["scikit-bio>=0.6", "scikit-learn>=1.4", "shap>=0.45", "mlflow>=2.12"]
-dev = ["pytest>=8", "ruff>=0.8", "matplotlib>=3.8", "mcp>=2.3", "scikit-bio>=0.6", "scikit-learn>=1.4", "shap>=0.45", "mlflow>=2.12"]
+dev = ["pytest>=8", "statsmodels>=0.14", "ruff>=0.8", "matplotlib>=3.8", "mcp>=2.3", "scikit-bio>=0.6", "scikit-learn>=1.4", "shap>=0.45", "mlflow>=2.12"]
 
 [project.scripts]
 amplisentinel = "amplisentinel.cli:main"

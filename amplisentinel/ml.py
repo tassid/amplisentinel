@@ -22,11 +22,14 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from .between import _is_missing_series
 from .common import (
     input_file_error_message,
     log_mlflow_run,
-    read_tsv,
+    read_labeled_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    replacing,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -126,7 +129,7 @@ def export_features(
     if not table_path.exists():
         raise MLRefused(f"tabela de entrada não encontrada: {table_path}")
 
-    df = read_tsv(table_path, MLRefused)
+    df = read_labeled_tsv(table_path, MLRefused)
     if df.empty or len(df.columns) < 2:
         raise MLRefused(f"tabela vazia ou inválida: {table_path}")
 
@@ -135,13 +138,10 @@ def export_features(
     tsv_path = ml_dir / "features.tsv"
     pq_path = ml_dir / "features.parquet"
 
-    tmp_tsv = tsv_path.with_suffix(".tsv.tmp")
-    df.to_csv(tmp_tsv, sep="\t", index=False)
-    tmp_tsv.replace(tsv_path)
-
-    tmp_pq = pq_path.with_suffix(".parquet.tmp")
-    df.to_parquet(tmp_pq, index=False)
-    tmp_pq.replace(pq_path)
+    with replacing(tsv_path) as tmp:
+        df.to_csv(tmp, sep="\t", index=False)
+    with replacing(pq_path) as tmp:
+        df.to_parquet(tmp, index=False)
 
     manifest_path = ml_dir / "export_manifest.json"
     manifest = {
@@ -181,7 +181,7 @@ def build_folds(
     """Generate deterministic leave-one-project-out folds and class counts."""
     if not metadata_path.exists():
         raise MLRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-    meta = read_tsv(metadata_path, MLRefused)
+    meta = read_metadata(metadata_path, MLRefused)
     if meta.empty:
         raise MLRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta.columns), meta.columns[0])
@@ -190,7 +190,12 @@ def build_folds(
         if col not in meta.columns:
             raise MLRefused(f"coluna '{col}' ausente em {metadata_path}")
 
+    if study_col == target_col:
+        raise MLRefused(f"a coluna '{study_col}' não pode ser o estudo e o alvo ao mesmo tempo")
     meta[id_col] = meta[id_col].astype(str)
+    empty = _is_missing_series(meta[study_col]) | _is_missing_series(meta[target_col])
+    dropped = sorted(meta.loc[empty, id_col].tolist())
+    meta = meta.loc[~empty].copy()
     meta[study_col] = meta[study_col].astype(str)
     meta[target_col] = meta[target_col].astype(str)
     meta = meta.sort_values(id_col).reset_index(drop=True)
@@ -234,6 +239,7 @@ def build_folds(
         "target_column": target_col,
         "source_qza_uuid": source_uuid,
         "metadata": {"path": str(metadata_path), "sha256": sha256_file(metadata_path)},
+        "dropped_samples": dropped,
         "folds": folds,
     }
     f_sha = write_json_atomic(folds_path, folds_payload)
@@ -244,6 +250,7 @@ def build_folds(
             "run": "ml",
             "scheme": "leave-one-project-out",
             "n_folds": len(folds),
+            "dropped_samples_count": len(dropped),
             "source_qza_uuid": source_uuid,
             "folds_file": {"path": str(folds_path), "sha256": f_sha},
             "folds": [
@@ -263,14 +270,23 @@ def build_folds(
 
 
 def _load_feature_matrix(tsv_path: Path, sample_ids: list[str]) -> pd.DataFrame:
-    df = read_tsv(tsv_path, MLRefused, index_col=0)
+    df = read_labeled_tsv(tsv_path, MLRefused, index=True)
     df.index = df.index.astype(str)
     df.columns = df.columns.astype(str)
     col_hits = [s for s in sample_ids if s in df.columns]
     row_hits = [s for s in sample_ids if s in df.index]
-    if len(col_hits) >= len(row_hits):
-        return df[col_hits].T.astype(float)
-    return df.loc[row_hits].astype(float)
+    if not col_hits and not row_hits:
+        raise MLRefused("nenhuma amostra dos metadados está na tabela exportada")
+    picked = df[col_hits].T if len(col_hits) >= len(row_hits) else df.loc[row_hits]
+    values = picked.apply(pd.to_numeric, errors="coerce")
+    bad = np.argwhere(~np.isfinite(values.to_numpy(dtype=float)))
+    if len(bad):
+        i, j = bad[0]
+        raise MLRefused(
+            f"valor vazio ou não numérico na tabela exportada: amostra {values.index[i]}, "
+            f"coluna {values.columns[j]} ({len(bad)} no total)"
+        )
+    return values.astype(float)
 
 
 def train_models(
@@ -306,7 +322,7 @@ def train_models(
     folds_data = json.loads(folds_path.read_text(encoding="utf-8"))
     folds_sha = sha256_file(folds_path)
 
-    meta = read_tsv(metadata_path, MLRefused)
+    meta = read_metadata(metadata_path, MLRefused)
     if meta.empty:
         raise MLRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta.columns), meta.columns[0])
@@ -314,17 +330,38 @@ def train_models(
     meta[id_col] = meta[id_col].astype(str)
     meta = meta.set_index(id_col)
 
+    target = cfg["target_column"]
+    if target not in meta.columns:
+        raise MLRefused(f"coluna '{target}' (target_column de ml.yaml) ausente em {metadata_path}")
+    if folds_data.get("target_column") not in (None, target):
+        raise MLRefused(
+            f"os folds foram feitos com a coluna '{folds_data['target_column']}' e ml.yaml declara "
+            f"target_column '{target}'; as duas precisam ser a mesma"
+        )
+    in_folds = {str(s) for f in folds_data["folds"] for s in [*f["train_samples"], *f["test_samples"]]}
+    meta = meta.loc[[s for s in meta.index if s in in_folds]]
+    if _is_missing_series(meta[target]).any():
+        raise MLRefused(f"há amostras dos folds sem valor em '{target}': os metadados mudaram depois do comando folds")
+
     x_all = _load_feature_matrix(features_path, list(meta.index))
-    y_all = meta.loc[x_all.index, cfg["target_column"]].astype(str)
+    y_all = meta.loc[x_all.index, target].astype(str)
+    without_features = sorted(in_folds - set(x_all.index))
     seed = cfg["seed"]
+    perplexity = float(cfg["tsne"].get("perplexity", 30.0))
+    if perplexity >= len(x_all):
+        raise MLRefused(f"tsne perplexity ({perplexity:g}) precisa ser menor que o número de amostras ({len(x_all)})")
 
     fold_metrics: list[dict[str, Any]] = []
     accs: list[float] = []
     baccs: list[float] = []
+    not_evaluated: list[dict[str, Any]] = []
     for f in folds_data["folds"]:
         tr = [s for s in f["train_samples"] if s in x_all.index]
         te = [s for s in f["test_samples"] if s in x_all.index]
         if not tr or not te:
+            not_evaluated.append(
+                {"fold": f["fold"], "test_project": f["test_project"], "train_with_features": len(tr), "test_with_features": len(te)}
+            )
             continue
         clf = RandomForestClassifier(random_state=seed, **cfg["random_forest"])
         clf.fit(x_all.loc[tr], y_all.loc[tr])
@@ -334,6 +371,9 @@ def train_models(
         accs.append(acc)
         baccs.append(bacc)
         fold_metrics.append({"fold": f["fold"], "test_project": f["test_project"], "accuracy": acc, "balanced_accuracy": bacc})
+
+    if not accs:
+        raise MLRefused("nenhum fold tem amostras de treino e de teste na tabela exportada")
 
     full_rf = RandomForestClassifier(random_state=seed, **cfg["random_forest"])
     full_rf.fit(x_all, y_all)
@@ -360,8 +400,8 @@ def train_models(
         "scikit_learn": sklearn.__version__,
         "shap": shap.__version__,
     }
-    mean_acc = float(np.mean(accs)) if accs else 0.0
-    mean_bacc = float(np.mean(baccs)) if baccs else 0.0
+    mean_acc = float(np.mean(accs))
+    mean_bacc = float(np.mean(baccs))
 
     params = {
         "seed": seed,
@@ -399,6 +439,9 @@ def train_models(
         "folds_sha256": folds_sha,
         "versions": versions,
         "hyperparameters": cfg,
+        "samples_used": len(x_all),
+        "samples_without_features": without_features,
+        "folds_not_evaluated": not_evaluated,
         "metrics": {"lopo_accuracy_mean": mean_acc, "lopo_balanced_accuracy_mean": mean_bacc, "folds": fold_metrics},
         "artifacts": {
             "shap_values": {"path": str(shap_path), "sha256": sha256_file(shap_path)},
@@ -417,6 +460,8 @@ def train_models(
             "folds_sha256": folds_sha,
             "versions": versions,
             "metrics": manifest["metrics"],
+            "samples_without_features_count": len(without_features),
+            "folds_not_evaluated_count": len(not_evaluated),
             "artifacts": manifest["artifacts"],
             "mlflow": mlflow_info,
             "manifest": {"path": str(train_manifest_path), "sha256": t_sha},

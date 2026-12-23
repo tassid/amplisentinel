@@ -25,11 +25,14 @@ import numpy as np
 import pandas as pd
 
 from .between import _is_missing_series
+from .choices import PROCRUSTES_INPUT_KINDS as INPUT_KINDS
 from .common import (
     check_header_labels,
     load_distance_matrix,
-    read_tsv,
+    read_labeled_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -39,8 +42,6 @@ from .common import (
 from .diversity import _pcoa_from_distance
 from .ordination import _permute_indices
 from .workspace import Workspace
-
-INPUT_KINDS = ("auto", "distance", "ordination")
 
 
 class ProcrustesRefused(Exception):
@@ -70,7 +71,7 @@ def _is_square_distance_df(df: pd.DataFrame) -> bool:
 def _load_ordination_table(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise ProcrustesRefused(f"arquivo de ordenação não encontrado: {path}")
-    df = read_tsv(path, ProcrustesRefused, index_col=0)
+    df = read_labeled_tsv(path, ProcrustesRefused, index=True)
     if df.empty or df.shape[1] == 0:
         raise ProcrustesRefused(f"tabela de ordenação vazia: {path}")
     check_header_labels(path, ProcrustesRefused)
@@ -96,8 +97,8 @@ def _load_input_matrix(path: Path, kind: str) -> tuple[pd.DataFrame, str]:
     if kind == "ordination":
         return _load_ordination_table(path), "ordination"
 
-    # auto: inspect strictly with read_tsv first
-    df = read_tsv(path, ProcrustesRefused, index_col=0)
+    # auto: inspect strictly with read_labeled_tsv first
+    df = read_labeled_tsv(path, ProcrustesRefused, index=True)
     if df.empty or df.shape[1] == 0:
         raise ProcrustesRefused(f"arquivo de entrada vazio: {path}")
     if _is_square_distance_df(df):
@@ -245,7 +246,7 @@ def run_procrustes(
     if metadata_path is not None and strata_col is not None:
         if not metadata_path.is_file():
             raise ProcrustesRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-        meta_df = read_tsv(metadata_path, ProcrustesRefused)
+        meta_df = read_metadata(metadata_path, ProcrustesRefused)
         if meta_df.empty:
             raise ProcrustesRefused("metadados vazios")
         id_col = next(
@@ -337,7 +338,7 @@ def run_procrustes(
         "correlation_r": round(r_obs, 6),
         "scale": round(float(fit["scale"]), 6),
         "ss_raw": round(float(fit["ss_raw"]), 6),
-        "p_value": round(p_value, 6),
+        "p_value": round_p(p_value, 6),
         "residual_summary": _residual_summary(res_vec),
         "top_residuals": top_residuals,
         "rotation_matrix": [[round(float(v), 6) for v in row] for row in fit["rotation_matrix"]],

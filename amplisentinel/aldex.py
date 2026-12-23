@@ -3,16 +3,25 @@
 `amplisentinel aldex` models count uncertainty per sample using Monte Carlo
 draws from a Dirichlet posterior `Dirichlet(counts + dirichlet_prior)`, transforms
 each instance into base-2 log-ratios (`denom="all"` standard CLR or `denom="iqlr"`
-inter-quartile log-ratio), and computes across all Monte Carlo instances:
-- ALDEx2 dispersion and effect-size statistics (`rab_all`, `rab_win_ref`,
-  `rab_win_target`, `diff_btw`, `diff_win`, `effect_size`, `overlap`).
-- Two-sample Welch's t-test (`we_stat`, `we_ep`, `we_eBH`) and two-sided
-  Wilcoxon rank-sum / Mann-Whitney U test (`wi_stat`, `wi_ep`, `wi_eBH`) with
-  Benjamini-Hochberg FDR applied within each Monte Carlo instance and averaged
-  across draws.
+inter-quartile log-ratio), and computes across all Monte Carlo instances, as the
+R package ALDEx2 1.46 does:
+- Dispersion and effect-size statistics. All instances of a group are pooled:
+  `diff_btw` is the median of random between-group differences, `diff_win` the
+  median of the larger of the two random within-group differences,
+  `effect_size` the median of their ratio, `overlap` the smaller share of that
+  ratio on one side of zero (0 to 0.5), `rab_*` the medians of the log-ratios.
+- Two-sample Welch's t-test (`we_stat`, `we_ep`, `we_eBH`) and Wilcoxon
+  rank-sum test (`wi_stat`, `wi_ep`, `wi_eBH`; exact below 50 samples per
+  group). Each direction is tested apart, with Benjamini-Hochberg FDR within
+  each instance; the two-sided value of a direction is averaged across
+  instances and the smaller of the two averages is reported. ALDEx2 1.46 leaves
+  the observed rank sum out of the exact "less" tail, which can give p = 0;
+  here it is counted in both tails.
 - Optional multi-group Kruskal-Wallis and one-way ANOVA F-test (`--kw`) across
   all groups when three or more groups are present (`kw_stat`, `kw_ep`, `kw_eBH`,
-  `glm_stat`, `glm_ep`, `glm_eBH`).
+  `glm_stat`, `glm_ep`, `glm_eBH`; ALDEx2 uses a chi-square test in `glm`).
+
+Features without any read in the samples used are left out, as in ALDEx2.
 
 Outputs standardized TSV (`feature_id`, `effect_size`, `se`, `statistic`,
 `p_value`, `q_value`, `below_alpha`, `direction`, plus ALDEx2 columns) ready for
@@ -23,7 +32,9 @@ Outputs standardized TSV (`feature_id`, `effect_size`, `se`, `statistic`,
 from __future__ import annotations
 
 import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -32,10 +43,13 @@ import pandas as pd
 from scipy import special, stats
 
 from .between import _is_missing_series
+from .choices import ALDEX_DENOM_METHODS as DENOM_METHODS
+from .choices import ALDEX_PRIMARY_TESTS as PRIMARY_TESTS
 from .common import (
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
     require_finite,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -49,10 +63,13 @@ from .compositional import (
 )
 from .workspace import Workspace
 
-DENOM_METHODS = ("all", "iqlr")
-PRIMARY_TESTS = ("welch", "wilcoxon")
 _TINY = float(np.finfo(float).tiny)
-_SQRT2_INV = float(1.0 / np.sqrt(2.0))
+# ALDEx2 draws at most this many random pairs per feature for the effect size.
+_MAX_PAIRS = 10_000
+# Both groups below this size: exact rank-sum distribution, as ALDEx2 and wilcox.test.
+_EXACT_BELOW = 50
+# The pooled draws stay in memory up to this size and go to a temporary file beyond it.
+_DRAWS_IN_MEMORY_BYTES = 768 * 1024 * 1024
 
 
 class AldexRefused(Exception):
@@ -65,28 +82,6 @@ def _direction(val: float) -> str:
     if val < 0.0:
         return "down"
     return "zero"
-
-
-def _fast_median_axis1_inplace(arr: np.ndarray) -> np.ndarray:
-    """Exact row-wise median via in-place partition (mutates ``arr``)."""
-    n = arr.shape[1]
-    mid = n // 2
-    if n % 2 == 1:
-        arr.partition(mid, axis=1)
-        return arr[:, mid].copy()
-    arr.partition((mid - 1, mid), axis=1)
-    return 0.5 * (arr[:, mid - 1] + arr[:, mid])
-
-
-def _fast_median_axis1(arr: np.ndarray) -> np.ndarray:
-    """Exact row-wise median via np.partition (avoids NaN-check overhead on finite arrays)."""
-    n = arr.shape[1]
-    mid = n // 2
-    if n % 2 == 1:
-        part = np.partition(arr, mid, axis=1)
-        return part[:, mid]
-    part = np.partition(arr, (mid - 1, mid), axis=1)
-    return 0.5 * (part[:, mid - 1] + part[:, mid])
 
 
 def _bh_adjust_array(pvals: np.ndarray) -> np.ndarray:
@@ -104,112 +99,123 @@ def _bh_adjust_array(pvals: np.ndarray) -> np.ndarray:
     return out
 
 
-def _random_derangement(n: int, rng: np.random.Generator) -> np.ndarray:
-    """Deterministic permutation of range(n) with no fixed points (n >= 2)."""
-    idx = np.arange(n, dtype=np.int64)
-    for _ in range(24):
-        perm = rng.permutation(n)
-        if not np.any(perm == idx):
-            return perm
-    perm = rng.permutation(n)
-    fixed = np.where(perm == idx)[0]
-    for pos in fixed:
-        swap_with = (int(pos) + 1) % n
-        perm[pos], perm[swap_with] = perm[swap_with], perm[pos]
-    return perm
+def _welch(x_tgt: np.ndarray, x_ref: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized Welch t-test (target - reference) along axis=1.
 
-
-def _welch_two_sided(
-    x_tgt: np.ndarray,
-    x_ref: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized Welch two-sample t-test (target - reference) along axis=1."""
+    Returns the statistic, its standard error and the doubled one-sided p-values
+    (capped at 1) for target > reference and target < reference.
+    """
     n_t = x_tgt.shape[1]
     n_r = x_ref.shape[1]
-    mean_t = x_tgt.mean(axis=1)
-    mean_r = x_ref.mean(axis=1)
-    var_t = x_tgt.var(axis=1, ddof=1)
-    var_r = x_ref.var(axis=1, ddof=1)
-    vt = var_t / float(n_t)
-    vr = var_r / float(n_r)
+    vt = x_tgt.var(axis=1, ddof=1) / float(n_t)
+    vr = x_ref.var(axis=1, ddof=1) / float(n_r)
     vsum = vt + vr
 
     se = np.sqrt(np.maximum(vsum, 0.0))
     t_stat = np.zeros(x_tgt.shape[0], dtype=float)
-    p_val = np.ones(x_tgt.shape[0], dtype=float)
+    p_up = np.ones(x_tgt.shape[0], dtype=float)
+    p_down = np.ones(x_tgt.shape[0], dtype=float)
 
     valid = vsum > 1e-30
     if np.any(valid):
-        t_v = (mean_t[valid] - mean_r[valid]) / se[valid]
-        df_denom = (vt[valid] * vt[valid]) / float(n_t - 1) + (
-            vr[valid] * vr[valid]
-        ) / float(n_r - 1)
-        df = np.where(df_denom > 0.0, (vsum[valid] * vsum[valid]) / df_denom, 1.0)
-        p_v = 2.0 * stats.t.sf(np.abs(t_v), df)
+        t_v = (x_tgt.mean(axis=1)[valid] - x_ref.mean(axis=1)[valid]) / se[valid]
+        df = vsum[valid] ** 2 / (vt[valid] ** 2 / float(n_t - 1) + vr[valid] ** 2 / float(n_r - 1))
         t_stat[valid] = t_v
-        p_val[valid] = np.clip(np.where(np.isfinite(p_v), p_v, 1.0), 0.0, 1.0)
+        p_up[valid] = np.minimum(2.0 * special.stdtr(df, -t_v), 1.0)
+        p_down[valid] = np.minimum(2.0 * special.stdtr(df, t_v), 1.0)
+    return t_stat, se, p_up, p_down
 
-    return t_stat, se, p_val
+
+@lru_cache(maxsize=16)
+def _rank_sum_upper_tail(n1: int, n2: int) -> np.ndarray:
+    """Exact P(U >= u) of the Mann-Whitney U without ties, for u = 0 .. n1 * n2."""
+    # P(n1, n2, u) = n1/(n1+n2) P(n1-1, n2, u-n2) + n2/(n1+n2) P(n1, n2-1, u)
+    size = n1 * n2 + 1
+    row = [np.eye(1, size)[0] for _ in range(n2 + 1)]
+    for a in range(1, n1 + 1):
+        new_row = [np.eye(1, size)[0]]
+        for b in range(1, n2 + 1):
+            shifted = np.zeros(size)
+            shifted[b:] = row[b][: size - b]
+            new_row.append((a * shifted + b * new_row[b - 1]) / (a + b))
+        row = new_row
+    return np.minimum(np.cumsum(row[n2][::-1])[::-1], 1.0)
 
 
-def _wilcoxon_and_median_all(
-    x_tgt: np.ndarray,
-    x_ref: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """GIL-free vectorized tie-aware Mann-Whitney U plus exact combined median.
+def _wilcoxon(x_tgt: np.ndarray, x_ref: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized rank-sum test (target against reference) along axis=1.
 
-    Uses C-level ``np.argsort(..., kind='quicksort')`` and BLAS dot product for
-    tie-free rows (releasing the GIL across threads), extracts ``med_all`` in
-    O(1) from the sorted combined array, and falls back to
-    ``scipy.stats.mannwhitneyu(..., method='asymptotic')`` for any tied rows.
+    Returns U of the target and the doubled one-sided p-values (capped at 1) for
+    target > reference and target < reference. Exact when both groups have fewer
+    than 50 samples and the row has no ties, else the normal approximation
+    without continuity correction (tie-corrected).
     """
-    n_feat, n1 = x_tgt.shape
+    n1 = x_tgt.shape[1]
     n2 = x_ref.shape[1]
+    ranks = stats.rankdata(np.concatenate([x_tgt, x_ref], axis=1), axis=1)
+    u1 = ranks[:, :n1].sum(axis=1) - n1 * (n1 + 1) / 2.0
+
+    ordered = np.sort(ranks, axis=1)
+    has_ties = np.any(ordered[:, 1:] == ordered[:, :-1], axis=1)
     n = n1 + n2
-
-    xy = np.empty((n_feat, n), dtype=float)
-    xy[:, :n1] = x_tgt
-    xy[:, n1:] = x_ref
-    order = np.argsort(xy, axis=1, kind="quicksort")
-    sorted_xy = np.take_along_axis(xy, order, axis=1)
-    mid = n // 2
-    med_all = sorted_xy[:, mid].copy() if n % 2 == 1 else 0.5 * (sorted_xy[:, mid - 1] + sorted_xy[:, mid])
-    has_ties = np.any(sorted_xy[:, 1:] == sorted_xy[:, :-1], axis=1)
-
-    rank_weights = np.arange(1, n + 1, dtype=float)
-    mu = float(n1 * n2) / 2.0
-    sigma = float(np.sqrt(float(n1 * n2 * (n + 1)) / 12.0))
-
-    if not np.any(has_ties):
-        r1 = (order < n1).astype(np.float64) @ rank_weights
-        u1 = r1 - float(n1 * (n1 + 1)) / 2.0
-        z = np.maximum((np.abs(u1 - mu) - 0.5) / sigma, 0.0)
-        p = np.clip(special.erfc(z * _SQRT2_INV), 0.0, 1.0)
-        return med_all, u1, p
-
-    u1 = np.empty(n_feat, dtype=float)
-    p = np.empty(n_feat, dtype=float)
-    no_ties = ~has_ties
-    if np.any(no_ties):
-        r1 = (order[no_ties] < n1).astype(np.float64) @ rank_weights
-        u_nt = r1 - float(n1 * (n1 + 1)) / 2.0
-        z = np.maximum((np.abs(u_nt - mu) - 0.5) / sigma, 0.0)
-        u1[no_ties] = u_nt
-        p[no_ties] = np.clip(special.erfc(z * _SQRT2_INV), 0.0, 1.0)
-
-    res_t = stats.mannwhitneyu(x_tgt[has_ties], x_ref[has_ties], axis=1, method="asymptotic")
-    u1[has_ties] = np.where(np.isfinite(res_t.statistic), res_t.statistic, mu)
-    p[has_ties] = np.clip(np.where(np.isfinite(res_t.pvalue), res_t.pvalue, 1.0), 0.0, 1.0)
-    return med_all, u1, p
+    # Variance of the ranks equals (n^2 - 1) / 12 without ties and shrinks with them.
+    rank_var = ranks.var(axis=1)
+    sigma = np.sqrt(n1 * n2 * rank_var / (n - 1))
+    z = np.divide(u1 - n1 * n2 / 2.0, sigma, out=np.zeros_like(u1), where=sigma > 0.0)
+    upper = special.ndtr(-z)
+    lower = special.ndtr(z)
+    if n1 < _EXACT_BELOW and n2 < _EXACT_BELOW:
+        tail = _rank_sum_upper_tail(n1, n2)
+        u_int = np.rint(u1).astype(np.int64)
+        upper = np.where(has_ties, upper, tail[u_int])
+        lower = np.where(has_ties, lower, tail[n1 * n2 - u_int])
+    return u1, np.minimum(2.0 * upper, 1.0), np.minimum(2.0 * lower, 1.0)
 
 
-def _wilcoxon_two_sided(
-    x_tgt: np.ndarray,
-    x_ref: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized tie-aware two-sided Mann-Whitney U test along axis=1."""
-    _, u1, p = _wilcoxon_and_median_all(x_tgt, x_ref)
-    return u1, p
+def _pooled_effects(
+    draws: np.ndarray,
+    ref_cols: np.ndarray,
+    tgt_cols: np.ndarray,
+    rng: np.random.Generator,
+    n_workers: int = 1,
+) -> dict[str, np.ndarray]:
+    """Effect-size statistics of ALDEx2 (`aldex.effect`) from draws (instances x features x samples)."""
+    n_draws, n_features, _ = draws.shape
+    n_ref = n_draws * ref_cols.size
+    n_tgt = n_draws * tgt_cols.size
+    n_pairs = min(n_ref, n_tgt, _MAX_PAIRS)
+    # Every feature uses the same random pairs of pooled values.
+    ref_a, ref_b, ref_c = (rng.permutation(n_ref)[:n_pairs] for _ in range(3))
+    tgt_a, tgt_b, tgt_c = (rng.permutation(n_tgt)[:n_pairs] for _ in range(3))
+
+    out = {
+        k: np.empty(n_features)
+        for k in ("rab_all", "rab_win_ref", "rab_win_target", "diff_btw", "diff_win", "effect", "overlap")
+    }
+    block = max(1, 4_000_000 // (n_ref + n_tgt))
+
+    def _run_block(start: int) -> None:
+        part = slice(start, start + block)
+        sub = np.asarray(draws[:, part, :])
+        ref = sub[:, :, ref_cols].transpose(1, 0, 2).reshape(sub.shape[1], n_ref)
+        tgt = sub[:, :, tgt_cols].transpose(1, 0, 2).reshape(sub.shape[1], n_tgt)
+        btw = tgt[:, tgt_c] - ref[:, ref_c]
+        win = np.maximum(np.abs(ref[:, ref_a] - ref[:, ref_b]), np.abs(tgt[:, tgt_a] - tgt[:, tgt_b]))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.nan_to_num(btw / win, nan=0.0, posinf=np.inf, neginf=-np.inf)
+        below = np.sum(ratio < 0.0, axis=1) + 0.5
+        above = np.sum(ratio > 0.0, axis=1) + 0.5
+        out["rab_all"][part] = np.median(np.concatenate([ref, tgt], axis=1), axis=1)
+        out["rab_win_ref"][part] = np.median(ref, axis=1)
+        out["rab_win_target"][part] = np.median(tgt, axis=1)
+        out["diff_btw"][part] = np.median(btw, axis=1)
+        out["diff_win"][part] = np.median(win, axis=1)
+        out["effect"][part] = np.median(ratio, axis=1)
+        out["overlap"][part] = np.minimum(below, above) / (below + above)
+
+    with ThreadPoolExecutor(max_workers=min(n_workers, 4)) as pool:
+        list(pool.map(_run_block, range(0, n_features, block)))
+    return out
 
 
 def _oneway_f_test(groups: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -263,27 +269,29 @@ def _kruskal_test(groups: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     return h_stat, p_val
 
 
-def _select_denom_indices(
-    counts_plus_prior: np.ndarray,
-    denom: str,
-) -> tuple[np.ndarray, bool]:
-    """Select denominator feature indices for base-2 log-ratio transform."""
-    n_features = counts_plus_prior.shape[0]
-    all_idx = np.arange(n_features, dtype=np.int64)
+def _select_denom_indices(counts: np.ndarray, denom: str, groups: np.ndarray) -> np.ndarray:
+    """Select denominator feature indices for the base-2 log-ratio transform."""
+    n_features = counts.shape[0]
     if denom == "all":
-        return all_idx, False
+        return np.arange(n_features, dtype=np.int64)
 
-    # IQLR: select features whose across-sample CLR2 variance is in [Q25, Q75]
-    probs0 = counts_plus_prior / counts_plus_prior.sum(axis=0, keepdims=True)
-    log2_p0 = np.log2(np.maximum(probs0, _TINY))
-    clr0 = log2_p0 - log2_p0.mean(axis=0, keepdims=True)
-    variances = clr0.var(axis=1, ddof=1)
-    q25, q75 = np.quantile(variances, [0.25, 0.75])
-    mask = (variances >= q25) & (variances <= q75)
-    selected = np.where(mask)[0]
-    if selected.size < 2:
-        return all_idx, True
-    return selected.astype(np.int64), False
+    # IQLR, as ALDEx2 `iqlr.features`: features whose CLR variance lies strictly between the
+    # first and third quartile in every group and across all samples.
+    reads = counts + 0.5 if counts.min() == 0.0 else counts
+    logs = np.log2(reads)
+    clr = logs - logs.mean(axis=0, keepdims=True)
+    keep = np.ones(n_features, dtype=bool)
+    for cols in [groups == g for g in np.unique(groups)] + [np.ones(groups.size, dtype=bool)]:
+        variances = clr[:, cols].var(axis=1, ddof=1)
+        q25, q75 = np.quantile(variances, [0.25, 0.75])
+        keep &= (variances > q25) & (variances < q75)
+    selected = np.flatnonzero(keep)
+    if selected.size <= 5:
+        raise AldexRefused(
+            f"denom=iqlr encontrou {selected.size} features com variância entre o 1º e o 3º quartil em todos "
+            "os grupos; o ALDEx2 exige mais de 5 (denom=all usa todas as features)"
+        )
+    return selected.astype(np.int64)
 
 
 def _quartiles(arr: np.ndarray) -> dict[str, float]:
@@ -359,7 +367,7 @@ def run_aldex(
             "posterior de Dirichlet exige contagens (ou informe --allow-proportions)"
         )
 
-    meta_df = read_tsv(metadata_path, AldexRefused)
+    meta_df = read_metadata(metadata_path, AldexRefused)
     if meta_df.empty:
         raise AldexRefused("metadados vazios")
     id_col = next(
@@ -433,7 +441,8 @@ def run_aldex(
     taxa_before = int(mat_raw.shape[0])
     prevalence = np.mean(mat_raw > 0.0, axis=1)
     row_totals = mat_raw.sum(axis=1)
-    keep_mask = (prevalence >= min_prevalence) & (row_totals >= min_total_reads)
+    without_reads = int(np.sum(row_totals <= 0.0))
+    keep_mask = (prevalence >= min_prevalence) & (row_totals >= min_total_reads) & (row_totals > 0.0)
     n_features = int(np.sum(keep_mask))
     if n_features < 2:
         raise AldexRefused(
@@ -442,28 +451,22 @@ def run_aldex(
 
     filtered_df = sub_counts.loc[keep_mask]
     feature_ids = list(filtered_df.index)
-    counts_plus_prior = filtered_df.to_numpy(dtype=float) + float(dirichlet_prior)
+    counts = filtered_df.to_numpy(dtype=float)
+    counts_plus_prior = counts + float(dirichlet_prior)
 
-    denom_idx, iqlr_fallback_all = _select_denom_indices(counts_plus_prior, denom)
+    denom_idx = _select_denom_indices(counts, denom, gvals.loc[kept_samples].to_numpy(dtype=str))
     n_ref = int(ref_cols.size)
     n_tgt = int(tgt_cols.size)
 
-    # Pre-allocate compact Monte Carlo draw buffers (M x D) for deterministic reductions
-    rab_all_draws = np.empty((mc_samples, n_features), dtype=float)
-    rab_ref_draws = np.empty((mc_samples, n_features), dtype=float)
-    rab_tgt_draws = np.empty((mc_samples, n_features), dtype=float)
-    diff_btw_draws = np.empty((mc_samples, n_features), dtype=float)
-    diff_win_draws = np.empty((mc_samples, n_features), dtype=float)
-    effect_draws = np.empty((mc_samples, n_features), dtype=float)
-
+    # Per-instance test results (instances x features); index 0 is target > reference, 1 the opposite
     we_stat_draws = np.empty((mc_samples, n_features), dtype=float)
     we_se_draws = np.empty((mc_samples, n_features), dtype=float)
-    we_ep_draws = np.empty((mc_samples, n_features), dtype=float)
-    we_ebh_draws = np.empty((mc_samples, n_features), dtype=float)
+    we_ep_draws = np.empty((2, mc_samples, n_features), dtype=float)
+    we_ebh_draws = np.empty((2, mc_samples, n_features), dtype=float)
 
     wi_stat_draws = np.empty((mc_samples, n_features), dtype=float)
-    wi_ep_draws = np.empty((mc_samples, n_features), dtype=float)
-    wi_ebh_draws = np.empty((mc_samples, n_features), dtype=float)
+    wi_ep_draws = np.empty((2, mc_samples, n_features), dtype=float)
+    wi_ebh_draws = np.empty((2, mc_samples, n_features), dtype=float)
 
     kw_stat_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
     kw_ep_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
@@ -473,7 +476,15 @@ def run_aldex(
     glm_ebh_draws = np.empty((mc_samples, n_features), dtype=float) if kw else None
 
     kw_cols_list = [group_col_indices[lv] for lv in levels] if kw else []
-    child_seeds = np.random.SeedSequence(int(seed)).spawn(mc_samples)
+    child_seeds = np.random.SeedSequence(int(seed)).spawn(mc_samples + 1)
+
+    draws_shape = (mc_samples, n_features, counts_plus_prior.shape[1])
+    if int(np.prod(draws_shape)) * 8 <= _DRAWS_IN_MEMORY_BYTES:
+        draws = np.empty(draws_shape, dtype=float)
+    else:
+        # The file has no name on disk and disappears when the array is released.
+        with tempfile.TemporaryFile(prefix="amplisentinel-aldex-") as handle:
+            draws = np.memmap(handle, dtype=float, mode="w+", shape=draws_shape)
 
     def _run_draw(m: int) -> None:
         rng_m = np.random.default_rng(child_seeds[m])
@@ -482,6 +493,7 @@ def run_aldex(
         np.maximum(clr2, _TINY, out=clr2)
         np.log2(clr2, out=clr2)
         clr2 -= clr2[denom_idx, :].mean(axis=0, keepdims=True)
+        draws[m] = clr2
 
         x_ref = clr2[:, ref_cols]
         x_tgt = clr2[:, tgt_cols]
@@ -506,35 +518,16 @@ def run_aldex(
             glm_ep_draws[m] = p_glm_m
             glm_ebh_draws[m] = _bh_adjust_array(p_glm_m)
 
-        med_all, u_m, p_wi_m = _wilcoxon_and_median_all(x_tgt, x_ref)
-        t_m, se_m, p_we_m = _welch_two_sided(x_tgt, x_ref)
-
-        perm_ref = _random_derangement(n_ref, rng_m)
-        perm_tgt = _random_derangement(n_tgt, rng_m)
-        disp_ref = _fast_median_axis1_inplace(np.abs(x_ref - x_ref[:, perm_ref]))
-        disp_tgt = _fast_median_axis1_inplace(np.abs(x_tgt - x_tgt[:, perm_tgt]))
-        # Partition x_ref and x_tgt in-place now that Welch/Wilcoxon/derangement finished
-        med_ref = _fast_median_axis1_inplace(x_ref)
-        med_tgt = _fast_median_axis1_inplace(x_tgt)
-        diff_btw_m = med_tgt - med_ref
-        diff_win_m = np.maximum(disp_ref, disp_tgt)
-        effect_m = np.where(diff_win_m > 1e-12, diff_btw_m / diff_win_m, 0.0)
-
-        rab_all_draws[m] = med_all
-        rab_ref_draws[m] = med_ref
-        rab_tgt_draws[m] = med_tgt
-        diff_btw_draws[m] = diff_btw_m
-        diff_win_draws[m] = diff_win_m
-        effect_draws[m] = effect_m
-
+        t_m, se_m, *p_we_m = _welch(x_tgt, x_ref)
         we_stat_draws[m] = t_m
         we_se_draws[m] = se_m
-        we_ep_draws[m] = p_we_m
-        we_ebh_draws[m] = _bh_adjust_array(p_we_m)
-
+        u_m, *p_wi_m = _wilcoxon(x_tgt, x_ref)
         wi_stat_draws[m] = u_m
-        wi_ep_draws[m] = p_wi_m
-        wi_ebh_draws[m] = _bh_adjust_array(p_wi_m)
+        for side in (0, 1):
+            we_ep_draws[side, m] = p_we_m[side]
+            we_ebh_draws[side, m] = _bh_adjust_array(p_we_m[side])
+            wi_ep_draws[side, m] = p_wi_m[side]
+            wi_ebh_draws[side, m] = _bh_adjust_array(p_wi_m[side])
 
     work_units = mc_samples * n_features * counts_plus_prior.shape[1]
     max_w = int(os.environ.get("AMPLISENTINEL_ALDEX_WORKERS", "8"))
@@ -547,29 +540,23 @@ def run_aldex(
             _run_draw(m)
 
     inv_m = 1.0 / float(mc_samples)
-    rab_all = np.median(rab_all_draws, axis=0)
-    rab_win_ref = np.median(rab_ref_draws, axis=0)
-    rab_win_tgt = np.median(rab_tgt_draws, axis=0)
-    diff_btw = np.median(diff_btw_draws, axis=0)
-    diff_win = np.median(diff_win_draws, axis=0)
-    effect = np.median(effect_draws, axis=0)
-
-    overlap = np.full(n_features, 0.5, dtype=float)
-    pos_mask = diff_btw > 0.0
-    neg_mask = diff_btw < 0.0
-    if np.any(pos_mask):
-        overlap[pos_mask] = np.mean(diff_btw_draws[:, pos_mask] <= 0.0, axis=0)
-    if np.any(neg_mask):
-        overlap[neg_mask] = np.mean(diff_btw_draws[:, neg_mask] >= 0.0, axis=0)
+    pooled = _pooled_effects(draws, ref_cols, tgt_cols, np.random.default_rng(child_seeds[mc_samples]), n_workers)
+    rab_all = pooled["rab_all"]
+    rab_win_ref = pooled["rab_win_ref"]
+    rab_win_tgt = pooled["rab_win_target"]
+    diff_btw = pooled["diff_btw"]
+    diff_win = pooled["diff_win"]
+    effect = pooled["effect"]
+    overlap = pooled["overlap"]
 
     we_stat = we_stat_draws.sum(axis=0) * inv_m
     we_se = we_se_draws.sum(axis=0) * inv_m
-    we_ep = we_ep_draws.sum(axis=0) * inv_m
-    we_ebh = we_ebh_draws.sum(axis=0) * inv_m
+    we_ep = we_ep_draws.mean(axis=1).min(axis=0)
+    we_ebh = we_ebh_draws.mean(axis=1).min(axis=0)
 
     wi_stat = wi_stat_draws.sum(axis=0) * inv_m
-    wi_ep = wi_ep_draws.sum(axis=0) * inv_m
-    wi_ebh = wi_ebh_draws.sum(axis=0) * inv_m
+    wi_ep = wi_ep_draws.mean(axis=1).min(axis=0)
+    wi_ebh = wi_ebh_draws.mean(axis=1).min(axis=0)
 
     if kw:
         assert (
@@ -611,14 +598,14 @@ def run_aldex(
                 "rab_win_target": round(float(rab_win_tgt[i]), 6),
                 "se": round(float(we_se[i]), 6),
                 "statistic": round(float(prim_stat[i]), 6),
-                "p_value": round(float(prim_p[i]), 8),
-                "q_value": round(float(prim_q[i]), 8),
+                "p_value": round_p(float(prim_p[i]), 8),
+                "q_value": round_p(float(prim_q[i]), 8),
                 "we_stat": round(float(we_stat[i]), 6),
-                "we_ep": round(float(we_ep[i]), 8),
-                "we_eBH": round(float(we_ebh[i]), 8),
+                "we_ep": round_p(float(we_ep[i]), 8),
+                "we_eBH": round_p(float(we_ebh[i]), 8),
                 "wi_stat": round(float(wi_stat[i]), 6),
-                "wi_ep": round(float(wi_ep[i]), 8),
-                "wi_eBH": round(float(wi_ebh[i]), 8),
+                "wi_ep": round_p(float(wi_ep[i]), 8),
+                "wi_eBH": round_p(float(wi_ebh[i]), 8),
                 "below_alpha": bool(below_primary[i]),
                 "below_alpha_welch": bool(below_welch[i]),
                 "below_alpha_wilcoxon": bool(below_wilcox[i]),
@@ -651,12 +638,12 @@ def run_aldex(
             {
                 "feature_id": fid,
                 "kw_stat": round(float(kw_stat[i]), 6),
-                "kw_ep": round(float(kw_ep[i]), 8),
-                "kw_eBH": round(float(kw_ebh[i]), 8),
+                "kw_ep": round_p(float(kw_ep[i]), 8),
+                "kw_eBH": round_p(float(kw_ebh[i]), 8),
                 "below_alpha_kw": bool(kw_ebh[i] <= alpha),
                 "glm_stat": round(float(glm_stat[i]), 6),
-                "glm_ep": round(float(glm_ep[i]), 8),
-                "glm_eBH": round(float(glm_ebh[i]), 8),
+                "glm_ep": round_p(float(glm_ep[i]), 8),
+                "glm_eBH": round_p(float(glm_ebh[i]), 8),
                 "below_alpha_glm": bool(glm_ebh[i] <= alpha),
             }
             for i, fid in enumerate(feature_ids)
@@ -697,7 +684,6 @@ def run_aldex(
         "method": "aldex2_mc_dirichlet_clr",
         "denom": denom,
         "denom_features_count": int(denom_idx.size),
-        "iqlr_fallback_all": bool(iqlr_fallback_all),
         "mc_samples": int(mc_samples),
         "dirichlet_prior": float(dirichlet_prior),
         "primary_test": primary_test,
@@ -716,6 +702,7 @@ def run_aldex(
         "samples_target": n_tgt,
         "dropped_missing_samples": dropped_samples,
         "taxa_before_filter": taxa_before,
+        "taxa_without_reads": without_reads,
         "taxa_tested": n_features,
         "features_below_alpha": below_count,
         "features_below_alpha_welch": below_welch_count,

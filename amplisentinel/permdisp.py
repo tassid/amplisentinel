@@ -23,8 +23,9 @@ import pandas as pd
 
 from .between import BetweenRefused, _is_missing_series, _load_distance_matrix
 from .common import (
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -37,38 +38,43 @@ class PermdispRefused(Exception):
     """PERMDISP calculation could not start."""
 
 
-def _spatial_median(X: np.ndarray, *, tol: float = 1e-8, max_iter: int = 500) -> np.ndarray:
-    """Compute geometric (L1) spatial median via modified Weiszfeld algorithm."""
+def _spatial_median(X: np.ndarray, *, tol: float = 1e-9, max_iter: int = 1000) -> np.ndarray:
+    """Geometric (L1) median: Weiszfeld steps with the rule of Vardi and Zhang (2000).
+
+    A sample is the median when the pull of the others is not larger than its own weight. The steps come close
+    to such a sample very slowly, so the nearest one is tested now and then.
+    """
     if X.shape[1] == 0:
         return np.zeros((0,), dtype=float)
     if X.shape[0] <= 2:
         return X.mean(axis=0)
 
+    def step_from(y: np.ndarray) -> tuple[np.ndarray, bool]:
+        dists = np.linalg.norm(X - y, axis=1)
+        here = dists <= 1e-12 * size
+        inv_d = 1.0 / dists[~here]
+        target = (X[~here] * inv_d[:, None]).sum(axis=0) / inv_d.sum()
+        if not here.any():
+            return target, False
+        pull = float(np.linalg.norm(target - y) * inv_d.sum())
+        weight = float(here.sum())
+        if pull <= weight:
+            return y, True
+        return (1.0 - weight / pull) * target + weight / pull * y, False
+
     y = np.median(X, axis=0)
-    for _ in range(max_iter):
-        diff = X - y
-        dists = np.linalg.norm(diff, axis=1)
-        zero_mask = dists < 1e-12
-        if np.any(zero_mask):
-            # Vardi & Zhang (2000) step when iterate coincides with sample points.
-            nz = ~zero_mask
-            if not np.any(nz):
-                return y
-            inv_d = 1.0 / dists[nz]
-            T = (X[nz] * inv_d[:, None]).sum(axis=0) / inv_d.sum()
-            r_vec = (diff[nz] * inv_d[:, None]).sum(axis=0)
-            r_norm = float(np.linalg.norm(r_vec))
-            m_zero = float(np.sum(zero_mask))
-            if r_norm <= m_zero:
-                return y
-            gamma = min(1.0, m_zero / r_norm)
-            y_next = (1.0 - gamma) * T + gamma * y
-        else:
-            inv_d = 1.0 / dists
-            y_next = (X * inv_d[:, None]).sum(axis=0) / inv_d.sum()
-        if float(np.linalg.norm(y_next - y)) < tol:
+    size = float(np.linalg.norm(X - y, axis=1).max())
+    if size <= 0.0:
+        return y
+    for i in range(max_iter):
+        y_next, done = step_from(y)
+        if done or float(np.linalg.norm(y_next - y)) <= tol * size:
             return y_next
         y = y_next
+        if i % 25 == 24:
+            nearest = X[int(np.argmin(np.linalg.norm(X - y, axis=1)))]
+            if step_from(nearest)[1]:
+                return nearest.copy()
     return y
 
 
@@ -89,7 +95,7 @@ def _anova_f(values: np.ndarray, group_codes: np.ndarray, n_groups: int) -> floa
         m = float(vals.mean())
         ss_between += vals.size * (m - grand_mean) ** 2
         ss_within += float(np.sum((vals - m) ** 2))
-    if ss_within <= 1e-15:
+    if ss_within <= max(1e-15, 1e-12 * ss_between):
         return float("inf") if ss_between > 1e-15 else 0.0
     return float((ss_between / df1) / (ss_within / df2))
 
@@ -119,9 +125,15 @@ def _permutation_f_test(
     blocks: list[np.ndarray],
     permutations: int,
     rng: np.random.Generator,
-) -> tuple[float, float]:
-    """Residual permutation F-test (vegan::permutest.betadisper)."""
+) -> tuple[float, float | None]:
+    """Residual permutation F-test (vegan::permutest.betadisper).
+
+    When all distances within each group are equal (always so with two samples per group) F is a division by
+    zero and there are no residuals to permute: the p-value is None.
+    """
     f_obs = _anova_f(distances, group_codes, n_groups)
+    if not np.isfinite(f_obs):
+        return f_obs, None
     means = np.zeros(n_groups, dtype=float)
     for g in range(n_groups):
         mask = group_codes == g
@@ -266,7 +278,7 @@ def compute_permdisp(
 
     pairwise_rows: list[dict[str, Any]] = []
     if pairwise:
-        raw_p: list[float] = []
+        raw_p: list[float | None] = []
         for g1, g2 in combinations(unique_groups, 2):
             pair_mask = (groups_str == g1) | (groups_str == g2)
             pair_z = z[pair_mask]
@@ -290,13 +302,13 @@ def compute_permdisp(
                         group_stats[g1]["mean_distance"] - group_stats[g2]["mean_distance"], 6
                     ),
                     "F_statistic": round(float(pf), 6) if np.isfinite(pf) else None,
-                    "p_value": round(float(pp), 6),
+                    "p_value": round_p(pp, 6) if pp is not None else None,
                 }
             )
         if pairwise_rows:
-            adj = _bh_adjust(raw_p)
-            for row, qv in zip(pairwise_rows, adj):
-                row["p_adj_bh"] = round(qv, 6)
+            adj = iter(_bh_adjust([p for p in raw_p if p is not None]))
+            for row, p in zip(pairwise_rows, raw_p):
+                row["p_adj_bh"] = round_p(next(adj), 6) if p is not None else None
 
     sample_rows = [
         {
@@ -325,7 +337,7 @@ def compute_permdisp(
         "df_between": len(unique_groups) - 1,
         "df_within": n - len(unique_groups),
         "F_statistic": round(float(f_obs), 6) if np.isfinite(f_obs) else None,
-        "p_value": round(float(p_val), 6),
+        "p_value": round_p(p_val, 6) if p_val is not None else None,
         "groups": group_stats,
         "pairwise": pairwise_rows,
         "sample_distances": sample_rows,
@@ -355,7 +367,7 @@ def run_permdisp(
     if table_path is not None and not table_path.exists():
         raise PermdispRefused(f"tabela de abundância não encontrada: {table_path}")
 
-    meta_df = read_tsv(metadata_path, PermdispRefused)
+    meta_df = read_metadata(metadata_path, PermdispRefused)
     if meta_df.empty:
         raise PermdispRefused("metadados vazios")
     id_col = next((c for c in ("sample", "ID", "sample_id") if c in meta_df.columns), meta_df.columns[0])

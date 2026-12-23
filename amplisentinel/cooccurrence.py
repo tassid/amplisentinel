@@ -15,20 +15,34 @@ ecological competition or cooperation.
 from __future__ import annotations
 
 from collections import deque
+from functools import cache
+from itertools import permutations as permutations_of
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import linalg, stats
+from scipy.sparse import csgraph, csr_matrix
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .choices import COOCCURRENCE_CORR_METHODS as CORR_METHODS
+from .common import (
+    column_separator,
+    read_metadata,
+    round_p,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .compositional import CompositionalRefused, compute_clr, load_feature_table
 from .permdisp import _bh_adjust
 from .workspace import Workspace
 
-CORR_METHODS = ("clr_spearman", "clr_pearson")
+# Up to this many samples the t approximation for Spearman is far off (4 samples in the same order give p = 0
+# instead of 2/24), so the p-value comes from all possible orders.
+MAX_EXACT_SAMPLES = 8
 
 
 class CooccurrenceRefused(Exception):
@@ -55,6 +69,14 @@ def _bh_on_defined(raw_p: list[float], defined: np.ndarray) -> list[float]:
     return q
 
 
+@cache
+def _exact_abs_rho(n: int) -> np.ndarray:
+    """Sorted |rho| of all n! orders of n ranks without ties: the exact null distribution of Spearman."""
+    ranks = np.arange(n) - (n - 1) / 2
+    orders = np.array(list(permutations_of(range(n))), dtype=np.int8)
+    return np.sort(np.abs(ranks[orders] @ ranks) / float(ranks @ ranks))
+
+
 def _corr_and_pvalues(X: np.ndarray, method: str) -> tuple[np.ndarray, np.ndarray]:
     """Compute pairwise correlation matrix and two-sided p-value matrix for (n_features x n_samples)."""
     p, n = X.shape
@@ -78,6 +100,9 @@ def _corr_and_pvalues(X: np.ndarray, method: str) -> tuple[np.ndarray, np.ndarra
         t_vals = np.abs(r_vals) * np.sqrt(df / denom)
         p_vals = 2.0 * stats.t.sf(t_vals, df)
         p_vals = np.where(np.abs(r_vals) >= 1.0 - 1e-12, 0.0, p_vals)
+        if method == "clr_spearman" and n <= MAX_EXACT_SAMPLES:
+            null = _exact_abs_rho(n)
+            p_vals = 1.0 - np.searchsorted(null, np.abs(r_vals) - 1e-9) / len(null)
         P[iu, ju] = p_vals
         P[ju, iu] = p_vals
     return R, P
@@ -119,21 +144,31 @@ def _brandes_betweenness(n: int, adj: list[list[int]]) -> np.ndarray:
     return cb
 
 
-def _eigenvector_centrality(W: np.ndarray, max_iter: int = 200, tol: float = 1e-8) -> np.ndarray:
+def _eigenvector_centrality(W: np.ndarray) -> np.ndarray:
+    """Leading eigenvector of the weighted network, of length 1 and never negative.
+
+    Solved exactly, one connected part at a time: repeated multiplication swings between two answers in star
+    and chain shaped networks. Parts tied for the largest eigenvalue share the result, each in proportion to
+    the sum of its own vector.
+    """
     n = W.shape[0]
-    if n == 0 or float(W.sum()) <= 1e-15:
-        return np.zeros(n, dtype=float)
-    v = np.ones(n, dtype=float) / np.sqrt(n)
-    for _ in range(max_iter):
-        v_next = W @ v
-        norm = float(np.linalg.norm(v_next))
-        if norm <= 1e-15:
-            return np.zeros(n, dtype=float)
-        v_next /= norm
-        if float(np.linalg.norm(v_next - v)) < tol:
-            return v_next
-        v = v_next
-    return v
+    out = np.zeros(n, dtype=float)
+    n_parts, part = csgraph.connected_components(csr_matrix(W), directed=False)
+    found: list[tuple[float, np.ndarray, np.ndarray]] = []
+    for size, k in zip(np.bincount(part, minlength=n_parts), range(n_parts)):
+        if size < 2:
+            continue
+        members = np.flatnonzero(part == k)
+        top = len(members) - 1
+        value, vector = linalg.eigh(W[np.ix_(members, members)], subset_by_index=[top, top])
+        found.append((float(value[0]), members, np.abs(vector[:, 0])))
+    if not found:
+        return out
+    largest = max(value for value, _, _ in found)
+    for value, members, vector in found:
+        if value >= largest * (1.0 - 1e-9):
+            out[members] = vector * vector.sum()
+    return out / np.linalg.norm(out)
 
 
 def _connected_components(n: int, adj: list[list[int]]) -> list[list[int]]:
@@ -293,8 +328,8 @@ def run_cooccurrence(
                     "target": feat_ids[j],
                     "correlation": round(r_ij, 6),
                     "abs_correlation": round(abs(r_ij), 6),
-                    "p_value": round(raw_p[k], 6),
-                    "q_value": round(q_ij, 6),
+                    "p_value": round_p(raw_p[k], 6),
+                    "q_value": round_p(q_ij, 6),
                     "sign": sign,
                     "bootstrap_stability": stab,
                 }
@@ -448,8 +483,8 @@ def _network_metrics_from_clr(
     p = X.shape[0]
     R, P = _corr_and_pvalues(X, method)
     iu, ju = np.triu_indices(p, k=1)
-    raw_p = P[iu, ju].tolist()
-    q_vals = _bh_adjust(raw_p) if raw_p else []
+    defined = _defined_pairs(X, iu, ju)
+    q_vals = _bh_on_defined(P[iu, ju].tolist(), defined)
 
     adj: list[list[int]] = [[] for _ in range(p)]
     adj_sets: list[set[int]] = [set() for _ in range(p)]
@@ -458,7 +493,7 @@ def _network_metrics_from_clr(
     pos_edges = 0
     for k, (i, j) in enumerate(zip(iu.tolist(), ju.tolist())):
         r_ij = float(R[i, j])
-        if abs(r_ij) >= min_abs_corr and q_vals[k] <= max_fdr:
+        if defined[k] and abs(r_ij) >= min_abs_corr and q_vals[k] <= max_fdr:
             edge_map[(i, j)] = r_ij
             adj[i].append(j)
             adj[j].append(i)
@@ -483,6 +518,7 @@ def _network_metrics_from_clr(
 
     return {
         "R": R,
+        "defined": defined,
         "edge_map": edge_map,
         "degree": deg,
         "betweenness": bet,
@@ -527,6 +563,8 @@ def run_cooccurrence_compare(
         raise CooccurrenceRefused("--min-abs-corr deve estar entre 0 e 1")
     if not (0.0 < max_fdr <= 1.0):
         raise CooccurrenceRefused("--max-fdr deve estar entre 0 e 1")
+    if not (0.0 < hub_quantile <= 1.0):
+        raise CooccurrenceRefused("--hub-quantile deve estar entre 0 e 1")
     if permutations < 19 or permutations > 2000:
         raise CooccurrenceRefused("--permutations deve estar entre 19 e 2000")
     if not metadata_path.is_file():
@@ -537,8 +575,8 @@ def run_cooccurrence_compare(
     except CompositionalRefused as exc:
         raise CooccurrenceRefused(str(exc)) from None
 
-    sep_m = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    meta = read_tsv(metadata_path, CooccurrenceRefused, sep=sep_m, dtype=str)
+    sep_m = column_separator(metadata_path)
+    meta = read_metadata(metadata_path, CooccurrenceRefused, sep=sep_m)
     first_col = meta.columns[0]
     meta = meta.loc[~meta[first_col].astype(str).str.strip().str.startswith("#q2:")].copy()
     meta[first_col] = meta[first_col].astype(str).str.strip()
@@ -547,7 +585,7 @@ def run_cooccurrence_compare(
         raise CooccurrenceRefused(f"coluna de grupo ausente nos metadados: {group_col}")
 
     common = [s for s in df.columns if s in meta.index]
-    grps = meta.loc[common, group_col].astype(str).str.strip()
+    grps = meta.loc[common, group_col].fillna("").astype(str).str.strip()
     levels = sorted(v for v in grps.unique().tolist() if v and v.lower() not in {"na", "nan", "none"})
     if group_a is None or group_b is None:
         if len(levels) != 2:
@@ -678,50 +716,50 @@ def run_cooccurrence_compare(
                 "degree_a": int(net_a["degree"][i]),
                 "degree_b": int(net_b["degree"][i]),
                 "delta_degree": int(obs_d_deg[i]),
-                "p_degree": round(p_deg[i], 6),
-                "q_degree_bh": round(q_deg[i], 6),
+                "p_degree": round_p(p_deg[i], 6),
+                "q_degree_bh": round_p(q_deg[i], 6),
                 "betweenness_a": round(float(net_a["betweenness"][i]), 6),
                 "betweenness_b": round(float(net_b["betweenness"][i]), 6),
                 "delta_betweenness": round(float(obs_d_bet[i]), 6),
-                "p_betweenness": round(p_bet[i], 6),
-                "q_betweenness_bh": round(q_bet[i], 6),
+                "p_betweenness": round_p(p_bet[i], 6),
+                "q_betweenness_bh": round_p(q_bet[i], 6),
                 "eigenvector_a": round(float(net_a["eigenvector"][i]), 6),
                 "eigenvector_b": round(float(net_b["eigenvector"][i]), 6),
                 "delta_eigenvector": round(float(obs_d_eig[i]), 6),
-                "p_eigenvector": round(p_eig[i], 6),
-                "q_eigenvector_bh": round(q_eig[i], 6),
+                "p_eigenvector": round_p(p_eig[i], 6),
+                "q_eigenvector_bh": round_p(q_eig[i], 6),
             }
         )
     node_rows.sort(key=lambda r: (r["p_degree"], r["feature_id"]))
 
     # Per-edge Fisher-z differential correlation across all pairs in union (or all pairs)
     iu, ju = np.triu_indices(p, k=1)
-    se_z = float(np.sqrt(1.0 / max(1, n_a - 3) + 1.0 / max(1, n_b - 3)))
+    # Variance of the Fisher z of a Spearman correlation: 1.06 / (n - 3) (Fieller, Hartley and Pearson, 1957)
+    unit = 1.06 if method == "clr_spearman" else 1.0
+    se_z = float(np.sqrt(unit / (n_a - 3) + unit / (n_b - 3)))
+    r_a = np.where(net_a["defined"], net_a["R"][iu, ju], np.nan)
+    r_b = np.where(net_b["defined"], net_b["R"][iu, ju], np.nan)
+    z_all = (np.arctanh(np.clip(r_a, -0.999999, 0.999999)) - np.arctanh(np.clip(r_b, -0.999999, 0.999999))) / se_z
+    both = net_a["defined"] & net_b["defined"]
+    raw_ep = 2.0 * stats.norm.sf(np.abs(z_all))
+    q_ep = _bh_on_defined(raw_ep.tolist(), both)
     edge_rows: list[dict[str, Any]] = []
-    raw_ep: list[float] = []
-    for i, j in zip(iu.tolist(), ju.tolist()):
-        ra = float(np.clip(net_a["R"][i, j], -0.999999, 0.999999))
-        rb = float(np.clip(net_b["R"][i, j], -0.999999, 0.999999))
-        z_stat = (float(np.arctanh(ra)) - float(np.arctanh(rb))) / se_z
-        ep = float(2.0 * stats.norm.sf(abs(z_stat)))
-        raw_ep.append(ep)
+    for k, (i, j) in enumerate(zip(iu.tolist(), ju.tolist())):
         edge_rows.append(
             {
                 "source": feat_ids[i],
                 "target": feat_ids[j],
-                "r_a": round(ra, 6),
-                "r_b": round(rb, 6),
-                "delta_r": round(ra - rb, 6),
-                "fisher_z": round(z_stat, 6),
-                "p_value": round(ep, 6),
+                "r_a": round(float(r_a[k]), 6),
+                "r_b": round(float(r_b[k]), 6),
+                "delta_r": round(float(r_a[k] - r_b[k]), 6),
+                "fisher_z": round(float(z_all[k]), 6),
+                "p_value": round_p(float(raw_ep[k]), 6),
                 "in_net_a": (i, j) in ea,
                 "in_net_b": (i, j) in eb,
+                "q_value_bh": round_p(q_ep[k], 6),
             }
         )
-    q_ep = _bh_adjust(raw_ep) if raw_ep else []
-    for row, qv in zip(edge_rows, q_ep):
-        row["q_value_bh"] = round(float(qv), 6)
-    edge_rows.sort(key=lambda r: (r["p_value"], r["source"], r["target"]))
+    edge_rows.sort(key=lambda r: (np.isnan(r["p_value"]), r["p_value"], r["source"], r["target"]))
 
     nodes_path = ws.metrics_dir / "cooccurrence_compare_nodes.tsv"
     edges_path = ws.metrics_dir / "cooccurrence_compare_edges.tsv"
@@ -742,6 +780,8 @@ def run_cooccurrence_compare(
         "n_group_a": n_a,
         "n_group_b": n_b,
         "shared_taxa_count": p,
+        "pairs_total": len(iu),
+        "pairs_undefined": int(len(iu) - both.sum()),
         "taxa_before_filter": filt_stats["taxa_before"],
         "method": method,
         "min_prevalence": float(min_prevalence),

@@ -3,6 +3,8 @@
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from amplisentinel import decontam
 from amplisentinel.cli import main
 from amplisentinel.ext import CallResult
@@ -97,3 +99,31 @@ def test_cli_decontam_and_runs_negative_controls(tmp_path):
     assert parsed["P1"].negative_controls == ("NEG1", "NEG2")
     ws = _setup(tmp_path, with_controls=False, with_rules=False)
     assert main(["-w", str(ws.root), "decontam", "P1"]) == 0
+
+
+def test_controls_that_are_not_in_the_table_are_reported(tmp_path, capsys):
+    ws = _setup(tmp_path)
+    config = ws.runs_file.read_text(encoding="utf-8")
+    ws.runs_file.write_text(config.replace("[NEG1]", "[NEG1, NEG9]"), encoding="utf-8")
+    res = decontam.run_decontam(ws, "P1", runner=FakeDecontamTools())
+    assert res["status"] == "COMPLETED" and res["controls_not_in_table"] == ["NEG9"]
+    # sample names are read as text: 007 is not 7
+    script = (ws.root / "runs" / "P1" / "decontam" / "run_decontam.R").read_text(encoding="utf-8")
+    assert 'colClasses="character"' in script
+
+    ws.runs_file.write_text(config.replace("[NEG1]", "[NEG9]"), encoding="utf-8")
+    with pytest.raises(decontam.DecontamRefused, match="nenhum dos negative_controls"):
+        decontam.run_decontam(ws, "P1", runner=FakeDecontamTools())
+    assert ws.state.get("P1") == "MEASURED"
+
+
+@pytest.mark.parametrize("method", decontam.NEEDS_CONCENTRATION)
+def test_methods_that_need_dna_concentration_are_refused_before_starting(tmp_path, method):
+    # real decontam stops with "conc must be provided", and the run ended up BLOCKED
+    ws = _setup(tmp_path)
+    ws.rules_file.write_text(f"decontam:\n  method: {method}\n  threshold: 0.1\n", encoding="utf-8")
+    before = len(ws.ledger.entries())
+    with pytest.raises(decontam.DecontamRefused, match="concentração"):
+        decontam.run_decontam(ws, "P1", runner=FakeDecontamTools())
+    assert ws.state.get("P1") == "MEASURED"
+    assert len(ws.ledger.entries()) == before

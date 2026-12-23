@@ -6,8 +6,14 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 
 ## [Unreleased]
 
+Results made with 0.3.0 can differ from results of this version for the commands
+listed under "Fixed: calculations". The files already written are not changed;
+running the command again writes the new values.
+
 ### Added
 - `amplisentinel steps [RUN]`: the steps of the analysis in order and in plain words, next to the QIIME 2 command of each one, for amplicon (nf-core/ampliseq), metagenome (nf-core/mag) and any other pipeline. It says what each step receives and produces and which choice is the researcher's. For a run it shows what `config/runs.yaml` declares and which steps have a ledger event or a result file. It reads only. Also in the dashboard (`/steps`), in the MCP server (`analysis_steps`, 74 tools) and in `docs/etapas.md`.
+- `amplisentinel watch`: looks at the folders that the researcher declares (`watch --add <FOLDER> [--run RUN]`) and lists what is in them: FASTQ files with sample and mate, QIIME 2 `.qza` and `.qzv` files with the command and parameters that made them, tables, sequences and trees, each with its run and with what says so. It checks a run's own files when they are all there and stopped changing, and collects the numbers when the pipeline ends. It never downloads, starts a pipeline, publishes, decides, or moves, renames or deletes a file. An incomplete file is recorded and does not block the run. A watched folder inside the project is stored relative to it, so the project can be moved. The dashboard (`/watch`) turns it on; `ui --no-watch` does not. Also in the MCP server (`watch_status`, 75 tools). `launchd --service watch` prints the file that starts it with the macOS session.
+- `amplisentinel steps <RUN>`: a step also has a record when a QIIME 2 file listed by `watch` for that run was made by it, or used the result of it.
 - `amplisentinel --help` groups the commands by stage of the work.
 - Own sequencing files: `samplesheet` in `config/runs.yaml` points to a TSV or CSV file with the files of a run. `fetch` reads them where they are, records and compares MD5, and finds cut `.gz` files. No command copies, moves or deletes them. `run` blocks when a file changed after `fetch`.
 - Other pipelines: `pipeline` in `config/runs.yaml` declares name, pinned release, parameters, samplesheet columns and files to publish. States, ledger, `measure`, `publish` and `clean` work for any Nextflow pipeline with `--input` and `--outdir`.
@@ -15,17 +21,146 @@ The format follows Keep a Changelog and uses Semantic Versioning.
 - `measure` of other pipelines: `output.*` and `multiqc.*` metrics, with free rule names in `config/rules.yaml`. Rules that match no metric are listed.
 - `merge`: `merge.classifier` and `merge.classifier_md5` accept a classifier of any database. `silva_classifier` and `silva_md5` still work.
 - `amplisentinel run`: optional `run.max_cpus` and `run.max_memory_gb` in `amplisentinel.yaml` cap what each Nextflow process requests. The limits are written to `resources.config` and recorded in the ledger.
+- `diff-abund --categorical-covariates`: covariates with numeric codes (batch 1, 2, 3) enter as categories. The other numeric covariates enter as numbers.
+- `maaslin`: column `df` (degrees of freedom of each test) and `--log-zero-floor`.
+- `da-consensus --rows METHOD:COLUMN=VALUE` picks the rows of one comparison when a method file has more than one. `rows_selected` records it.
+- `env-gradient`: `p_value_with_search`, the p-value of the best subset that counts the search over all subsets, next to `p_value`.
+- `db-rda`: `R2_of_total` and `R2_of_total_adjusted`.
+- `validate-metadata`: finds impossible dates, invalid coordinates, decimal commas, values that differ only in capitals or spaces, and how QIIME 2 would read each column.
+- `submission-prep`: `ena_webin_manifests.tsv` with the SHA-256 of each manifest, checked by `submission-verify`. The command lists each pending item, the files without a sample and the declared absences.
+- `mixs-export`: `declared_missing_count` per field, and the files that match no sample or more than one.
+- `bundle`: number and list of packaged files that contain the path of the user's home folder.
+- When a pipeline stops, `run`, `steps <RUN>`, `show errors <RUN>` and the dashboard show the errors that it wrote in its own log, word for word: the step, the exit status and the message of the program. Before, they showed only the path of the terminal output, which often has none of it. The free disk space at that moment is shown and recorded.
+- `sample_match` ledger event: samples that are only in the table or only in the metadata, for every analysis command.
+- Dashboard: the analysis forms have the options of the command line.
+- `benchmarks/calibrate_pvalues.py`: how often each test gives p <= 0.05 on data made without any difference. Results in `docs/benchmarks.md`.
 
 ### Changed
+- `fetch`: when the connection to ENA falls, the download goes on by itself from where it stopped, after 5, 15, 45 and 90 seconds. Before, one dropped connection put the run in BLOCKED. A file that ENA does not have is not tried again. The interruptions are recorded in the ledger.
+- Dashboard: Ctrl+C with a command running says which one, keeps the page open and closes when the command ends. A second Ctrl+C interrupts the command too. Closing the terminal window no longer stops a pipeline that was started from the dashboard.
+- Ctrl+C in any command ends with one line instead of a Python traceback, and exit code 130. The external tool has 30 seconds to close itself, and the ledger gets an `error` event with `reason: interrompido (Ctrl+C)`. The run stays in the state it was in.
+- `decontam`: the methods that need the DNA concentration of each sample (`frequency`, `combined`, `minimum`, `either`, `both`) are refused before they start, because this command does not read concentrations. Before, the run ended in BLOCKED. `decontam-py` reads a concentration column.
+- `mags`: counts the genomes to which GTDB-Tk gave no name.
+- `fetch`, `run` and `measure` refuse a run that another command is working on.
 - `merge`, `region-compat` and `inventory --drive` leave out the runs they do not apply to and say which.
 - `clean` counts links apart from deleted files, and refuses when `fastq/` or `work/` is itself a link.
+- Commands start in about 0.2 s instead of about 3 s: each one loads only what it uses.
+- `assembly --tree` computes betaNTI faster, with the same values. `doctor` runs its checks at the same time.
+- `submission-prep` and `mixs-export`: `--instrument` has no default. Before, "Illumina MiSeq" was written when nothing was declared.
+- `community-types` records which abundances were used. `cooccurrence-compare` reports undefined pairs apart.
+- p-values smaller than the number of decimal places are written in scientific notation, not as `0.0`.
 
 ### Fixed
+- Dashboard: every button was refused with "origem não permitida" in a real browser, because the page told the browser to hide its own address.
+- Two commands that changed the state of different runs at the same moment could lose one of the changes.
 - `amplisentinel run`: current Nextflow versions refuse `-with-weblog`, so every run stopped before it started. Process events now use the nf-weblog plugin (Nextflow 25.10 or later), and carry the run name.
 - The Nextflow version in the ledger was only its name, without the number.
 - `amplisentinel run`: with Nextflow versions that print log lines around the JSON of `nextflow inspect`, the ledger listed every container image on the computer as an image of the run. Only the images that the pipeline declares are recorded, and the list is empty when they cannot be read.
 - `amplisentinel measure`: `quality.fastqc_total_sequences_mean` could be in millions with the unit `reads`. It now comes only from `multiqc_fastqc.txt`, which has the count in reads.
 - `amplisentinel fetch`: a download from ENA whose connection closed early without an error was renamed to its final name and never resumed. It now stays as `<file>.part`, is recorded as interrupted with both sizes in the log, and a later `fetch` continues it.
+
+### Fixed: calculations
+- Taxonomy text without prefixes and with more than 7 levels, such as the 9 levels of PR2 (18S), was read by position: `--rank genus` gave the order. `collapse-taxa`, `taxonomy-check`, `figure taxa-bar`, `bio-export` and `biom-convert` refuse it now and say which table to use. With up to 7 levels, `collapse-taxa` and `taxonomy-check` tell that the rank came from the position.
+- `bio-export` and `biom-convert`: the taxonomy text made from a table with one column per level skipped the empty levels and the levels without a name here, so the names after them changed place.
+- A prefix of another level, such as `sf__` (subfamily), was taken as the rank of its position. `measure` counted the levels by position even when they had prefixes.
+- A taxonomy table without the column of a level (PR2 has no phylum) counted as features without a name, as gaps, and against the rules. The missing column is told instead, and `--rank` refuses it.
+- `measure` of nf-core/ampliseq tells the rules that no number of the run answered, such as `primers.found_pct_min` without the Cutadapt summary. They passed in silence. Other pipelines already told it.
+- `measure`: a value is compared with `config/rules.yaml` before it is shortened. It was rounded to 4 decimals first, so 29.99996 reached a minimum of 30 and 0.00004 became 0. Values keep at least 10 significant digits.
+- `functional` and `collapse-taxa`: the totals of tables with small relative abundances are not rounded to 0.
+- `measure` of other pipelines: the general statistics of MultiQC are read in the format that the pipeline wrote (`.txt`, `.tsv`, `.csv`, `.json` or `.yaml`). nf-core/mag writes YAML, and its numbers were left out.
+- `run`, `steps`, `watch` and the dashboard: a step that failed and that the pipeline ignored is among the messages of the run, in the original text. The run ends well in that case, and nothing said that a result was missing.
+- `community-types`: the order of the samples in the file no longer changes the groups. PAM broke exact ties by position.
+- `alpha-lmm`: p-values.
+- `maaslin --random-effect`: p-values were too small with few subjects. The degrees of freedom now follow Satterthwaite, as in lmerTest.
+- `decontam-py`: p-values of the frequency and prevalence tests, compared with the R package decontam.
+- `db-rda --condition` and `varpart`: p-values with covariates were too small, because the covariates were not fitted again in each permutation.
+- `diff-abund`: numeric covariates such as age entered as categories; the variance of the umbrella trend test.
+- `aldex`: effect sizes now follow ALDEx2 1.46. It takes about 1.6 times longer than before.
+- `community-types`: Ward linkage and the Calinski-Harabasz and Davies-Bouldin indices.
+- `richness-extrap`: the Shannon curve (q = 1), compared with iNEXT 3.0.2.
+- `source-track`: the fit stopped before it converged. The default of `--max-iter` went from 200 to 10000.
+- `cooccurrence`: eigenvector centrality and hubs; p-values of 0 with very few samples.
+- `power --mode permanova`: the simulation gave about 100% detection even without a difference between groups.
+- `outlier-audit`: the geometric median.
+- `permdisp`: p = 0.001 when F was undefined. It is now empty.
+- `functional` with HUMAnN: rows by species were added to the totals, so each function was counted twice.
+- `da-consensus` and `figure volcano`: files with several covariates had them mixed in one comparison.
+- `sensitivity`: PERMANOVA of groups without any spread.
+- Spearman p-values with up to 8 samples are exact.
+- `pathway-enrich`: features without a q value counted in the background of the ORA test. A gene set of a GMT file without description lost its first gene.
+- `taxonomy-check` and `collapse-taxa` with `--target-scheme ncbi` or `silva`: names such as `Family_XIII` and `Marine_Group_II` lost their last part. Only the GTDB suffix (`Clostridium_P`) is removed, also inside a species name.
+- Taxonomy without rank prefixes and with an empty rank in the middle put the deeper names in the wrong rank. The old SILVA form (`D_0__Bacteria`) is read by its number.
+- `mags --rna-table`: a genome that is not in the RNA table was read as having no RNA. It is now listed and its tier says that RNA was not evaluated.
+- `mags` with the tables of nf-core/mag: CheckM2 writes `x.1`, GTDB-Tk and QUAST write `x.1.fa`, so no genome got its taxonomy or N50. The FASTA ending no longer counts. A blank classification entered as the text `nan`.
+
+### Fixed: files and samples
+- With pandas 2 (the version that Python 3.10 installs), a row without a sample name entered as a sample with an empty name. It is now read as missing, as with pandas 3.
+- `publish` tells how many files of `results/` were not uploaded, and records the number. In a pipeline that writes no `.qza`, and without the `publish` option in `config/runs.yaml`, only the logs and the metrics were sent, the run became `PUBLISHED`, and nothing said so. `clean` never deletes `results/`.
+- A sample named `NA`, `nan`, `None` or `null` was read as an empty cell: some commands stopped with a program error, others said that the label was empty. In the label column only an empty cell is empty now. In the other columns these words still mean no value. The Python and R scripts written by `bio-export` do the same.
+- Files saved by Excel as UTF-8 start with an invisible mark. The synonym table of `taxonomy-check`, the gene sets of `pathway-enrich`, the accession lists and Newick trees were read with that mark as part of the first name: the first accession was lost without a message, and the tables were refused. The mark is skipped now.
+- `drive_path: "gdrive:<folder>/P1"`, as the README shows, never worked: the commands always put `gdrive_ro:` before it. The remote named in `drive_path` is now used. Without a name it is still `gdrive_ro`.
+- R scripts of `export-r-script`: without the R package digest, the SHA-256 check was left out without saying so. The phyloseq script printed sample `001` as `X001`.
+- Sample IDs made of digits lost their leading zeros. They are kept as written.
+- Comment lines of QIIME 2 (`#q2:types`) and BIOM tables were read as data. `.tsv.gz` files were read with commas.
+- Samples left out of an analysis are listed. Before, some commands left them out without saying so.
+- Text and decimal commas in numeric cells are refused, not read as 0 or dropped.
+- `folds` and `train` list the samples without features and the folds that could not be evaluated.
+- `mixs-export` and `metadata-reconcile`: a metadata cell with a line break or a tab, as spreadsheets allow, broke the table into wrong rows and columns. These cells, and column names, are written on one line, also by `submission-prep`.
+- `submission-prep` and `mixs-export` could give sample `S1` the file of `S1_2`. The exact sample name now comes first; a file name with other text is listed.
+- `submission-prep`: a sample name with `/` could write outside the output folder. It is refused.
+- `submission-prep`, `mixs-export` and `validate-metadata` accept the official INSDC terms for missing values, country names with commas, and `NCBITaxon:` with 1 to 9 digits.
+- `bundle` cited PICRUSt2 for HUMAnN and AMR results, and stopped with an error when a config file was a link.
+- `workspace-compare`: the migration rate and the number of MAGs were always empty.
+- `qza-export`: QIIME 2 refused every file it wrote, because the UUID was not of version 4. The files now also carry the MD5 of each part. The four types were validated and used in QIIME 2 2026.4. The same input gives the same file, also for tables.
+- `taxonomy-check` stopped with an error when the same genus had a complete and an incomplete lineage. It also reads `.qza`, `.gz` and tables written by R.
+- `figure taxa-bar`, `pcoa`, `network` and `heatmap`: with more than 8 taxa or groups two of them had the same color (the default bar plot has 10); each one has its own now.
+- `figure heatmap`: the color bar covered the names of the features, and `--already-transformed` refused any table with negative values, which every CLR table has.
+- `figure network`: the two nodes of a pair were drawn as two communities.
+- `figure network --edges` and `figure richness --hill-curve` or `--accumulation`: the other table came from the default analysis, even when the given one was from another analysis, and the figure mixed the two. The other table is now the one of the same analysis (`x_edges.tsv` with `x_nodes.tsv`), or none.
+- `figure`: the samples of the table that are not in the metadata, and the nodes above `--max-nodes`, were left out of the figure without a message. They are now shown and recorded.
+- `figure rarefaction`: the mean is dotted at the depths that some samples do not reach, where the curve can go down only because samples left it; with one sample left there is no ribbon (it was drawn with width 0).
+- `clean` deleted every file of `runs/<RUN>/fastq/`, also files that the researcher had put there and that no other copy was known of. It now refuses, with nothing deleted, when a file was not downloaded or verified by `fetch`, when it changed after `fetch`, or when a result is only a link into `work/` or `fastq/`. A deletion that stops halfway is recorded.
+- `merge` always failed in its last step, after the taxonomy, because it called `qiime tools replay-supplement` with options that do not exist. Checked with two runs in QIIME 2 2026.4. The command also prints why it stopped.
+- `run --denoiser deblur` says that only the forward reads of paired data are used, and refuses regions other than 16S, which `denoise-16S` discards. Sample names with `_`, which Deblur does not accept, are found before the start.
+- `decontam`: a sample named `007` was read as `7` and left out of the controls. Controls that are not in the table are listed, and the command refuses when none of them is there.
+- Two projects open at the same time: the dashboard (or `listen`) of one project recorded in its own ledger the process events of a run of the other one, because both use port 8765. The events now carry a key of the project, and a receiver ignores those of another project.
+- `export-r-script --target spieceasi`: the NetCoMi part was skipped without a word when NetCoMi was installed but could not load. The script now prints the reason, and prints the edges of the network instead of the names of its parts.
+- `run`: each run has its own Nextflow history, in `runs/<RUN>/.nextflow`. Nextflow keeps it in the folder of the Terminal where it was started, so a second run started from the same folder while the first was going stopped with `Unable to acquire lock on session` and went to BLOCKED, and the same run started from another folder, or from the dashboard, computed every task again. A run that was interrupted before this version starts again from the first task once.
+- `ui` and `listen` with a port that another program uses, for example the dashboard of a second project, ended with a Python traceback. Now one line says which port and how to choose another.
+- `pyproject.toml`: the license is written in the form that setuptools requires from 2027-02-18; with the old form a new installation would stop working then.
+- A project folder with a space in its path (`My Thesis`): every nf-core pipeline refuses such a path, and the run went to BLOCKED with a regular expression as the message. `run` and `fetch --via fetchngs` now say it in one line before anything starts, and `new`, `init` and `fetch` say it earlier. A FASTQ file with a space in its name is refused in the same way.
+- A project folder that was renamed or moved after `fetch` put a run with own files inside the project in BLOCKED ("arquivo não encontrado"). When the sample sheet has the same SHA-256, the files are found from it again, and their MD5 is compared as before.
+- `launchd` wrote the program name without its folder, and macOS could not start the service. It now writes the full path.
+- `move` accepted `PUBLISHED` and `CLEANED`, with no copy made or checked, and the run could then never be published. Only `publish` and `clean` set these states.
+- `publish` worked only inside a DVC repository, which no guide mentioned, and refused the run at the end, after sending every file. Outside a DVC repository it now publishes without that step and says so. Inside one, the registered list is `published/<RUN>.json`, because DVC refuses files in `runs/`, which git ignores. Missing programs are found before the upload.
+- SVG figures: on a computer without the DejaVu Sans font (most Macs) the text appeared in a serif font.
+- Figures: two taxa with the same last name (`g__uncultured`) or an empty one (`g__`) show the rank above. The ellipse of `figure pcoa` is named for what it is, a data ellipse and not a confidence interval. The legend of `figure volcano` says `p` when the table has no q-value.
+- `phylo`: with a table of proportions, or any table with decimals, every distance and Faith's PD came out as 0; they are computed from the same proportions now. A sample with no reads is left out and named.
+- `assembly`: a table with decimals is refused, because the null model draws reads; `--midpoint-root` exists here too (the refusal of an unrooted tree already told to use it).
+- `meta-effect`: a study repeated for the same feature is refused (only its first line was used, with no notice), and the study effects left out are listed with the reason.
+- `phylo`, `assembly` and `bio-export`: names with `_` in a tree (`ASV_1`) were read with a space, so they matched no feature of the table.
+- `bio-export`: the `Domain` column of a taxonomy table was left out.
+- `primers` and `qc-profile` stopped reading a file at the first empty read. A cut `.gz` file is refused.
+- `asv-search` reads `.gz` and `.qza` files, and sequences written with U.
+- `metadata-reconcile` refuses a marker or study column that does not exist.
+- Two commands that wrote the same file at the same moment could stop with an error.
+- Same column in two roles, empty group cells, and wrong BIOM or `.qza` files give a message, not a Python error.
+- Groups, visits and strata have the names written in the metadata file. When one cell of a column was empty, the codes 1 and 2 became 1.0 and 2.0, so `--reference 1` or `--time-order 0,1` were not found; `TRUE` became `True`. Spaces around a value no longer make another group.
+- `longitudinal`: two samples of the same subject and visit are refused only when both are in the data.
+- `biomarker-eval --positive-label`: an empty true class was counted as negative. It is now refused.
+- R scripts for vegan kept samples without a group.
+- `pip install` did not install every package that the commands need.
+- Dashboard: the state of a command is in Portuguese, and text with spaces is shown between quotes.
+- Report: taxonomic ranks are in order, from domain to species.
+- Report: the volcano plots of `diff-abund` and `aldex` are drawn. The report looked for names that the analyses do not write, so these plots never appeared.
+- Report: columns that were always blank now have their values, in the sections of `clr`, `confounders`, `region-compat`, `permdisp` and `qc-profile`.
+- Report: a volcano plot has every feature (before, the first 500) and its real height (before, cut at 15). Its axis says whether it uses p or q. The quality plot goes above Q42 for HiFi reads.
+- Report: a shortened table says how many rows it shows and how many there are.
+- Report and `submission-verify`: in a project folder that was moved or copied, they read the files of that folder. Before, they read those of the original folder or reported them as missing. The report does not draw a table whose SHA-256 differs from the recorded one, and says so.
+- Terminal: lists, counts per group and absent values are written in words, not in Python notation.
+- `doctor`: waits up to 20 s for the version of each program (before, 5 s, which Nextflow can exceed on a busy computer) and says in words when a program did not answer.
+- Report: "yes" and "no" in place of `True` and `False`.
+- Dashboard: `pathway-enrich` with ranking and the FASTQ folder of `submission-prep` could not be used.
 
 ## [0.3.0] - 2026-12-22
 

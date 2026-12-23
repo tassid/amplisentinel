@@ -277,3 +277,55 @@ def test_decontam_py_refusals_and_qza_uuid(tmp_path: Path) -> None:
     res = decontam_py.run_decontam_py(ws, qza_path, meta, method="prevalence", neg_col="ctrl")
     assert res["table"]["qza_uuid"] == qza_uuid
     assert ws.ledger.verify().ok
+
+
+@pytest.mark.parametrize(
+    ("neg_with", "bio_with", "n_neg", "n_bio", "p"),
+    [
+        (5, 2, 6, 20, 0.000896929),  # Fisher, mid-p
+        (1, 8, 6, 20, 0.825296443),
+        (18, 12, 24, 40, 0.000610757),  # chi-squared with continuity correction
+        (4, 30, 24, 40, 0.999990166),
+        (12, 20, 24, 40, 0.5),
+        (6, 20, 6, 20, 0.5),
+        (1, 0, 6, 20, None),
+    ],
+)
+def test_prevalence_p_value_is_the_one_of_decontam_in_r(neg_with, bio_with, n_neg, n_bio, p) -> None:
+    """Reference: decontam 1.30.0, `isContaminantPrevalence`."""
+    neg = np.r_[np.ones(n_neg, bool), np.zeros(n_bio, bool)]
+    present = np.r_[np.arange(n_neg) < neg_with, np.arange(n_bio) < bio_with].astype(float)
+    got, _ = decontam_py._prevalence_pvalue(present, neg, "decontam_auto")
+    if p is None:
+        assert np.isnan(got)
+    else:
+        assert got == pytest.approx(p, abs=1e-8)
+
+
+def test_negative_controls_do_not_enter_the_frequency_test(tmp_path: Path) -> None:
+    ws = Workspace.create(tmp_path / "ws", name="t")
+    rng = np.random.default_rng(1)
+    samples = [f"S{i}" for i in range(14)]
+    counts = pd.DataFrame(rng.integers(1, 200, (6, 14)), index=[f"f{i}" for i in range(6)], columns=samples)
+    conc = rng.uniform(1, 30, 14).round(3)
+    meta = pd.DataFrame({"sample": samples, "conc": conc, "kind": ["blank"] * 4 + ["real"] * 10})
+    p_freq = []
+    for k, blank_conc in enumerate((0.01, 5.0)):
+        meta.loc[:3, "conc"] = blank_conc
+        counts.to_csv(tmp_path / "t.tsv", sep="\t", index_label="feature")
+        meta.to_csv(tmp_path / "m.tsv", sep="\t", index=False)
+        decontam_py.run_decontam_py(
+            ws, tmp_path / "t.tsv", tmp_path / "m.tsv", method="combined",
+            conc_col="conc", neg_col="kind", neg_values=["blank"], prefix=f"r{k}",
+        )
+        p_freq.append(pd.read_csv(ws.metrics_dir / "decontam_py" / f"r{k}_details.tsv", sep="\t")["p_freq"].tolist())
+    assert p_freq[0] == p_freq[1]
+
+
+def test_batch_without_a_p_value_counts_as_in_decontam() -> None:
+    nan = float("nan")
+    assert decontam_py._combine_batch_pvals([0.2, nan], "minimum") == 0.2
+    assert decontam_py._combine_batch_pvals([0.2, nan], "product") == 0.2
+    assert decontam_py._combine_batch_pvals([0.2, nan], "fisher") == pytest.approx(0.3302585093, abs=1e-9)
+    assert np.isnan(decontam_py._combine_batch_pvals([nan, nan], "fisher"))
+    assert np.isnan(decontam_py._fisher_combine([0.01, nan]))

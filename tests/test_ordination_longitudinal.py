@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from scipy.spatial.distance import pdist, squareform
 
-from amplisentinel import longitudinal, ordination, report
+from amplisentinel import longitudinal, ordination, report, varpart
 from amplisentinel.cli import main
 from amplisentinel.workspace import Workspace
 
@@ -89,6 +89,16 @@ def test_db_rda_partial_stratified_determinism_and_refusals(tmp_path, capsys):
     assert r1["inertia_conditioned"] > 0.0
     assert r1["R2"] > 0.7
     assert r1["R2_adjusted"] > 0.65
+    # Share of the total, as vegan::RsquareAdj gives it: the same as fraction [a] of varpart
+    assert r1["R2_of_total"] == pytest.approx(r1["inertia_constrained"] / r1["inertia_total"], abs=2e-6)
+    parts = varpart.run_varpart(
+        ws,
+        dist_path=dist_path,
+        metadata_path=meta_path,
+        blocks={"a": ["pH", "treatment", "noise_var"], "b": ["study"]},
+        permutations=19,
+    )
+    assert r1["R2_of_total_adjusted"] == pytest.approx(parts["fractions"][0]["r2_adj"], abs=2e-6)
     assert r1["p_value"] <= 0.05
 
     terms = {t["term"]: t for t in r1["term_tests"]}
@@ -134,6 +144,32 @@ def test_db_rda_partial_stratified_determinism_and_refusals(tmp_path, capsys):
         ordination.run_db_rda(
             ws, dist_path=dist_path, metadata_path=meta_path, constraints=["missing_col"]
         )
+
+
+def test_conditioned_tests_keep_the_error_rate_with_many_covariates(tmp_path):
+    """The shuffled residuals must be adjusted for the condition again: noise gave p <= 0.05 in 16% of the cases."""
+    ws = Workspace.create(tmp_path / "ws_null", name="null")
+    n, runs, hits_rda, hits_vp = 16, 60, 0, 0
+    ids = [f"s{i}" for i in range(n)]
+    cond = [f"z{i}" for i in range(6)]
+    for i in range(runs):
+        rng = np.random.default_rng(i)
+        dist = squareform(pdist(rng.normal(size=(n, 4))))
+        pd.DataFrame(dist, index=ids, columns=ids).to_csv(tmp_path / "d.tsv", sep="\t")
+        meta = pd.DataFrame(rng.normal(size=(n, 7)), columns=["x", *cond])
+        meta.insert(0, "sample", ids)
+        meta.to_csv(tmp_path / "m.tsv", sep="\t", index=False)
+        res = ordination.run_db_rda(
+            ws, dist_path=tmp_path / "d.tsv", metadata_path=tmp_path / "m.tsv", constraints=["x"],
+            condition=cond, permutations=39, seed=i,
+        )
+        hits_rda += res["p_value"] <= 0.05
+        x = meta[["x"]].to_numpy() - meta["x"].mean()
+        z = meta[cond].to_numpy() - meta[cond].to_numpy().mean(axis=0)
+        perms = [rng.permutation(n) for _ in range(39)]
+        hits_vp += varpart._partial_perm_test(ordination._gower_centered(dist), x, z, perms)["p_value"] <= 0.05
+    assert hits_rda <= 7  # 3 expected
+    assert hits_vp <= 7
 
 
 def test_mantel_partial_mantel_and_procrustes(tmp_path, capsys):
@@ -312,12 +348,10 @@ def test_longitudinal_paired_and_multitimepoint_with_beta_volatility(tmp_path, c
     dup_df.iloc[-1, dup_df.columns.get_loc("sample")] = "DUP_SAMPLE"
     dup_path = tmp_path / "dup_meta.tsv"
     dup_df.to_csv(dup_path, sep="\t", index=False)
+    with_dup = tmp_path / "alpha_dup.tsv"
+    pd.DataFrame(metric_rows + [{**metric_rows[0], "sample": "DUP_SAMPLE"}]).to_csv(with_dup, sep="\t", index=False)
+    common = {"metadata_path": dup_path, "subject_col": "subject", "time_col": "time", "time_order": ["T0", "T1"]}
     with pytest.raises(longitudinal.LongitudinalRefused, match="duplicadas"):
-        longitudinal.run_longitudinal(
-            ws,
-            metadata_path=dup_path,
-            subject_col="subject",
-            time_col="time",
-            time_order=["T0", "T1"],
-            metrics_path=met_2,
-        )
+        longitudinal.run_longitudinal(ws, metrics_path=with_dup, **common)
+    # Without data, the second sample of that day has nothing to be confused with
+    assert longitudinal.run_longitudinal(ws, metrics_path=met_2, **common)["complete_subjects_count"] == 12

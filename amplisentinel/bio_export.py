@@ -30,7 +30,7 @@ import pandas as pd
 from . import __version__
 from .common import (
     input_file_error_message,
-    read_tsv,
+    read_labeled_tsv,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -38,22 +38,13 @@ from .common import (
     write_text_atomic,
 )
 from .compositional import CompositionalRefused, load_feature_table
+from .lineage import RANKS, LineageRefused, split_lineage
 from .ml import MLRefused, extract_qza_uuid
 from .phylo import PhyloRefused, _load_tree_text
 from .workspace import Workspace
 
 EXPORT_FORMATS = ("biom", "phyloseq", "anndata")
 TAX_RANKS = ("Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species")
-_RANK_PREFIX_MAP = {
-    "d": "Kingdom",
-    "k": "Kingdom",
-    "p": "Phylum",
-    "c": "Class",
-    "o": "Order",
-    "f": "Family",
-    "g": "Genus",
-    "s": "Species",
-}
 
 
 class BioExportRefused(Exception):
@@ -115,7 +106,7 @@ def _load_counts_or_qza(
 def _load_metadata_tsv(metadata_path: Path) -> pd.DataFrame:
     if not metadata_path.is_file():
         raise BioExportRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-    df = read_tsv(metadata_path, BioExportRefused, dtype=str).fillna("")
+    df = read_labeled_tsv(metadata_path, BioExportRefused, dtype=str).fillna("")
     if df.empty:
         raise BioExportRefused(f"metadados vazios: {metadata_path}")
     id_col = next(
@@ -137,20 +128,11 @@ def _load_metadata_tsv(metadata_path: Path) -> pd.DataFrame:
 
 
 def _parse_taxon_ranks(taxon_str: str) -> dict[str, str]:
-    parts = [p.strip() for p in str(taxon_str).split(";") if p.strip()]
-    out = {rank: "" for rank in TAX_RANKS}
-    used_prefix = False
-    for idx, tok in enumerate(parts):
-        if "__" in tok:
-            pref, val = tok.split("__", 1)
-            rank = _RANK_PREFIX_MAP.get(pref.strip().lower())
-            if rank:
-                out[rank] = val.strip()
-                used_prefix = True
-                continue
-        if not used_prefix and idx < len(TAX_RANKS):
-            out[TAX_RANKS[idx]] = tok
-    return out
+    try:
+        named, _ = split_lineage(taxon_str)
+    except LineageRefused as exc:
+        raise BioExportRefused(str(exc)) from None
+    return {column: named.get(rank, "") for column, rank in zip(TAX_RANKS, RANKS)}
 
 
 def _load_taxonomy_table(taxonomy_path: Path) -> tuple[pd.DataFrame, str | None]:
@@ -174,7 +156,7 @@ def _load_taxonomy_table(taxonomy_path: Path) -> tuple[pd.DataFrame, str | None]
         except (UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
             raise BioExportRefused(input_file_error_message(taxonomy_path, exc)) from None
     else:
-        df = read_tsv(taxonomy_path, BioExportRefused, dtype=str).fillna("")
+        df = read_labeled_tsv(taxonomy_path, BioExportRefused, dtype=str).fillna("")
 
     if df.empty or len(df.columns) < 2:
         raise BioExportRefused(f"tabela de taxonomia vazia ou com menos de 2 colunas: {taxonomy_path}")
@@ -188,14 +170,24 @@ def _load_taxonomy_table(taxonomy_path: Path) -> tuple[pd.DataFrame, str | None]
     df.index.name = "feature_id"
 
     taxon_col = next((c for c in ("Taxon", "taxon", "taxonomy", "Taxonomy") if c in df.columns), None)
+    by_name = {str(c).strip().lower(): c for c in df.columns}
+    rank_cols = {r: by_name[r.lower()] for r in TAX_RANKS if r.lower() in by_name}
+    if "Kingdom" not in rank_cols:
+        first = next((by_name[n] for n in ("domain", "superkingdom") if n in by_name), None)
+        if first is not None:
+            rank_cols["Kingdom"] = first
+    # PR2 has levels without a name here (Supergroup, Division): they are between the others.
+    places = [df.columns.get_loc(c) for c in rank_cols.values()]
+    level_cols = list(df.columns[min(places) : max(places) + 1]) if places else []
     rows: list[dict[str, str]] = []
     for fid, row in df.iterrows():
         if taxon_col is not None:
             raw_tax = str(row[taxon_col]).strip()
             ranks = _parse_taxon_ranks(raw_tax)
         else:
-            ranks = {r: str(row[r]).strip() if r in df.columns else "" for r in TAX_RANKS}
-            raw_tax = "; ".join(v for v in ranks.values() if v)
+            ranks = {r: str(row[rank_cols[r]]).strip() if r in rank_cols else "" for r in TAX_RANKS}
+            # An empty level stays in the text, or the names after it would change place.
+            raw_tax = "; ".join(str(row[c]).strip() for c in level_cols).rstrip("; ")
         rec = {"feature_id": str(fid), **ranks, "Taxon": raw_tax}
         if "Confidence" in df.columns:
             rec["Confidence"] = str(row["Confidence"]).strip()
@@ -220,6 +212,23 @@ def _write_matrix_market(counts_obs_by_var: pd.DataFrame, out_path: Path) -> str
     return write_text_atomic(out_path, "\n".join(lines) + "\n")
 
 
+# R alone reads the label 007 as the number 7, and then the sample no longer matches the other tables.
+READ_LABELED_R = """read_labeled <- function(path) {
+  # Labels stay as written (007 is not 7); comment lines of BIOM and QIIME 2 are skipped
+  lines <- readLines(path, encoding = "UTF-8")
+  if (startsWith(lines[1], "# Constructed from biom file")) lines <- lines[-1]
+  lines <- c(lines[1], grep("^\\"?#", lines[-1], value = TRUE, invert = TRUE))
+  columns <- length(strsplit(lines[1], "\t", fixed = TRUE)[[1]])
+  df <- read.delim(text = lines, check.names = FALSE, colClasses = c("character", rep(NA, columns - 1L)))
+  # A sample called NA is a name, not an empty cell
+  labels <- read.delim(text = lines, check.names = FALSE, na.strings = character(0),
+                       colClasses = c("character", rep("NULL", columns - 1L)))
+  rownames(df) <- labels[[1]]
+  df[-1]
+}
+"""
+
+
 def _phyloseq_loader_r(has_tree: bool) -> str:
     tree_line = (
         'phy <- ape::read.tree("phy_tree.nwk")\n'
@@ -231,9 +240,10 @@ def _phyloseq_loader_r(has_tree: bool) -> str:
     )
     return (
         "# Deterministic loader generated by AmpliSentinel bio-export\n"
-        'otu <- as.matrix(read.delim("otu_table.tsv", row.names = 1, check.names = FALSE))\n'
-        'tax <- as.matrix(read.delim("tax_table.tsv", row.names = 1, check.names = FALSE))\n'
-        'meta <- read.delim("sample_data.tsv", row.names = 1, check.names = FALSE)\n'
+        f"{READ_LABELED_R}"
+        'otu <- as.matrix(read_labeled("otu_table.tsv"))\n'
+        'tax <- as.matrix(read_labeled("tax_table.tsv"))\n'
+        'meta <- read_labeled("sample_data.tsv")\n'
         "stopifnot(identical(colnames(otu), rownames(meta)))\n"
         "stopifnot(identical(rownames(otu), rownames(tax)))\n"
         f"{tree_line}"
@@ -245,14 +255,22 @@ def _anndata_loader_py() -> str:
     return (
         '"""Deterministic AnnData loader generated by AmpliSentinel bio-export."""\n'
         "import json\n"
+        "import warnings\n"
         "from pathlib import Path\n"
         "import anndata as ad\n"
         "import pandas as pd\n"
-        "from scipy.io import mmread\n\n"
+        "from scipy.io import mmread\n"
+        "from scipy.sparse import csr_matrix\n\n\n"
         "base = Path(__file__).resolve().parent\n"
-        'X = mmread(base / "X.mtx").tocsr()\n'
-        'obs = pd.read_csv(base / "obs.tsv", sep="\\t", index_col=0)\n'
-        'var = pd.read_csv(base / "var.tsv", sep="\\t", index_col=0)\n'
+        'warnings.filterwarnings("ignore", message="The default value for `spmatrix`")\n'
+        'X = csr_matrix(mmread(base / "X.mtx"))\n'
+        "def labeled(name):  # labels stay as written: 007 is not 7, and NA is a name\n"
+        '    columns = pd.read_csv(base / name, sep="\\t", nrows=0).columns\n'
+        '    empty = {c: ["", "NA", "NaN", "nan"] for c in columns[1:]}\n'
+        '    df = pd.read_csv(base / name, sep="\\t", converters={0: str}, keep_default_na=False, na_values=empty)\n'
+        "    return df.set_index(df.columns[0])\n\n\n"
+        'obs = labeled("obs.tsv")\n'
+        'var = labeled("var.tsv")\n'
         'uns = json.loads((base / "uns.json").read_text(encoding="utf-8"))\n'
         "assert X.shape == (len(obs), len(var)), f'shape mismatch: {X.shape} vs {(len(obs), len(var))}'\n"
         "adata = ad.AnnData(X=X, obs=obs, var=var, uns=uns)\n"
@@ -355,7 +373,7 @@ def run_bio_export(
         from skbio import TreeNode
 
         try:
-            tree_obj = TreeNode.read(io.StringIO(tree_text))
+            tree_obj = TreeNode.read(io.StringIO(tree_text), convert_underscores=False)
         except Exception as exc:  # noqa: BLE001
             raise BioExportRefused(f"erro ao ler árvore Newick: {exc}") from None
         tip_set = {t.name for t in tree_obj.tips() if t.name}

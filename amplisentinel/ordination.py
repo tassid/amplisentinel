@@ -22,10 +22,12 @@ import pandas as pd
 from scipy import spatial, stats
 
 from .between import _is_missing_series
+from .choices import ORDINATION_MANTEL_METHODS as MANTEL_METHODS
 from .common import (
     load_distance_matrix,
-    read_tsv,
+    read_metadata,
     refuse_duplicate_ids,
+    round_p,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -33,8 +35,6 @@ from .common import (
 )
 from .diversity import _pcoa_from_distance
 from .workspace import Workspace
-
-MANTEL_METHODS = ("pearson", "spearman")
 
 
 class OrdinationRefused(Exception):
@@ -105,7 +105,6 @@ def _permute_indices(
 
 
 def _gower_centered(D: np.ndarray) -> np.ndarray:
-    D.shape[0]
     A = -0.5 * (D ** 2)
     row_m = A.mean(axis=1, keepdims=True)
     col_m = A.mean(axis=0, keepdims=True)
@@ -133,7 +132,7 @@ def run_db_rda(
         raise OrdinationRefused("permutations precisa ser >= 19")
 
     dist_df = _load_distance_tsv(dist_path)
-    meta_df = read_tsv(metadata_path, OrdinationRefused)
+    meta_df = read_metadata(metadata_path, OrdinationRefused)
     if meta_df.empty:
         raise OrdinationRefused("metadados vazios")
     id_col = next(
@@ -208,6 +207,11 @@ def run_db_rda(
     denom_inert = inertia_total - inertia_cond
     r2 = inertia_constr / denom_inert if denom_inert > 1e-12 else 0.0
     r2_adj = 1.0 - (1.0 - r2) * ((n - 1 - df_z) / df_resid)
+    # With a condition, R2 above is the share of what the condition leaves. vegan::RsquareAdj gives the share of
+    # the total, and as adjusted value the full model minus the condition alone.
+    r2_total = inertia_constr / inertia_total if inertia_total > 1e-12 else 0.0
+    r2_cond = inertia_cond / inertia_total if inertia_total > 1e-12 else 0.0
+    r2_total_adj = (1.0 - r2_cond) * (n - 1) / (n - 1 - df_z) - (1.0 - r2_cond - r2_total) * (n - 1) / df_resid
     f_obs = (
         (inertia_constr / df_x) / (inertia_unconstr / df_resid)
         if inertia_unconstr > 1e-12
@@ -245,11 +249,18 @@ def run_db_rda(
     strata_arr = aligned_meta[strata_col].astype(str).to_numpy() if strata_col else None
     perm_list = [_permute_indices(n, strata_arr, rng) for _ in range(permutations)]
 
-    ge_global = 0
+    # Freedman-Lane: the residuals after the condition are shuffled and the whole model, condition included, is
+    # fitted again. Shuffled residuals are no longer free of the condition; leaving its share in the residual
+    # sum made p too small. vegan shuffles the constraint instead, so its p differs slightly, not its F.
+    perm_ss: list[tuple[np.ndarray, float]] = []
     for pidx in perm_list:
         G_p = G_res[np.ix_(pidx, pidx)]
-        ss_c = float(np.trace(Px @ G_p))
-        ss_r = float(np.trace(G_p) - ss_c)
+        ss_c = float(np.sum(Px * G_p))
+        perm_ss.append((pidx, float(np.trace(G_p) - np.sum(Pz * G_p)) - ss_c))
+
+    ge_global = 0
+    for pidx, ss_r in perm_ss:
+        ss_c = float(np.sum(Px * G_res[np.ix_(pidx, pidx)]))
         f_p = (ss_c / df_x) / (ss_r / df_resid) if ss_r > 1e-12 else float("inf")
         if f_p >= f_obs - 1e-12:
             ge_global += 1
@@ -282,10 +293,8 @@ def run_db_rda(
         ss_term = float(np.trace(P_diff @ G_res))
         f_term = (ss_term / df_term) / (inertia_unconstr / df_resid) if inertia_unconstr > 1e-12 else float("inf")
         ge_t = 0
-        for pidx in perm_list:
-            G_p = G_res[np.ix_(pidx, pidx)]
-            ss_tp = float(np.trace(P_diff @ G_p))
-            ss_rp = float(np.trace(G_p) - float(np.trace(Px @ G_p)))
+        for pidx, ss_rp in perm_ss:
+            ss_tp = float(np.sum(P_diff * G_res[np.ix_(pidx, pidx)]))
             f_tp = (ss_tp / df_term) / (ss_rp / df_resid) if ss_rp > 1e-12 else float("inf")
             if f_tp >= f_term - 1e-12:
                 ge_t += 1
@@ -297,7 +306,7 @@ def run_db_rda(
                 "inertia": round(ss_term, 6),
                 "R2_marginal": round(ss_term / denom_inert if denom_inert > 1e-12 else 0.0, 6),
                 "F_statistic": round(f_term, 6) if np.isfinite(f_term) else None,
-                "p_value": round(p_term, 6),
+                "p_value": round_p(p_term, 6),
             }
         )
 
@@ -350,8 +359,10 @@ def run_db_rda(
         "inertia_unconstrained": round(inertia_unconstr, 6),
         "R2": round(float(r2), 6),
         "R2_adjusted": round(float(r2_adj), 6),
+        "R2_of_total": round(float(r2_total), 6),
+        "R2_of_total_adjusted": round(float(r2_total_adj), 6),
         "F_statistic": round(float(f_obs), 6) if np.isfinite(f_obs) else None,
-        "p_value": round(p_global, 6),
+        "p_value": round_p(p_global, 6),
         "axes": axes_summary,
         "term_tests": term_results,
         "sources": sources,
@@ -451,6 +462,10 @@ def run_mantel(
     vB = B[tri]
     vC = C[tri] if C is not None else None
 
+    for label, values in (("A", vA), ("B", vB), ("de controle", vC)):
+        if values is not None and np.ptp(values) <= 1e-12:
+            raise OrdinationRefused(f"todas as distâncias da matriz {label} são iguais: correlação não definida")
+
     r_obs = _corr_pair(vA, vB, method) if vC is None else _partial_corr(vA, vB, vC, method)
 
     rng = np.random.default_rng(seed)
@@ -490,7 +505,7 @@ def run_mantel(
             "axes_used": int(k_axes),
             "M2": round(m2_obs, 6),
             "procrustes_r": round(proc_r, 6),
-            "p_value": round(proc_p, 6),
+            "p_value": round_p(proc_p, 6),
         }
     else:
         procrustes_info = {
@@ -511,8 +526,8 @@ def run_mantel(
         "permutations": int(permutations),
         "seed": int(seed),
         "mantel_r": round(float(r_obs), 6),
-        "p_value_two_sided": round(p_two_sided, 6),
-        "p_value_greater": round(p_greater, 6),
+        "p_value_two_sided": round_p(p_two_sided, 6),
+        "p_value_greater": round_p(p_greater, 6),
         "procrustes": procrustes_info,
         "sources": sources,
     }

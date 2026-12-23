@@ -43,7 +43,7 @@ def test_between_fixed_seed_reproduces_exact_numbers_and_no_opinions(tmp_path):
     assert r1["results"] == r2["results"]
     for key in ("study", "diagnosis"):
         stats = r1["results"][key]
-        assert set(stats) == {"column", "groups", "sample_size", "permutations", "pseudo_F", "R2", "p_value"}
+        assert set(stats) == {"column", "groups", "sample_size", "dropped_samples", "permutations", "pseudo_F", "R2", "p_value"}
         assert stats["permutations"] == 99
         assert 0.0 <= stats["R2"] <= 1.0
         assert 0.0 < stats["p_value"] <= 1.0

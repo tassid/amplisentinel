@@ -21,6 +21,7 @@ from typing import Any
 
 from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .primers import PrimersRefused, normalize_iupac, reverse_complement
+from .seq_qc import SeqQcRefused, _load_fasta_records
 from .workspace import Workspace
 
 
@@ -31,25 +32,10 @@ class AsvSearchRefused(Exception):
 def parse_fasta(path: Path) -> list[tuple[str, str]]:
     if not path.exists():
         raise AsvSearchRefused(f"arquivo FASTA não encontrado: {path}")
-    records: list[tuple[str, str]] = []
-    cur_id: str | None = None
-    chunks: list[str] = []
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line.startswith(">"):
-            if cur_id is not None:
-                records.append((cur_id, "".join(chunks).upper()))
-            cur_id = line[1:].split()[0]
-            chunks = []
-        else:
-            chunks.append(line)
-    if cur_id is not None:
-        records.append((cur_id, "".join(chunks).upper()))
-    if not records:
-        raise AsvSearchRefused(f"nenhuma sequência encontrada em {path}")
-    return records
+    try:
+        return _load_fasta_records(path)[0]  # also reads .gz and .qza, and writes RNA (U) as DNA (T)
+    except SeqQcRefused as exc:
+        raise AsvSearchRefused(str(exc)) from None
 
 
 def _kmers(seq: str, k: int = 8) -> set[str]:
@@ -151,7 +137,7 @@ def run_asv_search(
     queries: list[tuple[str, str]] = []
     if query_seq:
         try:
-            q_norm = normalize_iupac(query_seq)
+            q_norm = normalize_iupac(query_seq).replace("U", "T")
         except PrimersRefused as exc:
             raise AsvSearchRefused(str(exc)) from None
         queries.append(("query_cli", q_norm))
@@ -173,8 +159,8 @@ def run_asv_search(
             for seq, entry in seq_index.items():
                 exact_fwd = seq == qseq
                 exact_rc = bool(qrc) and seq == qrc
-                sub_fwd = (not exact_fwd) and (qseq in seq or seq in qseq)
-                sub_rc = (not exact_rc) and bool(qrc) and (qrc in seq or seq in qrc)
+                sub_fwd = bool(qseq and seq) and (not exact_fwd) and (qseq in seq or seq in qseq)
+                sub_rc = bool(qrc and seq) and (not exact_rc) and (qrc in seq or seq in qrc)
                 tk = index_kmers[seq]
                 j_fwd = len(qk_fwd & tk) / len(qk_fwd | tk) if (qk_fwd | tk) else 0.0
                 j_rc = len(qk_rc & tk) / len(qk_rc | tk) if (qk_rc | tk) else 0.0

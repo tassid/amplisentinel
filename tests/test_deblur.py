@@ -122,3 +122,18 @@ def test_rules_rejects_unknown_keys():
         parse_rules({"unknown": {"x": 1}})
     with pytest.raises(ConfigError, match="chave desconhecida"):
         parse_rules({"dada2": {"bad_key": 10}})
+
+
+def test_deblur_says_forward_reads_only_and_refuses_regions_other_than_16s(tmp_path):
+    ws = make_ready_ws(tmp_path, meta_extra=f"run:\n  qiime2_image: '{QIIME_DIGEST_IMAGE}'\n")
+    res = deblur.run_deblur(ws, "S1", trim_length=100, runner=FakeDeblurTools())
+    assert json.loads(Path(res["manifest"]["path"]).read_text(encoding="utf-8"))["parameters"]["reads_used"] == "forward"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(deblur, "_load_samplesheet_rows", lambda *_: ([{"sample": "a_1", "fastq_1": "x"}], False))
+        with pytest.raises(run.RunRefused, match="sublinhado"):
+            deblur.run_deblur(ws, "S1", trim_length=100, runner=FakeDeblurTools())
+    config = ws.runs_file.read_text(encoding="utf-8")
+    assert '"V3-V4"' in config
+    ws.runs_file.write_text(config.replace('"V3-V4"', '"ITS2"'), encoding="utf-8")
+    with pytest.raises(run.RunRefused, match="16S"):
+        deblur.run_deblur(ws, "S1", trim_length=100, runner=FakeDeblurTools())

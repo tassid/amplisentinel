@@ -5,6 +5,9 @@ Implements two classical multivariate ecology tools in pure Python/NumPy/SciPy:
    numeric environmental variables via Euclidean distance correlated against a
    community dissimilarity matrix (Spearman or Pearson), with deterministic
    permutation p-values for single variables and best subset per size.
+   ``p_value`` of a best subset treats it as if it had been chosen beforehand;
+   ``p_value_with_search`` repeats the choice of the best subset of that size
+   in every permutation (exhaustive search only).
 2. **Mantel Correlogram** (Oden & Sokal 1986; Legendre & Legendre 2012):
    partitions pairwise environmental or geographic (Haversine km / Euclidean)
    distances into distance classes and computes per-class standardized Mantel
@@ -26,15 +29,14 @@ import numpy as np
 import pandas as pd
 from scipy import spatial, stats
 
-from .common import safe_prefix, utc_iso, write_json_atomic, write_text_atomic
+from .choices import ENV_GRADIENT_BINNING_MODES as BINNING_MODES
+from .choices import ENV_GRADIENT_CORR_METHODS as CORR_METHODS
+from .choices import ENV_GRADIENT_SPATIAL_METRICS as SPATIAL_METRICS
+from .common import round_p, safe_prefix, utc_iso, write_json_atomic, write_text_atomic
 from .decontam_py import DecontamPyRefused
 from .decontam_py import _load_metadata_sha as _load_metadata
 from .ordination import OrdinationRefused, _load_distance_tsv
 from .workspace import Workspace
-
-CORR_METHODS = ("spearman", "pearson")
-SPATIAL_METRICS = ("haversine", "euclidean")
-BINNING_MODES = ("equal_width", "quantile")
 
 
 class EnvGradientRefused(Exception):
@@ -66,7 +68,7 @@ def _bh_fdr(pvals: list[float | None]) -> list[float | None]:
     res = np.empty(m, dtype=float)
     res[order] = q
     for pos, orig_i in enumerate(idx_valid):
-        out[orig_i] = round(float(res[pos]), 6)
+        out[orig_i] = round_p(float(res[pos]), 6)
     return out
 
 
@@ -85,7 +87,7 @@ def _holm_adjust(pvals: list[float | None]) -> list[float | None]:
         running_max = max(running_max, val)
         adj[k] = running_max
     for pos, orig_i in enumerate(idx_valid):
-        out[orig_i] = round(float(adj[pos]), 6)
+        out[orig_i] = round_p(float(adj[pos]), 6)
     return out
 
 
@@ -150,6 +152,40 @@ def _mantel_perm_test(
                 exceed += 1
     p_val = float((exceed + 1) / (permutations + 1))
     return r_obs, p_val
+
+
+def _search_pvalues(
+    d_comm: np.ndarray, env_z: np.ndarray, sizes: list[int], *, method: str, permutations: int, seed: int
+) -> dict[int, float]:
+    """p-value of the largest correlation of each subset size, with the search repeated per permutation."""
+    n, p_vars = env_z.shape
+    iu = np.triu_indices(n, k=1)
+    rank = stats.rankdata if method == "spearman" else (lambda v: np.asarray(v, dtype=float))
+    comm = rank(d_comm[iu])
+    comm = (comm - comm.mean()) / np.linalg.norm(comm - comm.mean())
+    square = np.zeros((n, n))
+    square[iu] = comm
+    square += square.T
+    rng = np.random.default_rng([int(seed), 1])
+    shuffled = [comm, *(square[np.ix_(o, o)][iu] for o in (rng.permutation(n) for _ in range(permutations)))]
+    sq_diff = [(env_z[:, [i]] - env_z[:, i][None, :])[iu] ** 2 for i in range(p_vars)]
+    out: dict[int, float] = {}
+    for k in sizes:
+        combos = list(itertools.combinations(range(p_vars), k))
+        best = np.full(permutations + 1, -2.0)
+        for start in range(0, len(combos), 64):
+            block = []
+            for combo in combos[start:start + 64]:
+                v = rank(np.sqrt(sum(sq_diff[i] for i in combo)))
+                v = v - v.mean()
+                norm = np.linalg.norm(v)
+                if norm > 0:
+                    block.append(v / norm)
+            if block:
+                mat = np.vstack(block)
+                best = np.maximum(best, [float((mat @ s).max()) for s in shuffled])
+        out[k] = float((np.sum(best[1:] >= best[0] - 1e-12) + 1) / (permutations + 1))
+    return out
 
 
 def run_env_gradient(
@@ -252,7 +288,7 @@ def run_env_gradient(
             {
                 "variable": name,
                 "correlation": round(r_v, 6) if r_v is not None else None,
-                "p_value": round(p_v, 6) if p_v is not None else None,
+                "p_value": round_p(p_v, 6) if p_v is not None else None,
                 "q_bh": None,
             }
         )
@@ -288,7 +324,7 @@ def run_env_gradient(
                         "size": k,
                         "variables": best_k["variables"],
                         "correlation": best_k["correlation"],
-                        "p_value": round(p_b, 6) if p_b is not None else None,
+                        "p_value": round_p(p_b, 6) if p_b is not None else None,
                     }
                 )
     else:
@@ -322,13 +358,23 @@ def run_env_gradient(
                     "size": k,
                     "variables": [env_unique[i] for i in chosen],
                     "correlation": round(best_r, 6),
-                    "p_value": round(p_b, 6) if p_b is not None else None,
+                    "p_value": round_p(p_b, 6) if p_b is not None else None,
                 }
             )
 
     all_subsets.sort(
         key=lambda r: (-(r["correlation"] if r["correlation"] is not None else -2.0), r["size"], ",".join(r["variables"]))
     )
+
+    p_search = (
+        _search_pvalues(
+            d_comm, env_z, [r["size"] for r in best_by_size], method=method, permutations=permutations, seed=seed
+        )
+        if search_mode == "exhaustive"
+        else {}
+    )
+    for row in best_by_size:
+        row["p_value_with_search"] = round_p(p_search[row["size"]], 6) if row["size"] in p_search else None
 
     # 2. Mantel Correlogram
     if spatial_cols:
@@ -406,7 +452,7 @@ def run_env_gradient(
                 "dist_midpoint": round(0.5 * (lo + hi), 6),
                 "pairs_count": n_in,
                 "mantel_r": round(r_c, 6) if r_c is not None else None,
-                "p_raw": round(p_c, 6) if p_c is not None else None,
+                "p_raw": round_p(p_c, 6) if p_c is not None else None,
                 "p_holm": None,
                 "p_bh": None,
             }

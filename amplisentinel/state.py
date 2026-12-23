@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .ledger import Ledger
+from .ledger import Ledger, _exclusive, replacing
 
 STATES = [
     "PENDING",
@@ -35,6 +35,14 @@ TRANSITIONS: dict[str, set[str]] = {
     "BLOCKED": {"PENDING", "FETCHING", "PROCESSING", "MEASURED"},
 }
 
+# A hash check comes before these states, so only the command that does it sets them.
+SET_BY_COMMAND = {"PUBLISHED": "publish", "CLEANED": "clean"}
+
+
+def by_hand(state: str) -> list[str]:
+    """States that the researcher can choose from `state` with `amplisentinel move`."""
+    return sorted(TRANSITIONS.get(state, set()) - set(SET_BY_COMMAND))
+
 
 class TransitionError(Exception):
     pass
@@ -52,9 +60,8 @@ class RunState:
         return json.loads(self.path.read_text(encoding="utf-8"))
 
     def _save(self, states: dict[str, str]) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(states, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.path)
+        with replacing(self.path) as tmp:
+            tmp.write_text(json.dumps(states, indent=2, sort_keys=True), encoding="utf-8")
 
     def all(self) -> dict[str, str]:
         return self._load()
@@ -62,32 +69,39 @@ class RunState:
     def get(self, run: str) -> str:
         return self._load().get(run, "PENDING")
 
+    def _lock(self):
+        """Two processes may change different runs at the same time (for example `run` and `watch`)."""
+        return _exclusive(self.path.with_name(self.path.name + ".lock"))
+
     def register(self, runs: list[str]) -> list[str]:
-        states = self._load()
-        new = [r for r in runs if r not in states]
-        for r in new:
-            states[r] = "PENDING"
+        with self._lock():
+            states = self._load()
+            new = [r for r in runs if r not in states]
+            for r in new:
+                states[r] = "PENDING"
+            if new:
+                self._save(states)
         if new:
-            self._save(states)
             self.ledger.append("runs_registered", {"runs": new})
         return new
 
     def move(self, run: str, to: str, justification: str | None = None) -> None:
         if to not in STATES:
             raise TransitionError(f"estado desconhecido: {to}")
-        current = self.get(run)
-        if to not in TRANSITIONS[current]:
-            raise TransitionError(f"{run}: transição {current} -> {to} não permitida")
-        actor = "amplisentinel"
-        if current == "BLOCKED":
-            if not justification or not justification.strip():
-                raise TransitionError(
-                    f"{run}: sair de BLOCKED exige justificativa escrita pela pesquisadora"
-                )
-            actor = "human"
-        states = self._load()
-        states[run] = to
-        self._save(states)
+        with self._lock():
+            states = self._load()
+            current = states.get(run, "PENDING")
+            if to not in TRANSITIONS[current]:
+                raise TransitionError(f"{run}: transição {current} -> {to} não permitida")
+            actor = "amplisentinel"
+            if current == "BLOCKED":
+                if not justification or not justification.strip():
+                    raise TransitionError(
+                        f"{run}: sair de BLOCKED exige justificativa escrita pela pesquisadora"
+                    )
+                actor = "human"
+            states[run] = to
+            self._save(states)
         self.ledger.append(
             "state_change",
             {"run": run, "from": current, "to": to, "justification": justification},

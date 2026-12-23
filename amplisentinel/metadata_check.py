@@ -6,6 +6,9 @@ without altering it, checking:
 - Optional `#q2:types` comment directive validity.
 - Missing value token consistency (`""`, `NA`, `N/A`, `null`, etc.).
 - Mixed unit suffixes within numeric-like columns (e.g. `um` vs `mm`).
+- Text in a column of numbers (e.g. `7,5` next to `7.1`), and values or sample IDs
+  that differ only in capital letters or spaces (e.g. `Control` and `control`).
+- How QIIME 2 reads the file: the name of the ID column and the type of each column.
 - MIxS/MIMARKS required fields and format patterns (`collection_date`,
   `lat_lon`, ENVO CURIEs, `ph` range).
 - Optional cross-checks against a FASTQ folder or abundance table.
@@ -21,7 +24,16 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic
+from .common import (
+    _open_text,
+    input_file_error_message,
+    read_labeled_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+)
+from .fastq_names import fastq_stem, match_samples, split_mate
+from .mixs_checks import DECLARED_MISSING, ONTOLOGY_RE, parse_lat_lon, validate_iso_date
 from .workspace import Workspace
 
 SAMPLE_ID_CANDIDATES = ("sample-id", "sample_id", "sample", "id", "#sampleid", "feature-id")
@@ -30,14 +42,10 @@ ISO_DATE_RE = re.compile(
     r"^\d{4}(-\d{2}(-\d{2}(T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:?\d{2})?)?)?)?"
     r"(/\d{4}(-\d{2}(-\d{2})?)?)?$"
 )
-MIXS_LATLON_RE = re.compile(
-    r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([NS])\s+([0-9]+(?:\.[0-9]+)?)\s*([EW])\s*$",
-    re.IGNORECASE,
-)
-DEC_LATLON_RE = re.compile(
-    r"^\s*(-?[0-9]+(?:\.[0-9]+)?)\s*[, ]\s*(-?[0-9]+(?:\.[0-9]+)?)\s*$"
-)
-ENVO_RE = re.compile(r"\bENVO:\d{7,8}\b")
+# Names of the first column that QIIME 2 accepts (qiime2.metadata, release 2026.4)
+QIIME2_ID_HEADERS = {"id", "sampleid", "sample id", "sample-id", "featureid", "feature id", "feature-id"}
+QIIME2_ID_HEADERS_EXACT = {"#SampleID", "#Sample ID", "#OTUID", "#OTU ID", "sample_name"}
+_NUMBER_RE = re.compile(r"^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$")
 NUM_UNIT_RE = re.compile(r"^\s*-?[0-9]+(?:[.,][0-9]+)?\s*([A-Za-zµμ%/_-]+)\s*$")
 
 MISSING_TOKENS_MAP: dict[str, str] = {
@@ -47,10 +55,7 @@ MISSING_TOKENS_MAP: dict[str, str] = {
     "nan": "NaN",
     "none": "None",
     "null": "null",
-    "missing": "missing",
-    "not applicable": "not applicable",
-    "not collected": "not collected",
-    "not provided": "not provided",
+    **{term: term for term in DECLARED_MISSING},
 }
 
 MIXS_PACKAGES: dict[str, tuple[str, ...]] = {
@@ -93,9 +98,6 @@ MIXS_PACKAGES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-_FASTQ_STRIP_RE = re.compile(r"(_[12]|_R[12])(_001)?\.f(ast)?q(\.gz)?$", re.IGNORECASE)
-_FASTQ_EXTS = (".fastq", ".fq", ".fastq.gz", ".fq.gz")
-
 
 class MetadataRefused(Exception):
     """Metadata validation could not start."""
@@ -106,41 +108,33 @@ def _is_missing(val: str) -> str | None:
     return MISSING_TOKENS_MAP.get(low)
 
 
-def _validate_lat_lon(val: str) -> bool:
-    m = MIXS_LATLON_RE.match(val)
-    if m:
-        lat, lon = float(m.group(1)), float(m.group(3))
-        return 0.0 <= lat <= 90.0 and 0.0 <= lon <= 180.0
-    m2 = DEC_LATLON_RE.match(val)
-    if m2:
-        lat, lon = float(m2.group(1)), float(m2.group(2))
-        return -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0
-    return False
+def _valid_date(val: str) -> bool:
+    """ISO 8601 shape and a day that exists in the calendar."""
+    return bool(ISO_DATE_RE.match(val)) and validate_iso_date(val)
 
 
-def _fastq_sample_ids(fastq_dir: Path) -> set[str]:
-    if not fastq_dir.exists() or not fastq_dir.is_dir():
+def _spelled_differently(values: list[str]) -> dict[str, dict[str, int]]:
+    """Values that are equal once capital letters and extra spaces are ignored, each spelling with its count."""
+    groups: dict[str, Counter] = {}
+    for value in values:
+        groups.setdefault(" ".join(value.split()).casefold(), Counter())[value] += 1
+    return {key: dict(sorted(c.items())) for key, c in sorted(groups.items()) if len(c) > 1}
+
+
+def _fastq_sample_ids(fastq_dir: Path, meta_ids: set[str]) -> set[str]:
+    """Samples of the folder: the metadata ID when a file fits one, else the sample its name writes."""
+    if not fastq_dir.is_dir():
         raise MetadataRefused(f"pasta de FASTQ não encontrada: {fastq_dir}")
-    out: set[str] = set()
-    for p in fastq_dir.iterdir():
-        if not p.is_file():
-            continue
-        if not any(p.name.lower().endswith(ext) for ext in _FASTQ_EXTS):
-            continue
-        stem = _FASTQ_STRIP_RE.sub("", p.name)
-        if stem == p.name:
-            for ext in _FASTQ_EXTS:
-                if p.name.lower().endswith(ext):
-                    stem = p.name[: -len(ext)]
-                    break
-        out.add(stem)
-    return out
+    names = [p.name for p in fastq_dir.iterdir() if p.is_file()]
+    matched, orphans = match_samples(names, meta_ids)
+    found = {sid for sid, files in matched.items() if files.r1 or files.r2}
+    return found | {split_mate(fastq_stem(n))[0] for n in orphans}
 
 
 def _table_sample_ids(table_path: Path, meta_ids: set[str]) -> set[str]:
     if not table_path.exists():
         raise MetadataRefused(f"tabela não encontrada: {table_path}")
-    tdf = read_tsv(table_path, MetadataRefused, index_col=0)
+    tdf = read_labeled_tsv(table_path, MetadataRefused, index=True)
     cols = {str(c) for c in tdf.columns}
     rows = {str(r) for r in tdf.index}
     return cols if len(cols & meta_ids) >= len(rows & meta_ids) else rows
@@ -162,8 +156,11 @@ def validate_metadata_file(
             f"pacote MIxS desconhecido: {mixs_package}; aceitos: {', '.join(MIXS_PACKAGES)}"
         )
 
-    with metadata_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-        raw_rows = list(csv.reader(fh, delimiter="\t"))
+    try:
+        with _open_text(metadata_path) as fh:
+            raw_rows = list(csv.reader(fh, delimiter="\t"))
+    except UnicodeDecodeError as exc:
+        raise MetadataRefused(input_file_error_message(metadata_path, exc)) from None
 
     if not raw_rows:
         raise MetadataRefused("arquivo de metadados vazio")
@@ -293,6 +290,41 @@ def validate_metadata_file(
                 units=units,
             )
 
+    # Text among numbers, spelling variants, and the type QIIME 2 gives to each column
+    columns_read_as: dict[str, str] = {}
+    for col in header:
+        variants = _spelled_differently([v for _, v in values_by_col[col]])
+        if variants:
+            shown = "; ".join(", ".join(f"'{v}' ({n})" for v, n in group.items()) for group in list(variants.values())[:5])
+            _add_issue(
+                "sample_ids_differ_only_in_case" if col == id_col_name else "values_differ_only_in_case_or_spaces",
+                col,
+                f"escritas diferentes do mesmo texto: {shown}",
+                variants=variants,
+            )
+        if col == id_col_name:
+            continue
+        declared = q2_types.get(col)
+        text = [(ln, v) for ln, v in values_by_col[col] if not _NUMBER_RE.match(v)]
+        numbers = len(values_by_col[col]) - len(text)
+        absent = {t: n for t, n in missing_tokens_by_col[col].items() if t != "empty"}
+        if text and (declared == "numeric" or (declared != "categorical" and numbers >= len(text))):
+            shown = ", ".join(f"'{v}' (linha {ln})" for ln, v in text[:5])
+            _add_issue(
+                "text_among_numbers",
+                col,
+                f"{numbers} números e {len(text)} células que não são número: {shown}",
+                cells=[{"line": ln, "value": v} for ln, v in text[:20]],
+            )
+        elif numbers and not text and absent and declared != "categorical":
+            _add_issue(
+                "missing_token_in_numeric_column",
+                col,
+                f"coluna de números com ausência escrita como texto: {', '.join(f'{t} ({n})' for t, n in absent.items())}; o QIIME 2 só lê a célula vazia como ausente",
+                tokens=absent,
+            )
+        columns_read_as[col] = "categorical" if text or absent or declared == "categorical" else "numeric"
+
     # Required columns and MIxS package fields
     header_lower_map = {c.strip().lower(): c for c in header}
     mixs_fields = list(MIXS_PACKAGES[mixs_package])
@@ -326,25 +358,30 @@ def validate_metadata_file(
     # MIxS format checks on present columns (regardless of package if column exists)
     if "collection_date" in header_lower_map:
         col = header_lower_map["collection_date"]
-        bad_dates = [ln for ln, v in values_by_col[col] if not ISO_DATE_RE.match(v)]
+        bad_dates = [ln for ln, v in values_by_col[col] if not _valid_date(v)]
         if bad_dates:
-            _add_issue("invalid_collection_date", col, f"{len(bad_dates)} datas fora do formato ISO 8601", lines=bad_dates[:20])
+            _add_issue(
+                "invalid_collection_date",
+                col,
+                f"{len(bad_dates)} datas fora do formato ISO 8601 ou que não existem no calendário",
+                lines=bad_dates[:20],
+            )
 
     if "lat_lon" in header_lower_map:
         col = header_lower_map["lat_lon"]
-        bad_ll = [ln for ln, v in values_by_col[col] if not _validate_lat_lon(v)]
+        bad_ll = [ln for ln, v in values_by_col[col] if not parse_lat_lon(v)[0]]
         if bad_ll:
             _add_issue("invalid_lat_lon", col, f"{len(bad_ll)} coordenadas inválidas ou fora do intervalo", lines=bad_ll[:20])
 
     for envo_col in ("env_broad_scale", "env_local_scale", "env_medium"):
         if envo_col in header_lower_map:
             col = header_lower_map[envo_col]
-            no_envo = [ln for ln, v in values_by_col[col] if not ENVO_RE.search(v)]
+            no_envo = [ln for ln, v in values_by_col[col] if not ONTOLOGY_RE.search(v)]
             if no_envo:
                 _add_issue(
                     "missing_envo_curie",
                     col,
-                    f"{len(no_envo)} valores sem identificador ENVO:xxxxxxx",
+                    f"{len(no_envo)} valores sem identificador de ontologia (ENVO:00000000, UBERON:0000000)",
                     lines=no_envo[:20],
                 )
 
@@ -365,7 +402,7 @@ def validate_metadata_file(
     meta_id_set = set(sample_ids)
     cross_checks: dict[str, Any] = {}
     if fastq_dir is not None:
-        fq_ids = _fastq_sample_ids(fastq_dir)
+        fq_ids = _fastq_sample_ids(fastq_dir, meta_id_set)
         in_meta_only = sorted(meta_id_set - fq_ids)
         in_fq_only = sorted(fq_ids - meta_id_set)
         cross_checks["fastq"] = {
@@ -414,6 +451,11 @@ def validate_metadata_file(
         "duplicate_sample_ids": duplicate_ids,
         "columns_count": len(header),
         "columns": header,
+        "qiime2": {
+            "id_column_accepted": id_col_idx == 0
+            and (id_col_name.strip().lower() in QIIME2_ID_HEADERS or id_col_name.strip() in QIIME2_ID_HEADERS_EXACT),
+            "columns_read_as": columns_read_as,
+        },
         "mixs_package": mixs_package,
         "mixs_coverage": mixs_coverage,
         "cross_checks": cross_checks,

@@ -51,7 +51,7 @@ Fetcher = Callable[[list[str]], list[dict]]
 def read_accessions(path: Path) -> list[str]:
     """Accessions in one list file, one per line. Other lines are ignored."""
     accs = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
         token = line.strip()
         if token and ACCESSION_RE.match(token):
             accs.append(token)

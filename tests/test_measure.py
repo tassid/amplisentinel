@@ -153,3 +153,30 @@ def test_read_count_comes_from_the_table_in_reads_not_in_millions(tmp_path):
     value, unit, source = out["quality.fastqc_total_sequences_mean"]
     assert (value, unit) == (4000.0, "reads")
     assert source["path"].endswith("multiqc_fastqc.txt")
+
+
+def test_a_rule_that_no_number_answered_is_told(tmp_path, capsys):
+    ws = _setup_ws(tmp_path, "primers:\n  found_pct_min: 90\nasv:\n  length_min: 100\nalpha:\n  shannon_median_min: 2\n")
+    for path in (ws.root / "runs" / "P14" / "results").rglob("cutadapt*"):
+        if path.is_file():
+            path.unlink()  # --skip_cutadapt
+    assert main(["-w", str(ws.root), "measure", "P14"]) == 0
+    out = capsys.readouterr().out
+    assert "regra primers.found_pct_min: nenhuma métrica" in out
+    assert "regra asv.length_min" not in out and "regra alpha" not in out  # alpha is of another command
+    event = [e for e in ws.ledger.entries() if e["event"] == "metrics_recorded"][-1]
+    assert event["data"]["rules_without_metric"] == ["primers.found_pct_min"]
+
+
+def test_taxonomy_text_with_unknown_levels_gives_no_number_and_is_told(tmp_path, capsys):
+    ws = _setup_ws(tmp_path)
+    out = ws.root / "runs" / "P14" / "results"
+    (out / "dada2" / "ASV_tax.tsv").unlink()
+    (out / "qiime2" / "taxonomy").mkdir(parents=True)
+    (out / "qiime2" / "taxonomy" / "taxonomy.tsv").write_text(
+        "Feature ID\tTaxon\nasv1\tEukaryota;TSAR;A;B;C;D;E;Tintinnopsis;T_beroidea\n", encoding="utf-8"
+    )
+    assert main(["-w", str(ws.root), "measure", "P14"]) == 0
+    assert "métricas taxonomy.* não extraídas" in capsys.readouterr().out
+    values = json.loads((ws.metrics_dir / "P14.json").read_text(encoding="utf-8"))["values"]
+    assert not [key for key in values if key.startswith("taxonomy.")]

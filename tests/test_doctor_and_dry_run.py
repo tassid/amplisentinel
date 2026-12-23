@@ -370,3 +370,18 @@ def test_all_cli_subcommands_help_succeeds(capsys) -> None:
         assert s_exc.value.code == 0
         out = capsys.readouterr().out
         assert "usage:" in out.lower()
+
+
+def test_doctor_asks_each_tool_for_one_version_line_in_the_declared_order() -> None:
+    from amplisentinel import doctor
+
+    asked: list[tuple[str, ...]] = []
+
+    def runner(cmd):
+        asked.append(tuple(cmd))
+        return 0, f"{cmd[0]} 1.0"
+
+    rows = doctor._check_external_tools(which_fn=lambda name: name, runner=runner)
+    assert [r["tool"] for r in rows] == [name for name, _ in doctor.EXTERNAL_TOOLS]
+    # `nextflow -version` prints a banner first; `nextflow -v` prints the version.
+    assert ("nextflow", "-v") in asked

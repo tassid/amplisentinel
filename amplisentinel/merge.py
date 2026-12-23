@@ -223,10 +223,8 @@ def run_merge(ws: Workspace, *, runner: Runner = subprocess_runner) -> dict[str,
     cmd_replay = [
         *base,
         "qiime", "tools", "replay-supplement",
-        "--i-in-fp", str(merged_table),
-        "--i-in-fp", str(merged_seqs),
-        "--i-in-fp", str(merged_tax),
-        "--o-out-fp", str(replay_zip),
+        "--in-fp", str(merge_dir),  # takes one file or one folder; the folder holds the three merged files
+        "--out-fp", str(replay_zip),
     ]
 
     ctx = {"run": "merge", "stage": "merge"}

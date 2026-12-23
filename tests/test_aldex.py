@@ -130,22 +130,38 @@ def test_vectorized_stats_match_scipy_reference() -> None:
     x_ref[1, :] = 3.0
 
     # Welch t-test
-    t_vec, se_vec, p_vec = aldex._welch_two_sided(x_tgt, x_ref)
+    t_vec, se_vec, *p_sides = aldex._welch(x_tgt, x_ref)
     for i in range(x_tgt.shape[0]):
         if i == 1:
-            assert t_vec[i] == 0.0 and se_vec[i] == 0.0 and p_vec[i] == 1.0
+            assert t_vec[i] == 0.0 and se_vec[i] == 0.0
+            assert p_sides[0][i] == p_sides[1][i] == 1.0
             continue
-        ref = stats.ttest_ind(x_tgt[i], x_ref[i], equal_var=False)
-        assert t_vec[i] == pytest.approx(ref.statistic, abs=1e-12)
-        assert p_vec[i] == pytest.approx(ref.pvalue, abs=1e-12)
+        for side, alternative in zip(p_sides, ("greater", "less")):
+            ref = stats.ttest_ind(x_tgt[i], x_ref[i], equal_var=False, alternative=alternative)
+            assert t_vec[i] == pytest.approx(ref.statistic, abs=1e-12)
+            assert side[i] == pytest.approx(min(2.0 * ref.pvalue, 1.0), abs=1e-12)
+    p_vec = np.minimum(*p_sides)
 
-    # Mann-Whitney U (Wilcoxon rank-sum)
-    u_vec, pw_vec = aldex._wilcoxon_two_sided(x_tgt, x_ref)
+    # Mann-Whitney U (Wilcoxon rank-sum): exact without ties, else normal without continuity correction
+    u_vec, *pw_sides = aldex._wilcoxon(x_tgt, x_ref)
     for i in range(x_tgt.shape[0]):
-        ref_u = stats.mannwhitneyu(x_tgt[i], x_ref[i], method="asymptotic")
-        assert u_vec[i] == pytest.approx(ref_u.statistic, abs=1e-12)
-        ref_p = 1.0 if not np.isfinite(ref_u.pvalue) else ref_u.pvalue
-        assert pw_vec[i] == pytest.approx(ref_p, abs=1e-12)
+        if i == 1:
+            assert pw_sides[0][i] == pw_sides[1][i] == 1.0
+            continue
+        how = {"method": "exact"} if i else {"method": "asymptotic", "use_continuity": False}
+        for side, alternative in zip(pw_sides, ("greater", "less")):
+            ref_u = stats.mannwhitneyu(x_tgt[i], x_ref[i], alternative=alternative, **how)
+            assert u_vec[i] == pytest.approx(ref_u.statistic, abs=1e-12)
+            assert side[i] == pytest.approx(min(2.0 * ref_u.pvalue, 1.0), abs=1e-12)
+
+    # 50 samples in a group: normal approximation
+    big = rng.normal(size=(3, 50))
+    _, up, _ = aldex._wilcoxon(big, x_ref[2:5])
+    for i in range(3):
+        ref_u = stats.mannwhitneyu(
+            big[i], x_ref[2 + i], alternative="greater", method="asymptotic", use_continuity=False
+        )
+        assert up[i] == pytest.approx(min(2.0 * ref_u.pvalue, 1.0), abs=1e-12)
 
     # BH FDR matches permdisp._bh_adjust
     q_vec = aldex._bh_adjust_array(p_vec)
@@ -170,14 +186,52 @@ def test_vectorized_stats_match_scipy_reference() -> None:
         assert ph_vec[i] == pytest.approx(ref_k.pvalue, abs=1e-12)
 
 
-@pytest.mark.parametrize("n", [2, 3, 5, 25])
-def test_random_derangement_has_no_fixed_points(n: int) -> None:
-    rng = np.random.default_rng(42 + n)
-    idx = np.arange(n)
-    for _ in range(30):
-        perm = aldex._random_derangement(n, rng)
-        assert sorted(perm.tolist()) == list(range(n))
-        assert not np.any(perm == idx)
+def test_pooled_effects_against_known_distributions() -> None:
+    # Target ~ N(1, 1), reference ~ N(0, 1): between-group difference ~ N(1, 2)
+    rng = np.random.default_rng(5)
+    draws = rng.normal(size=(500, 3, 40))
+    draws[:, 0, 20:] += 1.0
+    draws[:, 1, 20:] += 40.0
+    cols = np.arange(40)
+    out = aldex._pooled_effects(draws, cols[:20], cols[20:], np.random.default_rng(1))
+    assert out["diff_btw"][0] == pytest.approx(1.0, abs=0.06)
+    assert out["overlap"][0] == pytest.approx(stats.norm.cdf(-1.0 / np.sqrt(2.0)), abs=0.02)
+    # Median of the larger of two |N(0, 2)|: P(|x| < m)^2 = 0.5
+    assert out["diff_win"][0] == pytest.approx(np.sqrt(2.0) * stats.norm.ppf((1.0 + np.sqrt(0.5)) / 2.0), abs=0.05)
+    # Groups without a common value: only the 0.5 added to each side remains
+    assert out["overlap"][1] == pytest.approx(0.5 / 10_001)
+    assert out["effect"][1] > 10.0
+    assert abs(out["effect"][2]) < 0.05 and out["overlap"][2] == pytest.approx(0.5, abs=0.02)
+    assert out["rab_win_ref"][1] == pytest.approx(0.0, abs=0.05)
+    assert out["rab_win_target"][1] == pytest.approx(40.0, abs=0.05)
+
+
+def test_draws_in_a_temporary_file_give_the_same_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _ws(tmp_path, "ws_file")
+    table_path, meta_path = _write_two_group_dataset(tmp_path)
+    args = {"table_path": table_path, "metadata_path": meta_path, "group_col": "diagnosis", "mc_samples": 16}
+    in_memory = aldex.run_aldex(ws, prefix="aldex_mem", **args)
+    monkeypatch.setattr(aldex, "_DRAWS_IN_MEMORY_BYTES", 0)
+    in_file = aldex.run_aldex(ws, prefix="aldex_file", **args)
+    assert in_memory["results_table"]["sha256"] == in_file["results_table"]["sha256"]
+
+
+def test_features_without_reads_are_left_out_and_small_iqlr_is_refused(tmp_path: Path) -> None:
+    ws = _ws(tmp_path, "ws_zero")
+    table_path, meta_path = _write_two_group_dataset(tmp_path)
+    table = pd.read_csv(table_path, sep="\t", index_col=0)
+    table.loc["TaxEmpty"] = 0
+    table.to_csv(table_path, sep="\t")
+    args = {"table_path": table_path, "metadata_path": meta_path, "group_col": "diagnosis", "mc_samples": 16}
+    res = aldex.run_aldex(ws, min_prevalence=0.0, **args)
+    assert res["taxa_without_reads"] == 1
+    assert res["taxa_tested"] == 22
+
+    table.iloc[:6].to_csv(table_path, sep="\t")
+    with pytest.raises(aldex.AldexRefused, match="exige mais de 5"):
+        aldex.run_aldex(ws, denom="iqlr", **args)
 
 
 # ---------------------------------------------------------------------------
@@ -267,8 +321,7 @@ def test_aldex_iqlr_and_primary_test_wilcoxon(tmp_path: Path) -> None:
         prefix="aldex_iqlr_u",
     )
     assert res_w["denom"] == "iqlr"
-    assert res_w["iqlr_fallback_all"] is False
-    assert 2 <= res_w["denom_features_count"] < res_w["taxa_tested"]
+    assert 5 < res_w["denom_features_count"] < res_w["taxa_tested"]
 
     df_w = pd.read_csv(res_w["results_table"]["path"], sep="\t", index_col=0)
     df_u = pd.read_csv(res_u["results_table"]["path"], sep="\t", index_col=0)
@@ -531,12 +584,6 @@ def test_aldex_refuses_bad_inputs_and_parameters(
 
 def test_aldex_edge_cases_zero_sample_missing_meta_filter_and_proportions(tmp_path: Path) -> None:
     ws = _ws(tmp_path, "ws_edge")
-    # Check _fast_median_axis1 on odd and even widths
-    rng = np.random.default_rng(5)
-    for cols in (2, 3, 6, 7):
-        mat = rng.normal(size=(15, cols))
-        np.testing.assert_allclose(aldex._fast_median_axis1(mat), np.median(mat, axis=1), atol=1e-15)
-
     table_path, meta_path = _write_two_group_dataset(tmp_path, n_ref=6, n_tgt=6, n_null=8)
     counts = pd.read_csv(table_path, sep="\t", index_col=0)
     # Set one sample to all zeros and add a rare taxon that fails min_prevalence
@@ -581,19 +628,6 @@ def test_aldex_edge_cases_zero_sample_missing_meta_filter_and_proportions(tmp_pa
     )
     assert res_p["taxa_tested"] == 12
 
-    # IQLR fallback on 2-feature table (only 1 or 2 features in IQR -> valid)
-    small_tab = tmp_path / "two_feat.tsv"
-    counts.iloc[:2].to_csv(small_tab, sep="\t")
-    res_iqlr2 = aldex.run_aldex(
-        ws,
-        table_path=small_tab,
-        metadata_path=meta_path,
-        denom="iqlr",
-        mc_samples=16,
-        seed=42,
-        prefix="aldex_iqlr2",
-    )
-    assert res_iqlr2["denom_features_count"] == 2
     assert ws.ledger.verify().ok
 
 

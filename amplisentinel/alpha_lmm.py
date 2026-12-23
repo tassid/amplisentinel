@@ -16,7 +16,6 @@ Never recommends models, thresholds, or interpretations.
 
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,16 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    column_separator,
+    read_labeled_tsv,
+    round_p,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .mixed_model import fit_random_intercept_xy
 from .workspace import Workspace
 
 
@@ -35,8 +43,8 @@ class AlphaLmmRefused(Exception):
 def _read_metadata(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise AlphaLmmRefused(f"arquivo de metadados não encontrado: {path}")
-    sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(path, AlphaLmmRefused, sep=sep, dtype=str, keep_default_na=True)
+    sep = column_separator(path)
+    df = read_labeled_tsv(path, AlphaLmmRefused, sep=sep, dtype=str, keep_default_na=True)
     if df.empty or len(df.columns) < 2:
         raise AlphaLmmRefused(f"metadados vazios ou sem colunas suficientes: {path}")
     first_col = df.columns[0]
@@ -52,8 +60,8 @@ def _read_metadata(path: Path) -> pd.DataFrame:
 def _read_alpha_table(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise AlphaLmmRefused(f"tabela de diversidade alfa não encontrada: {path}")
-    sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(path, AlphaLmmRefused, sep=sep)
+    sep = column_separator(path)
+    df = read_labeled_tsv(path, AlphaLmmRefused, sep=sep)
     if df.empty or len(df.columns) < 2:
         raise AlphaLmmRefused(f"tabela alfa vazia ou inválida: {path}")
     id_col = df.columns[0]
@@ -101,7 +109,7 @@ def _bh_adjust(pvals: list[float | None]) -> list[float | None]:
         running = min(running, p * m / rank)
         q_vals[rank_rev] = min(1.0, max(0.0, running))
     for (orig_idx, _), qv in zip(valid, q_vals):
-        out[orig_idx] = round(float(qv), 6)
+        out[orig_idx] = round_p(float(qv), 6)
     return out
 
 
@@ -129,8 +137,6 @@ def fit_alpha_lmm_pair(
     standardize: bool = True,
 ) -> dict[str, Any]:
     """Fit null vs full random-intercept LMM by ML and compute LRT for one (metric, predictor)."""
-    import statsmodels.formula.api as smf
-
     y_num = pd.to_numeric(alpha_vals, errors="coerce")
     g_clean = group_vals.astype(str).str.strip().replace({"": np.nan, "nan": np.nan, "None": np.nan})
 
@@ -139,7 +145,6 @@ def fit_alpha_lmm_pair(
     else:
         x_clean = pred_vals.astype(str).str.strip().replace({"": np.nan, "nan": np.nan, "None": np.nan})
 
-    # Use patsy-safe column names (avoid C, Q, I collisions)
     sub = pd.DataFrame({"y_val": y_num, "x_val": x_clean, "g_val": g_clean}).dropna()
     n_samples = len(sub)
     n_groups = int(sub["g_val"].nunique()) if n_samples else 0
@@ -197,61 +202,56 @@ def fit_alpha_lmm_pair(
         if is_numeric:
             sub["x_val"] = (sub["x_val"] - sub["x_val"].mean()) / sub["x_val"].std(ddof=1)
 
-    formula_full = "y_val ~ x_val" if is_numeric else "y_val ~ C(x_val)"
-
+    ones = np.ones((n_samples, 1))
+    if is_numeric:
+        names, columns = ["Intercept", "x_val"], [sub["x_val"].to_numpy(dtype=float)]
+    else:
+        levels = sorted(sub["x_val"].unique())
+        names = ["Intercept", *(f"C(x_val)[T.{lv}]" for lv in levels[1:])]
+        columns = [(sub["x_val"] == lv).to_numpy(dtype=float) for lv in levels[1:]]
+    y = sub["y_val"].to_numpy(dtype=float)
+    groups = sub["g_val"].to_numpy(dtype=str)
+    df_diff = len(columns)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            m0 = smf.mixedlm("y_val ~ 1", sub, groups=sub["g_val"]).fit(reml=False, method="lbfgs")
-            m1 = smf.mixedlm(formula_full, sub, groups=sub["g_val"]).fit(reml=False, method="lbfgs")
-    except Exception as exc:  # noqa: BLE001 (record literal solver error)
+        m0 = fit_random_intercept_xy(ones, y, groups, reml=False)
+        m1 = fit_random_intercept_xy(np.column_stack([ones, *columns]), y, groups, reml=False)
+    except (np.linalg.LinAlgError, ValueError) as exc:
         base["reason"] = f"falha no ajuste ML: {type(exc).__name__}: {exc}"
         return base
 
-    llf0 = float(m0.llf)
-    llf1 = float(m1.llf)
-    df_diff = int(len(m1.fe_params) - len(m0.fe_params))
-    if not (np.isfinite(llf0) and np.isfinite(llf1)) or df_diff < 1:
-        base["reason"] = "log-verossimilhança não finita ou graus de liberdade inválidos"
-        return base
-
+    llf0, llf1 = m0["llf"], m1["llf"]
     lrt = max(2.0 * (llf1 - llf0), 0.0)
     pval = float(stats.chi2.sf(lrt, df_diff))
-    re_var = float(m1.cov_re.iloc[0, 0]) if m1.cov_re.size else 0.0
-    res_var = float(m1.scale)
-    denom = re_var + res_var
-    icc = (re_var / denom) if denom > 1e-15 else 0.0
+    re_var, res_var, icc = m1["random_intercept_var"], m1["residual_var"], m1["icc"]
+    # Estimated numbers: the fixed effects, the residual variance and the variance of the random intercept
+    k0, k1 = 3, 3 + df_diff
 
     fe: dict[str, dict[str, float | None]] = {}
-    for pname in m1.fe_params.index:
-        coef = float(m1.fe_params[pname])
-        se = float(m1.bse_fe[pname]) if pname in m1.bse_fe.index else float("nan")
-        zval = float(m1.tvalues[pname]) if pname in m1.tvalues.index else float("nan")
-        fp = float(m1.pvalues[pname]) if pname in m1.pvalues.index else float("nan")
-        fe[str(pname)] = {
-            "coef": round(coef, 6) if np.isfinite(coef) else None,
-            "se": round(se, 6) if np.isfinite(se) else None,
-            "z": round(zval, 6) if np.isfinite(zval) else None,
-            "p_value": round(fp, 6) if np.isfinite(fp) else None,
+    for i, pname in enumerate(names):
+        fe[pname] = {
+            "coef": round(float(m1["betas"][i]), 6),
+            "se": round(float(m1["se"][i]), 6),
+            "z": round(float(m1["stats"][i]), 6),
+            "p_value": round_p(float(m1["pvals"][i]), 6),
         }
 
     base.update(
         {
             "testable": True,
-            "converged_null": bool(getattr(m0, "converged", True)),
-            "converged_full": bool(getattr(m1, "converged", True)),
+            "converged_null": True,
+            "converged_full": True,
             "llf_null": round(llf0, 6),
             "llf_full": round(llf1, 6),
             "lrt_stat": round(float(lrt), 6),
             "df": df_diff,
-            "p_value": round(pval, 6),
+            "p_value": round_p(pval, 6),
             "random_intercept_var": round(re_var, 6),
             "residual_var": round(res_var, 6),
             "icc": round(icc, 6),
-            "aic_null": round(float(m0.aic), 4) if np.isfinite(m0.aic) else None,
-            "aic_full": round(float(m1.aic), 4) if np.isfinite(m1.aic) else None,
-            "bic_null": round(float(m0.bic), 4) if np.isfinite(m0.bic) else None,
-            "bic_full": round(float(m1.bic), 4) if np.isfinite(m1.bic) else None,
+            "aic_null": round(2.0 * k0 - 2.0 * llf0, 4),
+            "aic_full": round(2.0 * k1 - 2.0 * llf1, 4),
+            "bic_null": round(float(np.log(n_samples)) * k0 - 2.0 * llf0, 4),
+            "bic_full": round(float(np.log(n_samples)) * k1 - 2.0 * llf1, 4),
             "fixed_effects": fe,
         }
     )

@@ -24,7 +24,16 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    column_separator,
+    read_labeled_tsv,
+    read_metadata,
+    round_p,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 
@@ -47,7 +56,7 @@ def _bh_adjust(pvals: list[float | None]) -> list[float | None]:
         running = min(running, p * m / rank)
         q_vals[rank_rev] = min(1.0, max(0.0, running))
     for (orig_idx, _), qv in zip(valid, q_vals):
-        out[orig_idx] = round(float(qv), 6)
+        out[orig_idx] = round_p(float(qv), 6)
     return out
 
 
@@ -110,7 +119,7 @@ def dersimonian_laird(effects: np.ndarray, variances: np.ndarray) -> dict[str, A
         "theta_fe": round(theta_fe, 6),
         "se_fe": round(se_fe, 6),
         "z_fe": round(z_fe, 6),
-        "p_fe": round(p_fe, 6),
+        "p_fe": round_p(p_fe, 6),
         "theta_re": round(theta_re, 6),
         "se_re": round(se_re, 6),
         "ci95_lo": round(ci95_lo, 6),
@@ -118,7 +127,7 @@ def dersimonian_laird(effects: np.ndarray, variances: np.ndarray) -> dict[str, A
         "pi95_lo": pi95_lo,
         "pi95_hi": pi95_hi,
         "z_re": round(z_re, 6),
-        "p_re": round(p_re, 6),
+        "p_re": round_p(p_re, 6),
         "cochran_Q": round(q_stat, 6),
         "Q_df": df,
         "Q_p_value": round(p_q, 6),
@@ -155,11 +164,11 @@ def hedges_g(x_target: np.ndarray, x_ref: np.ndarray) -> tuple[float, float] | N
     return g, var_g
 
 
-def _load_effects_table(path: Path) -> pd.DataFrame:
+def _load_effects_table(path: Path) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
     if not path.is_file():
         raise MetaEffectRefused(f"tabela de efeitos por estudo não encontrada: {path}")
-    sep = "\t" if path.suffix.lower() in {".tsv", ".txt"} else ","
-    df = read_tsv(path, MetaEffectRefused, sep=sep)
+    sep = column_separator(path)
+    df = read_labeled_tsv(path, MetaEffectRefused, sep=sep)
     if df.empty:
         raise MetaEffectRefused(f"tabela de efeitos vazia: {path}")
     cols_lower = {c.lower().strip(): c for c in df.columns}
@@ -184,11 +193,22 @@ def _load_effects_table(path: Path) -> pd.DataFrame:
     else:
         se_vals = pd.to_numeric(df[se_col], errors="coerce")
         out["variance"] = se_vals * se_vals
-    out = out.dropna(subset=["feature", "study", "effect", "variance"])
-    out = out[out["variance"] > 0.0].copy()
+    usable = np.isfinite(out["effect"]) & np.isfinite(out["variance"]) & (out["variance"] > 0.0)
+    left_out = [
+        {"feature": str(row.feature), "study": str(row.study), "reason": "effect_or_variance_missing_or_not_positive"}
+        for row in out.loc[~usable].itertuples()
+    ]
+    out = out[usable].copy()
     if out.empty:
         raise MetaEffectRefused("nenhuma linha válida com efeito finito e variância positiva")
-    return out
+    repeated = out.loc[out.duplicated(subset=["feature", "study"]), ["feature", "study"]]
+    if not repeated.empty:
+        first = repeated.iloc[0]
+        raise MetaEffectRefused(
+            f"{len(repeated)} linha(s) repetem a mesma feature no mesmo estudo "
+            f"(ex.: {first['feature']} em {first['study']}); cada estudo entra uma vez por feature"
+        )
+    return out, left_out
 
 
 def _compute_hedges_from_raw(
@@ -200,22 +220,22 @@ def _compute_hedges_from_raw(
     reference: str,
     target_level: str,
     samples_as_rows: bool = False,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
     if not table_path.is_file():
         raise MetaEffectRefused(f"tabela de dados não encontrada: {table_path}")
     if not metadata_path.is_file():
         raise MetaEffectRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
-    sep_t = "\t" if table_path.suffix.lower() in {".tsv", ".txt"} else ","
-    tbl = read_tsv(table_path, MetaEffectRefused, sep=sep_t, index_col=0)
+    sep_t = column_separator(table_path)
+    tbl = read_labeled_tsv(table_path, MetaEffectRefused, sep=sep_t, index=True)
     tbl.index = tbl.index.astype(str).str.strip()
     tbl.columns = [str(c).strip() for c in tbl.columns]
     if samples_as_rows:
         tbl = tbl.T
     # Features are rows, samples are columns
 
-    sep_m = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    meta = read_tsv(metadata_path, MetaEffectRefused, sep=sep_m, dtype=str)
+    sep_m = column_separator(metadata_path)
+    meta = read_metadata(metadata_path, MetaEffectRefused, sep=sep_m)
     first_col = meta.columns[0]
     meta = meta.loc[~meta[first_col].astype(str).str.strip().str.startswith("#q2:")].copy()
     meta[first_col] = meta[first_col].astype(str).str.strip()
@@ -232,6 +252,7 @@ def _compute_hedges_from_raw(
     m_sub = meta.loc[common]
     studies = sorted(m_sub[study_col].dropna().astype(str).str.strip().unique().tolist())
     rows: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
     for feat in tbl.index:
         vals = pd.to_numeric(tbl.loc[feat, common], errors="coerce")
         for st in studies:
@@ -240,9 +261,13 @@ def _compute_hedges_from_raw(
             s_tgt = g_series.index[g_series == target_level]
             s_ref = g_series.index[g_series == reference]
             if len(s_tgt) < 2 or len(s_ref) < 2:
+                left_out.append({"feature": str(feat), "study": st, "reason": "fewer_than_2_samples_in_a_group"})
                 continue
             hg = hedges_g(vals.loc[s_tgt].to_numpy(dtype=float), vals.loc[s_ref].to_numpy(dtype=float))
             if hg is None:
+                left_out.append(
+                    {"feature": str(feat), "study": st, "reason": "zero_variance_or_fewer_than_2_values_in_a_group"}
+                )
                 continue
             rows.append({"feature": str(feat), "study": st, "effect": hg[0], "variance": hg[1]})
 
@@ -250,7 +275,7 @@ def _compute_hedges_from_raw(
         raise MetaEffectRefused(
             f"nenhum estudo com >= 2 amostras em {target_level!r} e {reference!r} e variância não nula"
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), left_out
 
 
 def run_meta_effect(
@@ -273,13 +298,13 @@ def run_meta_effect(
     sources: dict[str, dict[str, Any]] = {}
     if effects_table_path is not None:
         mode = "precomputed_effects"
-        eff_df = _load_effects_table(effects_table_path)
+        eff_df, left_out = _load_effects_table(effects_table_path)
         sources["effects_table"] = {"path": str(effects_table_path), "sha256": sha256_file(effects_table_path)}
     elif table_path is not None and metadata_path is not None:
         if not reference or not target_level or reference == target_level:
             raise MetaEffectRefused("modo raw exige --reference e --target-level distintos")
         mode = "hedges_g_from_table"
-        eff_df = _compute_hedges_from_raw(
+        eff_df, left_out = _compute_hedges_from_raw(
             table_path,
             metadata_path,
             study_col=study_col,
@@ -298,7 +323,7 @@ def run_meta_effect(
     skipped_few_studies = 0
 
     for feat in sorted(eff_df["feature"].unique().tolist()):
-        sub = eff_df.loc[eff_df["feature"] == feat].drop_duplicates(subset=["study"]).sort_values("study")
+        sub = eff_df.loc[eff_df["feature"] == feat].sort_values("study")
         if len(sub) < min_studies:
             skipped_few_studies += 1
             continue
@@ -340,7 +365,7 @@ def run_meta_effect(
                 "q_re_bh": None,
                 "loso_min_theta_re": round(min(loso_thetas), 6) if loso_thetas else None,
                 "loso_max_theta_re": round(max(loso_thetas), 6) if loso_thetas else None,
-                "loso_max_p_re": round(max(loso_ps), 6) if loso_ps else None,
+                "loso_max_p_re": round_p(max(loso_ps), 6) if loso_ps else None,
                 "loso_sign_flip": loso_sign_flip if loso_thetas else None,
             }
         )
@@ -401,6 +426,8 @@ def run_meta_effect(
         "min_studies": int(min_studies),
         "features_tested": len(feature_results),
         "features_skipped_few_studies": skipped_few_studies,
+        "study_effects_left_out_count": len(left_out),
+        "study_effects_left_out": left_out[:200],
         "features_q_below_0_05": sum(1 for r in feature_results if r["q_re_bh"] is not None and r["q_re_bh"] < 0.05),
         "features_loso_sign_flip": sum(1 for r in feature_results if r["loso_sign_flip"] is True),
         "I2_median_pct": round(float(np.median(i2_vals)), 4),
@@ -419,6 +446,7 @@ def run_meta_effect(
             "estimator": "DerSimonian-Laird",
             "min_studies": int(min_studies),
             "features_tested": len(feature_results),
+            "study_effects_left_out_count": len(left_out),
             "features_q_below_0_05": payload["features_q_below_0_05"],
             "I2_median_pct": payload["I2_median_pct"],
             "sources": sources,

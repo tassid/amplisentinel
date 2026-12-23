@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -11,10 +11,14 @@ import pandas as pd
 import pytest
 
 from amplisentinel import (
+    aldex,
     bundle,
     cli,
     collapse_taxa,
+    compositional,
+    confounders,
     core_microbiome,
+    diff_abund,
     report,
 )
 from amplisentinel import queries as q
@@ -274,35 +278,57 @@ def test_rich_svg_visuals_stacked_taxa_and_volcano(tmp_path: Path) -> None:
     )
     collapse_taxa.run_collapse_taxa(ws, tbl, tax, rank="genus")
 
-    # Also write a diff_abund artifact + TSV to test volcano SVG rendering
-    da_tsv = ws.metrics_dir / "diff_abund_volcano.tsv"
-    da_tsv.write_text(
-        "feature_id\tlfc\tq_value\nF1\t2.5\t0.001\nF2\t-1.8\t0.01\nF3\t0.2\t0.65\n",
-        encoding="utf-8",
+    # The report reads what the analyses write, so the results come from the analyses.
+    many = pd.DataFrame(
+        {f"S{i}": [100 + 10 * i, 300 - 20 * i, 50 + i, 80 + (i % 3) * 7] for i in range(1, 9)},
+        index=["F1", "F2", "F3", "F4"],
     )
-    (ws.metrics_dir / "diff_abund_volcano.json").write_text(
-        json.dumps(
-            {
-                "prefix": "diff_abund_volcano",
-                "method": "clr_mw",
-                "group_col": "grp",
-                "target_level": "B",
-                "reference": "A",
-                "alpha": 0.05,
-                "taxa_tested": 3,
-                "features_below_alpha": 2,
-                "features_up_below_alpha": 1,
-                "features_down_below_alpha": 1,
-                "artifacts": {"results_tsv": {"path": str(da_tsv), "sha256": "0" * 64}},
-            }
-        ),
-        encoding="utf-8",
+    many_tbl = _write_tsv(ws.root / "many.tsv", many)
+    meta = _write_tsv(
+        ws.root / "m.tsv",
+        pd.DataFrame({"sample-id": many.columns, "grp": ["A"] * 4 + ["B"] * 4, "site": ["x", "y"] * 4}),
+        index=False,
     )
+    diff_abund.run_diff_abund(
+        ws, table_path=many_tbl, metadata_path=meta, group_col="grp", method="clr_welch", prefix="diff_abund_volcano"
+    )
+    aldex.run_aldex(
+        ws, table_path=many_tbl, metadata_path=meta, group_col="grp", mc_samples=16, prefix="aldex_volcano"
+    )
+    confounders.run_confounders(ws, metadata_path=meta, target_col="grp", batch_cols=["site"])
+    compositional.run_clr(ws, table_path=many_tbl, min_prevalence=0.0)
 
     html1, _ = report.render_report_html(ws, generated_at="2026-12-20T00:00:00Z")
     html2, _ = report.render_report_html(ws, generated_at="2026-12-20T00:00:00Z")
     assert html1 == html2
     assert "Per-sample stacked composition (genus)" in html1
     assert "Volcano plot (diff_abund_volcano)" in html1
+    assert "ALDEx2-like CLR DA (aldex_volcano)" in html1
     assert "-log10(q)" in html1
+    assert "<td></td>" not in html1
     assert "<script" not in html1.lower()
+
+
+def test_report_draws_only_the_tables_of_its_own_project(tmp_path: Path) -> None:
+    ws = _init_ws(tmp_path)
+    tbl = _write_tsv(ws.root / "c.tsv", pd.DataFrame({"S1": [60, 40], "S2": [20, 80]}, index=["F1", "F2"]))
+    tax = _write_tsv(
+        ws.root / "t.tsv",
+        pd.DataFrame({"Feature ID": ["F1", "F2"], "Taxon": ["d__B; g__Bacillus", "d__B; g__Vibrio"]}),
+        index=False,
+    )
+    res = collapse_taxa.run_collapse_taxa(ws, tbl, tax, rank="genus")
+    rel = Path(res["artifacts"]["collapsed_relabund_tsv"]["path"])
+    copy_dir = tmp_path / "copy"
+    shutil.copytree(ws.root, copy_dir)
+    copy = Workspace.open(copy_dir)
+    title = "Per-sample stacked composition (genus)"
+
+    # The copy uses its own file, also when the project it came from has changed or is gone.
+    rel.write_text("changed", encoding="utf-8")
+    assert title in report.render_report_html(copy)[0]
+    html = report.render_report_html(ws)[0]
+    assert title not in html
+    assert f"Plot not drawn, sha256 differs from the recorded one: <code>{rel.relative_to(ws.root)}</code>" in html
+    (copy.root / rel.relative_to(ws.root)).unlink()
+    assert "Plot not drawn, file not found" in report.render_report_html(copy)[0]

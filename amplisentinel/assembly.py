@@ -108,31 +108,26 @@ def _compute_rc_bray(
     return obs_bc, rc_mat
 
 
-def _compute_beta_mntd_matrix(rel_mat: np.ndarray, phylo_dist: np.ndarray) -> np.ndarray:
+def _compute_beta_mntd_matrix(
+    rel_mat: np.ndarray, phylo_dist: np.ndarray, tips: np.ndarray | None = None
+) -> np.ndarray:
     """Abundance-weighted pairwise betaMNTD matrix (n_samples x n_samples).
 
-    `rel_mat` has shape (n_taxa, n_samples) with columns summing to 1.
+    `rel_mat` has shape (n_taxa, n_samples) with columns summing to 1. `tips[i]` is
+    the row of the symmetric `phylo_dist` where taxon i sits (default: row i).
     """
-    _n_taxa, n_samples = rel_mat.shape
-    present = [np.where(rel_mat[:, j] > 0.0)[0] for j in range(n_samples)]
-    # Precompute directional weighted mean nearest taxon distance M[a, b] = sum_{i in a} p_a[i] * min_{k in b} D[i, k]
-    out = np.zeros((n_samples, n_samples), dtype=float)
-    for a in range(n_samples):
-        idx_a = present[a]
-        if idx_a.size == 0:
-            continue
-        pa = rel_mat[idx_a, a]
-        for b in range(a + 1, n_samples):
-            idx_b = present[b]
-            if idx_b.size == 0:
-                continue
-            pb = rel_mat[idx_b, b]
-            sub_d = phylo_dist[np.ix_(idx_a, idx_b)]
-            min_a_to_b = sub_d.min(axis=1)
-            min_b_to_a = sub_d.min(axis=0)
-            val = 0.5 * (float(np.dot(pa, min_a_to_b)) + float(np.dot(pb, min_b_to_a)))
-            out[a, b] = val
-            out[b, a] = val
+    n_taxa, n_samples = rel_mat.shape
+    if tips is None:
+        tips = np.arange(n_taxa)
+    # nearest[i, b]: distance from taxon i to the nearest taxon present in sample b
+    nearest = np.zeros((n_taxa, n_samples), dtype=float)
+    for b in range(n_samples):
+        present = np.flatnonzero(rel_mat[:, b] > 0.0)
+        if present.size:
+            nearest[:, b] = phylo_dist[tips[present]].min(axis=0)[tips]
+    directional = rel_mat.T @ nearest
+    out = 0.5 * (directional + directional.T)
+    np.fill_diagonal(out, 0.0)
     return out
 
 
@@ -147,14 +142,16 @@ def _compute_beta_nti(
     n_taxa, n_samples = rel_mat.shape
     obs_mntd = _compute_beta_mntd_matrix(rel_mat, phylo_dist)
 
-    null_stack = np.zeros((null_reps, n_samples, n_samples), dtype=float)
-    for r in range(null_reps):
-        perm = rng.permutation(n_taxa)
-        d_perm = phylo_dist[np.ix_(perm, perm)]
-        null_stack[r] = _compute_beta_mntd_matrix(rel_mat, d_perm)
+    # Running mean and sum of squares (Welford) of the null matrices
+    null_mean = np.zeros((n_samples, n_samples), dtype=float)
+    null_ss = np.zeros_like(null_mean)
+    for r in range(1, null_reps + 1):
+        null = _compute_beta_mntd_matrix(rel_mat, phylo_dist, rng.permutation(n_taxa))
+        delta = null - null_mean
+        null_mean += delta / r
+        null_ss += delta * (null - null_mean)
 
-    null_mean = null_stack.mean(axis=0)
-    null_sd = null_stack.std(axis=0, ddof=1) if null_reps > 1 else np.zeros_like(null_mean)
+    null_sd = np.sqrt(null_ss / (null_reps - 1)) if null_reps > 1 else np.zeros_like(null_mean)
     with np.errstate(divide="ignore", invalid="ignore"):
         beta_nti = np.where(null_sd > 1e-12, (obs_mntd - null_mean) / null_sd, np.nan)
     np.fill_diagonal(beta_nti, 0.0)
@@ -187,6 +184,7 @@ def run_assembly(
     beta_nti_cutoff: float = 2.0,
     rc_cutoff: float = 0.95,
     prune_missing: bool = False,
+    midpoint_root: bool = False,
     seed: int = 42,
     samples_as_rows: bool = False,
     prefix: str = "assembly",
@@ -207,6 +205,11 @@ def run_assembly(
     except BioExportRefused as exc:
         raise AssemblyRefused(str(exc)) from None
 
+    values = counts_df.to_numpy(dtype=float)
+    if not np.all(np.abs(values - np.round(values)) <= 1e-9):
+        raise AssemblyRefused(
+            "a tabela tem números quebrados; o modelo nulo RC_bray sorteia leituras e exige contagens inteiras"
+        )
     col_sums = counts_df.sum(axis=0).to_numpy(dtype=float)
     active_samples = [str(counts_df.columns[i]) for i, s in enumerate(col_sums) if s > 0.0]
     zero_samples = [str(counts_df.columns[i]) for i, s in enumerate(col_sums) if s <= 0.0]
@@ -228,7 +231,7 @@ def run_assembly(
     if tree_path is not None:
         try:
             tree_text, tree_uuid = _load_tree_text(tree_path)
-            tree, _tree_stats = _validate_and_prepare_tree(tree_text)
+            tree, tree_stats = _validate_and_prepare_tree(tree_text, midpoint_root=midpoint_root)
         except PhyloRefused as exc:
             raise AssemblyRefused(str(exc)) from None
 
@@ -267,6 +270,7 @@ def run_assembly(
             "tips_total": len(tip_set),
             "common_features": len(common_feats),
             "features_missing_in_tree": len(missing_in_tree),
+            "midpoint_root_applied": tree_stats["midpoint_root_applied"],
         }
 
     # Optional group labels

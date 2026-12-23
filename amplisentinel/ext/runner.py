@@ -52,6 +52,18 @@ class ToolError(Exception):
         self.log = log
 
 
+class Interrupted(KeyboardInterrupt):
+    """The researcher stopped the command while an external tool was running."""
+
+    def __init__(self, result: CallResult):
+        super().__init__()
+        self.result = result
+
+
+# Time that a tool has to close itself after Ctrl+C. Nextflow stops its containers in it.
+INTERRUPT_WAIT_S = 30.0
+
+
 def _unique_file(log_dir: Path, prefix: str, suffix: str = "") -> Path:
     candidate = log_dir / f"{prefix}{suffix}"
     n = 2
@@ -90,10 +102,32 @@ def subprocess_runner(
     """Run a real command. A missing executable is reported as exit code 127."""
     proc_env = dict(env) if env is not None else None
     try:
-        proc = subprocess.run(argv, capture_output=True, check=False, env=proc_env)
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=proc_env)
     except OSError as exc:
         return CallResult(returncode=127, stdout=b"", stderr=str(exc).encode("utf-8"))
-    return CallResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+    try:
+        out, err = proc.communicate()
+    except KeyboardInterrupt:
+        out, err = _close_interrupted(proc)
+        raise Interrupted(CallResult(returncode=proc.returncode, stdout=out, stderr=err)) from None
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    return CallResult(returncode=proc.returncode, stdout=out, stderr=err)
+
+
+def _close_interrupted(proc: subprocess.Popen) -> tuple[bytes, bytes]:
+    """Wait for a tool that got the same Ctrl+C. It is only killed if it does not end."""
+    for stop, wait_s in ((None, INTERRUPT_WAIT_S), (proc.terminate, 5.0), (proc.kill, 5.0)):
+        if stop is not None:
+            stop()
+        try:
+            return proc.communicate(timeout=wait_s)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            continue
+    proc.wait()
+    return b"", b""  # another process still holds the output of the tool
 
 
 def make_subprocess_runner(env: Mapping[str, str] | None = None) -> Runner:
@@ -144,12 +178,18 @@ def call(
     When check is True (default), raises ToolError on a non-zero exit code and
     writes both `tool_call` and `error` to the ledger. When check is False,
     writes `tool_call` and returns the CallRecord even on non-zero exit.
+    A tool stopped with Ctrl+C is recorded the same way, with a `reason`, and
+    the interruption goes on to the caller.
     """
     ctx = dict(context or {})
     tool = argv[0]
     tool_name = Path(tool).name or "tool"
     version = tool_version(version_argv, runner)
-    res = runner(argv)
+    interrupted: Interrupted | None = None
+    try:
+        res = runner(argv)
+    except Interrupted as exc:
+        interrupted, res = exc, exc.result
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     log_dir = ws.home / "logs"
@@ -180,6 +220,19 @@ def call(
             "stderr": {"path": record.stderr_path, "sha256": record.stderr_sha256},
         },
     )
+    if interrupted is not None:
+        ws.ledger.append(
+            "error",
+            {
+                **ctx,
+                "tool": tool,
+                "command": argv,
+                "exit_code": res.returncode,
+                "reason": "interrompido (Ctrl+C)",
+                "stderr": {"path": record.stderr_path, "sha256": record.stderr_sha256},
+            },
+        )
+        raise interrupted
     if check and res.returncode != 0:
         ws.ledger.append(
             "error",

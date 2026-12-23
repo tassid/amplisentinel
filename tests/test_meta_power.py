@@ -268,3 +268,68 @@ def test_cli_mcp_and_report_integration_for_meta_effect_and_power(tmp_path, caps
     assert "Bootstrap detection rate curve (alpha)" in html_text
     assert meta["bioinfo_count"] >= 2
     assert ws.ledger.verify().ok
+
+
+def test_power_permanova_draws_new_samples_and_not_copies(tmp_path):
+    rng = np.random.default_rng(11)
+
+    def distances(n1, n2, shift):
+        x = rng.normal(size=(n1 + n2, 60))
+        x[:n1, :6] += shift
+        return ((x[:, None, :] - x[None, :, :]) ** 2).sum(axis=2)
+
+    # The drawn distances keep the spread and the corrected distance between the centers
+    pilot = distances(12, 9, 1.0)
+    source = power._NewSamples(pilot, 12)
+    assert 0.0 < source.corrected < source.seen
+    means = []
+    for _ in range(3000):
+        d2 = source.draw(6, rng)
+        inside = [d2[:6, :6].sum() / 60, d2[6:, 6:].sum() / 60]
+        means.append([d2[:6, 6:].mean() - sum(inside), *inside])
+    center, first, second = np.mean(means, axis=0)
+    assert center == pytest.approx(source.corrected, abs=0.6)
+    assert first == pytest.approx(pilot[:12, :12].sum() / (2 * 12 * 11), rel=0.02)
+    assert second == pytest.approx(pilot[12:, 12:].sum() / (2 * 9 * 8), rel=0.02)
+    assert np.allclose(d2, d2.T) and not np.diag(d2).any()
+
+    # Without a real difference the detection rate stays near the level of the test
+    rates = []
+    for _ in range(20):
+        source = power._NewSamples(distances(30, 30, 0.0), 30)
+        p = [power._permanova_two_group_fast(source.draw(20, rng), 20, 20, 99, rng)[1] for _ in range(20)]
+        rates.append(np.mean(np.array(p) < 0.05))
+    assert np.mean(rates) < 0.2
+
+    meta_p = tmp_path / "meta.tsv"
+    meta_p.write_text("sample-id\tg\n" + "".join(f"S{i}\t{'ab'[i // 3]}\n" for i in range(6)), encoding="utf-8")
+    names = [f"S{i}" for i in range(6)]
+    dm = np.sqrt(distances(3, 3, 1.0))
+    dm_p = tmp_path / "dm.tsv"
+    dm_p.write_text(
+        "\t".join(["", *names]) + "\n" + "".join("\t".join([s, *map(repr, map(float, r))]) + "\n" for s, r in zip(names, dm)),
+        encoding="utf-8",
+    )
+    ws = Workspace.create(tmp_path / "ws", name="ws")
+    args = {"mode": "permanova", "metadata_path": meta_p, "matrix_path": dm_p, "group_col": "g", "sizes": [3, 5]}
+    res = power.run_power(ws, replicates=10, permutations=39, **args)
+    assert [c["n_per_group"] for c in res["curve"]] == [3, 5]
+    # 19 permutations never give p below 0.05
+    with pytest.raises(power.PowerRefused, match="menor p possível é 0.05"):
+        power.run_power(ws, replicates=10, permutations=19, **args)
+
+
+def test_meta_effect_refuses_a_repeated_study_and_lists_what_was_left_out(tmp_path):
+    ws = Workspace.create(tmp_path / "ws", name="meta")
+    path = tmp_path / "effects.tsv"
+    path.write_text(
+        "feature\tstudy\teffect\tse\nF1\tA\t0.5\t0.1\nF1\tA\t-0.4\t0.1\nF1\tB\t0.3\t0.1\n", encoding="utf-8"
+    )
+    with pytest.raises(meta_effect.MetaEffectRefused, match="F1 em A"):
+        meta_effect.run_meta_effect(ws, effects_table_path=path)
+    path.write_text(
+        "feature\tstudy\teffect\tse\nF1\tA\t0.5\t0.1\nF1\tB\t0.3\t0.1\nF1\tC\t0.2\tNA\n", encoding="utf-8"
+    )
+    res = meta_effect.run_meta_effect(ws, effects_table_path=path)
+    assert res["results"][0]["studies"] == ["A", "B"]
+    assert [(r["feature"], r["study"]) for r in res["study_effects_left_out"]] == [("F1", "C")]

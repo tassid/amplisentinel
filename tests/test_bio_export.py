@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -209,3 +211,33 @@ def test_bio_export_direct_qza_inputs_and_cli_refusals(tmp_path, capsys):
     bad_meta.write_text("sample_id\tgroup\nZ1\tA\nZ2\tB\n", encoding="utf-8")
     with pytest.raises(bio_export.BioExportRefused, match="nenhuma amostra em comum"):
         bio_export.run_bio_export(ws, table_path=qza_tbl, metadata_path=bad_meta)
+
+
+def test_exported_python_loader_keeps_a_sample_called_na(tmp_path: Path) -> None:
+    from amplisentinel.bio_export import _anndata_loader_py
+
+    source = _anndata_loader_py()
+    start = source.index("def labeled(name)")
+    space = {"pd": pd, "base": tmp_path}
+    exec(source[start:source.index("obs = labeled(")], space)  # noqa: S102
+    (tmp_path / "obs.tsv").write_text("sample_id\tage\tgroup\nNA\t31\tcase\n007\t\tNA\n", encoding="utf-8")
+
+    obs = space["labeled"]("obs.tsv")
+
+    assert obs.index.tolist() == ["NA", "007"]
+    assert obs["age"].iloc[0] == 31 and pd.isna(obs["age"].iloc[1])
+    assert pd.isna(obs["group"].iloc[1])
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is not installed")
+def test_exported_r_loader_keeps_a_sample_called_na(tmp_path: Path) -> None:
+    from amplisentinel.bio_export import READ_LABELED_R
+
+    (tmp_path / "obs.tsv").write_text("sample_id\tage\tgroup\nNA\t31\tcase\n007\t\tNA\n", encoding="utf-8")
+    script = tmp_path / "check.R"
+    script.write_text(
+        READ_LABELED_R + 'df <- read_labeled("obs.tsv")\n'
+        'stopifnot(identical(rownames(df), c("NA", "007")), df$age[1] == 31, is.na(df$age[2]), is.na(df$group[2]))\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["Rscript", str(script)], cwd=tmp_path, check=True)

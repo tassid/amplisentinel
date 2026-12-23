@@ -23,8 +23,12 @@ import pandas as pd
 from scipy import stats
 
 from .bio_export import BioExportRefused, _load_counts_or_qza
+from .choices import DECONTAM_PY_BATCH_COMBINE_MODES as BATCH_COMBINE_MODES
+from .choices import DECONTAM_PY_METHODS
+from .choices import DECONTAM_PY_PREV_TEST_MODES as PREV_TEST_MODES
 from .common import (
-    read_tsv,
+    read_labeled_tsv,
+    round_p,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -32,10 +36,6 @@ from .common import (
     write_text_atomic,
 )
 from .workspace import Workspace
-
-DECONTAM_PY_METHODS = ("auto", "frequency", "prevalence", "combined", "minimum", "either", "both")
-BATCH_COMBINE_MODES = ("minimum", "product", "fisher")
-PREV_TEST_MODES = ("decontam_auto", "fisher", "chi2")
 
 _TRUE_TOKENS = {"true", "t", "1", "yes", "y", "control", "neg", "negative", "blank", "ntc"}
 _FALSE_TOKENS = {"false", "f", "0", "no", "n", "sample", "pos", "positive", "true_sample"}
@@ -48,7 +48,7 @@ class DecontamPyRefused(Exception):
 def _load_metadata(path: Path, sample_col: str | None) -> tuple[pd.DataFrame, str]:
     if not path.is_file():
         raise DecontamPyRefused(f"arquivo de metadados não encontrado: {path}")
-    df = read_tsv(path, DecontamPyRefused, dtype=str).fillna("")
+    df = read_labeled_tsv(path, DecontamPyRefused, dtype=str).fillna("")
     if df.empty:
         raise DecontamPyRefused(f"metadados vazios: {path}")
     if sample_col is not None:
@@ -102,28 +102,25 @@ def _parse_neg_mask(series: pd.Series, neg_values: list[str] | None) -> np.ndarr
 
 
 def _fisher_combine(pvals: list[float]) -> float:
-    valid = [p for p in pvals if p is not None and math.isfinite(p)]
-    if not valid:
+    """Fisher's method. Without every p-value there is no combined one, as in `decontam`."""
+    if not pvals or not all(math.isfinite(p) for p in pvals):
         return float("nan")
-    if len(valid) == 1:
-        return float(min(max(valid[0], 0.0), 1.0))
-    stat = -2.0 * sum(math.log(max(min(p, 1.0), 1e-300)) for p in valid)
-    return float(stats.chi2.sf(stat, 2 * len(valid)))
+    stat = -2.0 * sum(math.log(max(min(p, 1.0), 1e-300)) for p in pvals)
+    return float(stats.chi2.sf(stat, 2 * len(pvals)))
 
 
 def _combine_batch_pvals(pvals: list[float], mode: str) -> float:
-    valid = [p for p in pvals if p is not None and math.isfinite(p)]
-    if not valid:
-        return float("nan")
+    """One p-value from the batches, with NaN for a batch where the test is not possible.
+
+    As `decontam`: NaN is left out of `minimum` and `product`, and counts as 0.5 in `fisher`.
+    """
+    valid = [p for p in pvals if math.isfinite(p)]
     if mode == "minimum":
-        return float(min(valid))
+        return float(min(valid)) if valid else float("nan")
     if mode == "product":
-        prod = 1.0
-        for p in valid:
-            prod *= max(min(p, 1.0), 0.0)
-        return float(min(max(prod, 0.0), 1.0))
+        return float(math.prod(valid)) if valid else float("nan")
     if mode == "fisher":
-        return _fisher_combine(valid)
+        return _fisher_combine([p if math.isfinite(p) else 0.5 for p in pvals]) if valid else float("nan")
     raise DecontamPyRefused(f"batch_combine inválido: {mode}")
 
 
@@ -174,7 +171,11 @@ def _frequency_pvalue(freq: np.ndarray, conc: np.ndarray) -> tuple[float, float 
 
 
 def _prevalence_pvalue(freq: np.ndarray, neg: np.ndarray, prev_test: str) -> tuple[float, str]:
-    """Davis et al. (2018) one-sided prevalence test (higher in negative controls)."""
+    """Davis et al. (2018) one-sided prevalence test (higher in negative controls).
+
+    As `decontam`: chi-squared with continuity correction (R `prop.test`), or Fisher's exact test when an
+    expected count is below 5, less half of the probability of the observed table (mid-p).
+    """
     n = int(freq.shape[0])
     n_neg = int(np.sum(neg))
     n_pos = n - n_neg
@@ -200,20 +201,17 @@ def _prevalence_pvalue(freq: np.ndarray, neg: np.ndarray, prev_test: str) -> tup
     use_fisher = prev_test == "fisher" or (prev_test == "decontam_auto" and min_exp < 5.0)
     if use_fisher:
         _, p_val = stats.fisher_exact([[a, b], [c, d]], alternative="greater")
-        return float(p_val), "fisher_exact"
+        observed = float(stats.hypergeom.pmf(a, n, row1, n_neg))
+        return float(p_val) - observed / 2.0, "fisher_exact"
 
     denom = float(row1 * row2 * n_neg * n_pos)
     if denom <= 0.0:
         return float("nan"), "degenerate"
-    chi2_stat = float(n) * float((a * d - b * c) ** 2) / denom
-    prev_neg = a / float(n_neg)
-    prev_pos = b / float(n_pos)
-    if prev_neg > prev_pos:
-        z = math.sqrt(max(chi2_stat, 0.0))
-    elif prev_neg < prev_pos:
-        z = -math.sqrt(max(chi2_stat, 0.0))
-    else:
-        z = 0.0
+    delta = a / float(n_neg) - b / float(n_pos)
+    # |observed - expected| is the same in the four cells; the correction never goes past zero
+    diff = abs(a - row1 * n_neg / float(n))
+    diff -= min(0.5, diff)
+    z = math.copysign(diff * math.sqrt(float(n) ** 3 / denom), delta)
     return float(stats.norm.sf(z)), "pearson_chi2_onesided"
 
 
@@ -439,9 +437,9 @@ def run_decontam_py(
             b_idx = batch_indices[bname]
             sub_f = f_vec[b_idx]
             if needs_conc and active_conc is not None:
-                pf, slp, rho = _frequency_pvalue(sub_f, active_conc[b_idx])
-                if math.isfinite(pf):
-                    batch_p_freq.append(1.0 - pf if not_contaminant else pf)
+                bio = ~active_neg[b_idx]  # the negative controls do not enter the frequency test
+                pf, slp, rho = _frequency_pvalue(sub_f[bio], active_conc[b_idx][bio])
+                batch_p_freq.append(1.0 - pf if not_contaminant else pf)
                 if slp is not None:
                     slopes.append(slp)
                 if rho is not None:
@@ -449,8 +447,7 @@ def run_decontam_py(
             if needs_neg:
                 pp, tname = _prevalence_pvalue(sub_f, active_neg[b_idx], prev_test)
                 prev_tests_used[tname] = prev_tests_used.get(tname, 0) + 1
-                if math.isfinite(pp):
-                    batch_p_prev.append(1.0 - pp if not_contaminant else pp)
+                batch_p_prev.append(1.0 - pp if not_contaminant else pp)
 
         p_freq = _combine_batch_pvals(batch_p_freq, batch_combine) if needs_conc else float("nan")
         p_prev = _combine_batch_pvals(batch_p_prev, batch_combine) if needs_neg else float("nan")
@@ -468,8 +465,7 @@ def run_decontam_py(
             p_score = _fisher_combine([p_freq, p_prev])
             called_hit = math.isfinite(p_score) and (p_score < eff_threshold)
         elif resolved_method == "minimum":
-            cands = [p for p in (p_freq, p_prev) if math.isfinite(p)]
-            p_score = min(cands) if cands else float("nan")
+            p_score = min(p_freq, p_prev) if pf_valid and pp_valid else float("nan")
             called_hit = math.isfinite(p_score) and (p_score < eff_threshold)
         elif resolved_method == "either":
             cands = [p for p in (p_freq, p_prev) if math.isfinite(p)]
@@ -513,9 +509,9 @@ def run_decontam_py(
                 ),
                 "freq_slope_loglog": round(float(np.median(slopes)), 6) if slopes else None,
                 "freq_spearman_r": round(float(np.median(rhos)), 6) if rhos else None,
-                "p_freq": round(p_freq, 8) if pf_valid else None,
-                "p_prev": round(p_prev, 8) if pp_valid else None,
-                "p_score": round(p_score, 8) if math.isfinite(p_score) else None,
+                "p_freq": round_p(p_freq, 8) if pf_valid else None,
+                "p_prev": round_p(p_prev, 8) if pp_valid else None,
+                "p_score": round_p(p_score, 8) if math.isfinite(p_score) else None,
                 "contaminant": is_contam,
                 "not_contaminant": is_not_contam,
             }

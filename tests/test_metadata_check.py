@@ -105,3 +105,37 @@ def test_validate_metadata_refusals(tmp_path):
     meta.write_text("sample\nS1\n", encoding="utf-8")
     with pytest.raises(metadata_check.MetadataRefused):
         metadata_check.run_validate_metadata(ws, metadata_path=meta, mixs_package="unknown-pkg")
+
+
+def test_text_among_numbers_spelling_variants_and_qiime2_reading(tmp_path, capsys):
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    meta = tmp_path / "m.tsv"
+    meta.write_text(
+        "\ufeffsample\tgroup\tph\ttemp\tdepth\tcollection_date\n"
+        "S1\tControl\t7.1\t20\t1e-1\t2025-02-28\n"
+        "S2\tcontrol\t7,5\tNA\t2\t2025-02-30\n"
+        "s2\tTreated\t6.9\t21\t\t2025-03\n",
+        encoding="utf-8",
+    )
+    assert main(["-w", str(ws.root), "validate-metadata", "--metadata", str(meta)]) == 0
+    out = capsys.readouterr().out
+    assert "text_among_numbers [ph]: 2 números e 1 células que não são número: '7,5' (linha 3)" in out
+    assert "values_differ_only_in_case_or_spaces [group]: escritas diferentes do mesmo texto: 'Control' (1), 'control' (1)" in out
+    assert "sample_ids_differ_only_in_case [sample]" in out
+    assert "missing_token_in_numeric_column [temp]" in out
+    assert "invalid_collection_date" in out
+    assert "nome da coluna de amostras 'sample' não aceito; colunas lidas como número: depth" in out
+    res = json.loads((ws.metrics_dir / "metadata_validation.json").read_text(encoding="utf-8"))
+    assert next(i for i in res["issues"] if i["code"] == "invalid_collection_date")["lines"] == [3]
+    assert res["qiime2"]["columns_read_as"] == {
+        "group": "categorical", "ph": "categorical", "temp": "categorical", "depth": "numeric",
+        "collection_date": "categorical",
+    }  # fmt: skip
+
+
+def test_metadata_that_is_not_utf8_is_refused(tmp_path, capsys):
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    meta = tmp_path / "m.tsv"
+    meta.write_bytes("sample-id\tlocal\nS1\tSão Paulo\n".encode("latin-1"))
+    assert main(["-w", str(ws.root), "validate-metadata", "--metadata", str(meta)]) == 2
+    assert "não está em UTF-8" in capsys.readouterr().err

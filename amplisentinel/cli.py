@@ -14,96 +14,190 @@ import json
 import math
 import os
 import sys
+import threading
+from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from . import (
-    __version__,
-    aldex,
-    alpha_lmm,
-    assembly,
-    asv_search,
-    batch_audit,
-    between,
-    bio_export,
-    biomarker_eval,
-    bundle,
-    collapse_taxa,
-    community_types,
-    compositional,
-    confounders,
-    cooccurrence,
-    core_microbiome,
-    da_consensus,
-    deblur,
-    decontam,
-    decontam_py,
-    diff_abund,
-    diversity,
-    doctor,
-    env_gradient,
-    fetch,
-    figures,
-    functional,
-    indval,
-    interop,
-    listen,
-    longitudinal,
-    maaslin,
-    mags,
-    measure,
-    merge,
-    meta_effect,
-    metadata_check,
-    metadata_reconcile,
-    mixs_export,
-    ml,
-    ml_audit,
-    niche_audit,
-    ordination,
-    outlier_audit,
-    pathway_enrich,
-    permdisp,
-    phylo,
-    power,
-    primers,
-    procrustes,
-    publish,
-    qc_profile,
-    rarefaction,
-    reconcile,
-    refdb,
-    region_compat,
-    report,
-    richness_extrap,
-    sensitivity,
-    seq_qc,
-    serve_all,
-    source_track,
-    submission,
-    taxonomy,
-    temporal_dynamics,
-    varpart,
-    workspace_compare,
-)
+from . import __version__, choices
 from . import inventory as inv
 from . import queries as q
 from . import run as run_worker
 from .cli_help import GroupedParser, fill_missing_help
-from .common import input_file_error_message, safe_prefix
+from .common import input_file_error_message, safe_prefix, space_in_folder
 from .ext import ToolError
+from .lazy import LazyModule
+from .nextflow_log import pipeline_errors, pipeline_warnings
 from .runs import ConfigError
-from .state import TransitionError
+from .sample_match import report_match
+from .state import SET_BY_COMMAND, TransitionError
 from .workspace import Workspace, WorkspaceError
+
+if TYPE_CHECKING:
+    from . import (
+        aldex,
+        alpha_lmm,
+        assembly,
+        asv_search,
+        batch_audit,
+        between,
+        bio_export,
+        biomarker_eval,
+        bundle,
+        collapse_taxa,
+        community_types,
+        compositional,
+        confounders,
+        cooccurrence,
+        core_microbiome,
+        da_consensus,
+        deblur,
+        decontam,
+        decontam_py,
+        diff_abund,
+        diversity,
+        doctor,
+        env_gradient,
+        fetch,
+        figures,
+        functional,
+        indval,
+        interop,
+        listen,
+        longitudinal,
+        maaslin,
+        mags,
+        measure,
+        merge,
+        meta_effect,
+        metadata_check,
+        metadata_reconcile,
+        mixs_export,
+        ml,
+        ml_audit,
+        niche_audit,
+        ordination,
+        outlier_audit,
+        pathway_enrich,
+        permdisp,
+        phylo,
+        power,
+        primers,
+        procrustes,
+        publish,
+        qc_profile,
+        rarefaction,
+        reconcile,
+        refdb,
+        region_compat,
+        report,
+        richness_extrap,
+        sensitivity,
+        seq_qc,
+        serve_all,
+        source_track,
+        submission,
+        taxonomy,
+        temporal_dynamics,
+        varpart,
+        workspace_compare,
+    )
+else:
+    # Loaded on first use: the analysis modules bring in pandas, scipy and matplotlib.
+    aldex = LazyModule("aldex")
+    alpha_lmm = LazyModule("alpha_lmm")
+    assembly = LazyModule("assembly")
+    asv_search = LazyModule("asv_search")
+    batch_audit = LazyModule("batch_audit")
+    between = LazyModule("between")
+    bio_export = LazyModule("bio_export")
+    biomarker_eval = LazyModule("biomarker_eval")
+    bundle = LazyModule("bundle")
+    collapse_taxa = LazyModule("collapse_taxa")
+    community_types = LazyModule("community_types")
+    compositional = LazyModule("compositional")
+    confounders = LazyModule("confounders")
+    cooccurrence = LazyModule("cooccurrence")
+    core_microbiome = LazyModule("core_microbiome")
+    da_consensus = LazyModule("da_consensus")
+    deblur = LazyModule("deblur")
+    decontam = LazyModule("decontam")
+    decontam_py = LazyModule("decontam_py")
+    diff_abund = LazyModule("diff_abund")
+    diversity = LazyModule("diversity")
+    doctor = LazyModule("doctor")
+    env_gradient = LazyModule("env_gradient")
+    fetch = LazyModule("fetch")
+    figures = LazyModule("figures")
+    functional = LazyModule("functional")
+    indval = LazyModule("indval")
+    interop = LazyModule("interop")
+    listen = LazyModule("listen")
+    longitudinal = LazyModule("longitudinal")
+    maaslin = LazyModule("maaslin")
+    mags = LazyModule("mags")
+    measure = LazyModule("measure")
+    merge = LazyModule("merge")
+    meta_effect = LazyModule("meta_effect")
+    metadata_check = LazyModule("metadata_check")
+    metadata_reconcile = LazyModule("metadata_reconcile")
+    mixs_export = LazyModule("mixs_export")
+    ml = LazyModule("ml")
+    ml_audit = LazyModule("ml_audit")
+    niche_audit = LazyModule("niche_audit")
+    ordination = LazyModule("ordination")
+    outlier_audit = LazyModule("outlier_audit")
+    pathway_enrich = LazyModule("pathway_enrich")
+    permdisp = LazyModule("permdisp")
+    phylo = LazyModule("phylo")
+    power = LazyModule("power")
+    primers = LazyModule("primers")
+    procrustes = LazyModule("procrustes")
+    publish = LazyModule("publish")
+    qc_profile = LazyModule("qc_profile")
+    rarefaction = LazyModule("rarefaction")
+    reconcile = LazyModule("reconcile")
+    refdb = LazyModule("refdb")
+    region_compat = LazyModule("region_compat")
+    report = LazyModule("report")
+    richness_extrap = LazyModule("richness_extrap")
+    sensitivity = LazyModule("sensitivity")
+    seq_qc = LazyModule("seq_qc")
+    serve_all = LazyModule("serve_all")
+    source_track = LazyModule("source_track")
+    submission = LazyModule("submission")
+    taxonomy = LazyModule("taxonomy")
+    temporal_dynamics = LazyModule("temporal_dynamics")
+    varpart = LazyModule("varpart")
+    workspace_compare = LazyModule("workspace_compare")
 
 
 def _ws(args) -> Workspace:
     return Workspace.open(args.workspace)
 
 
+def _plain(value: Any) -> str:
+    """A list, a count per name or an absent value in words, not in Python notation."""
+    if value is None:
+        return "não definido"
+    if isinstance(value, dict):
+        return ", ".join(f"{k}: {_plain(v)}" for k, v in value.items()) or "nenhum"
+    if isinstance(value, (list, tuple, set)):
+        return ", ".join(_plain(v) for v in value) or "nenhum"
+    return str(value)
+
+
+def _print_space_notice(ws: Workspace) -> None:
+    notice = space_in_folder(ws.root)
+    if notice:
+        print(f"aviso: {notice}")
+
+
 def cmd_new(args) -> int:
     ws = Workspace.create(args.path, args.name, args.title)
     ws.ledger.append("workspace_created", {"name": ws.name, "version": __version__})
     print(f"workspace criado: {ws.root}")
+    _print_space_notice(ws)
     return 0
 
 
@@ -114,6 +208,7 @@ def cmd_init(args) -> int:
     print(f"workspace: {ws.name}")
     print(f"corridas registradas: {len(new)}")
     print(f"ledger: {ws.ledger.path}")
+    _print_space_notice(ws)
     return 0
 
 
@@ -157,6 +252,13 @@ def cmd_steps(args) -> int:
 
 def cmd_move(args) -> int:
     ws = _ws(args)
+    command = SET_BY_COMMAND.get(args.to.upper())
+    if command:
+        print(
+            f"recusado: {args.to.upper()} só é definido por `amplisentinel {command} {args.run}`, que confere os hashes",
+            file=sys.stderr,
+        )
+        return 2
     try:
         ws.state.move(args.run, args.to.upper(), args.justification)
     except TransitionError as exc:
@@ -185,7 +287,7 @@ def cmd_inventory(args) -> int:
         print(f"{path}  sha256={digest[:16]}")
     if args.drive:
         rec = reconcile.build(ws)
-        print(f"reconciliação (Drive {reconcile.DRIVE_REMOTE}, sem download):")
+        print("reconciliação com o Google Drive (sem download):")
         print(f"arquivos FASTQ esperados: {rec['files']}")
         print(f"presentes no Drive: {rec['present_in_drive']}")
         print(f"MD5 iguais ao ENA: {rec['equal']}")
@@ -218,6 +320,7 @@ def cmd_fetch(args) -> int:
         log = f"  log: {p['log']['path']}" if p.get("log") else ""
         print(f"  {where}: {p['reason']}{log}")
     print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
+    _print_space_notice(ws)
     return 0 if res["state"] == "MD5_OK" else 1
 
 
@@ -230,6 +333,8 @@ def cmd_run(args) -> int:
             print(f"recusado: {exc}", file=sys.stderr)
             return 2
         print(f"{ws.name}/{res['run']} ({res['experiment_id']}) -> {res['status']}")
+        if res.get("paired"):
+            print("leituras usadas: só as forward (R1); o Deblur do QIIME 2 não usa as reverse")
         if res.get("error_log"):
             print(f"erro literal: {res['error_log']['path']}  sha256={res['error_log']['sha256'][:16]}")
         print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
@@ -250,6 +355,20 @@ def cmd_run(args) -> int:
     if res.get("error_log"):
         print(f"erro literal: {res['error_log']['path']}  sha256={res['error_log']['sha256'][:16]}")
     print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
+    from . import steps
+
+    run_dir = ws.root / "runs" / res["run"]
+    if res["state"] == "BLOCKED":
+        print(f"espaço livre no disco quando parou: {res['disk_free_bytes'] / 1e9:.1f} GB")
+        failures = pipeline_errors(run_dir)
+        if failures["messages"]:
+            print(f"{steps.ERRORS_TITLE}:")
+            print("\n".join(steps.warning_lines(failures["messages"], "  ")))
+            print(f"{failures['source']['path']}  sha256={failures['source']['sha256'][:16]}")
+    messages = pipeline_warnings(run_dir)["messages"]
+    if messages:
+        print(f"{steps.WARNINGS_TITLE}:")
+        print("\n".join(steps.warning_lines(messages, "  ")))
     return 0 if res["state"] == "PROCESSING" else 1
 
 
@@ -359,7 +478,11 @@ def cmd_serve_all(args) -> int:
 
 def cmd_launchd(args) -> int:
     ws = _ws(args)
-    plist = serve_all.render_launchd_plist(ws, port=args.port, amplisentinel_bin=args.amplisentinel_bin)
+    program = serve_all.program_path(args.amplisentinel_bin)
+    if args.service == "watch":
+        plist = serve_all.render_watch_plist(ws, amplisentinel_bin=program)
+    else:
+        plist = serve_all.render_launchd_plist(ws, port=args.port, amplisentinel_bin=program)
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -380,6 +503,47 @@ def cmd_report(args) -> int:
 
 def cmd_listen(args) -> int:
     return listen.serve(_ws(args), port=args.port, default_run=args.run)
+
+
+def cmd_watch(args) -> int:
+    from . import watch, watch_files
+
+    ws = _ws(args)
+    if args.run and not args.add:
+        print("recusado: --run só vale junto com --add", file=sys.stderr)
+        return 2
+    if args.add or args.remove:
+        cfg = watch_files.add_folder(ws, args.add, args.run) if args.add else watch_files.remove_folder(ws, args.remove)
+        print(f"pastas vigiadas: {len(cfg.folders)}")
+        for f in cfg.folders:
+            print(f"  {f.path}" + (f"  corrida {f.run}" if f.run else ""))
+        return 0
+    if args.show or args.json:
+        data = watch.watch_report(ws)
+        print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else watch.render_report(data))
+        return 0
+    if args.interval is not None:
+        watch_files.check_interval(args.interval)
+    if not watch_files.load_config(ws).folders:
+        print("recusado: nenhuma pasta indicada. Para indicar: amplisentinel watch --add <PASTA>", file=sys.stderr)
+        return 2
+
+    def say(text: str) -> None:
+        print(f"{datetime.now().strftime('%H:%M:%S')}  {text}", flush=True)
+
+    try:
+        if args.once:
+            watch.look_once(ws, act=not args.list_only, say=say)
+            print(watch.render_report(watch.watch_report(ws)))
+            return 0
+        print(f"vigiando {ws.name}  (Ctrl+C para parar)", flush=True)
+        watch.keep_watching(ws, threading.Event(), act=not args.list_only, interval=args.interval, say=say)
+    except watch.AlreadyWatching as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("vigia parado")
+    return 0
 
 
 def cmd_measure(args) -> int:
@@ -438,6 +602,12 @@ def cmd_measure(args) -> int:
         print(f"  {v['metric']}: {v['value']} ({v['result']} {v['rule']})")
     for ref in res["rules_without_metric"]:
         print(f"  regra {ref}: nenhuma métrica com esse nome nesta corrida")
+    for note in res["not_read"]:
+        print(f"  {note}")
+    left_out = (res["samples_sent"] or {}).get("without_numbers") or []
+    if left_out:
+        print(f"amostras enviadas ao pipeline e sem números em DADA2_stats.tsv: {len(left_out)} de "
+              f"{res['samples_sent']['sent']} ({', '.join(left_out)})")
     print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
     return 0 if res["state"] == "MEASURED" else 1
 
@@ -493,6 +663,8 @@ def cmd_decontam(args) -> int:
     print(f"{ws.name}/{res['run']} -> {res['state']} (decontam: {res['status']})")
     if res["status"] == "COMPLETED":
         print(f"ASVs marcados: {len(res['flagged_asvs'])}")
+        if res["controls_not_in_table"]:
+            print(f"controles negativos que não estão na tabela: {', '.join(res['controls_not_in_table'])}")
         print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
         return 0
     print(f"motivo: {res.get('reason')}")
@@ -509,6 +681,12 @@ def cmd_publish(args) -> int:
     print(f"{ws.name}/{res['run']} -> {res['state']}")
     if res["state"] == "PUBLISHED":
         print(f"arquivos publicados: {res['files']}  destino: {res['remote_root']}")
+        if res["results_not_sent"]:
+            print(
+                f"arquivos de results/ não enviados: {res['results_not_sent']} (continuam neste computador; "
+                "`publish`, em `pipeline` de config/runs.yaml, define quais são enviados)"
+            )
+        print("DVC: registrado" if res["dvc"] else "DVC: não usado (esta pasta não está em um repositório DVC)")
         print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
         return 0
     if res.get("error_log"):
@@ -543,6 +721,10 @@ def cmd_merge(args) -> int:
         print(f"  {r}: fora do merge ({name})")
     if res.get("strategy"):
         print(f"estratégia: {res['strategy']}")
+    if res["status"] != "COMPLETED":
+        print(f"motivo: {res.get('reason') or 'regiões diferentes; registre a decisão com `amplisentinel decide merge`'}")
+    if res.get("error_log"):
+        print(f"erro literal: {res['error_log']['path']}  sha256={res['error_log']['sha256'][:16]}")
     if res.get("manifest"):
         print(f"{res['manifest']['path']}  sha256={res['manifest']['sha256'][:16]}")
     return 0 if res["status"] == "COMPLETED" else 1
@@ -609,7 +791,7 @@ def cmd_permdisp(args) -> int:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     print(
-        f"permdisp ({res['group_col']}  center={res['center']}  strata={res['strata_col']}): "
+        f"permdisp ({res['group_col']}  center={res['center']}  strata={_plain(res['strata_col'])}): "
         f"F={res['F_statistic']}  p={res['p_value']}  permutations={res['permutations']}  seed={res['seed']}"
     )
     for grp, st in res["groups"].items():
@@ -703,8 +885,17 @@ def cmd_validate_metadata(args) -> int:
         f"metadados: linhas={res['rows']}  colunas={res['columns_count']}  "
         f"pacote={res['mixs_package']}  achados={res['issues_count']}"
     )
-    for code, cnt in sorted(res["issue_counts_by_code"].items()):
-        print(f"  {code}: {cnt}")
+    for issue in res["issues"][:30]:
+        where = f" [{issue['column']}]" if issue["column"] else ""
+        print(f"  {issue['code']}{where}: {issue['detail']}")
+    if len(res["issues"]) > 30:
+        print(f"  ... e mais {len(res['issues']) - 30}, todos no arquivo JSON")
+    accepted = "aceito" if res["qiime2"]["id_column_accepted"] else "não aceito"
+    numeric = [c for c, kind in res["qiime2"]["columns_read_as"].items() if kind == "numeric"]
+    print(
+        f"  QIIME 2: nome da coluna de amostras '{res['id_column']}' {accepted}; "
+        f"colunas lidas como número: {', '.join(numeric) or 'nenhuma'}"
+    )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     if args.strict and res["issues_count"] > 0:
         return 1
@@ -743,6 +934,12 @@ def cmd_confounders(args) -> int:
     return 0
 
 
+def _print_by_position(features: int) -> None:
+    if features:
+        order = ", ".join(f"{i}º {rank}" for i, rank in enumerate(choices.TAXONOMY_RANKS, 1))
+        print(f"  {features} linhas sem prefixo (como g__): o nível foi lido pela posição ({order})")
+
+
 def cmd_taxonomy_check(args) -> int:
     ws = _ws(args)
     try:
@@ -766,6 +963,9 @@ def cmd_taxonomy_check(args) -> int:
         f"  organelas/domínios: bacteria={org['bacteria']}  archaea={org['archaea']}  "
         f"eukaryota={org['eukaryota']}  mitochondria={org['mitochondria']}  chloroplast={org['chloroplast']}"
     )
+    if res["ranks_without_column"]:
+        print(f"  níveis sem coluna nesta tabela: {', '.join(res['ranks_without_column'])}")
+    _print_by_position(res["features_ranked_by_position"])
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -779,8 +979,8 @@ def cmd_region_compat(args) -> int:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     print(
-        f"corridas={res['runs_checked']}  marcadores={res['distinct_markers']}  "
-        f"regiões={res['distinct_regions']}"
+        f"corridas={res['runs_checked']}  marcadores: {_plain(res['distinct_markers'])}  "
+        f"regiões: {_plain(res['distinct_regions'])}"
     )
     gi = res["global_16s_intersection"]
     if gi:
@@ -816,7 +1016,7 @@ def cmd_refdb(args) -> int:
             res = refdb.verify_refdbs(ws, name=args.name)
             print(f"refdb verificado: {res['ok_count']}/{res['checked']} íntegros")
             if res["multi_version_types"]:
-                print(f"múltiplas versões por tipo: {res['multi_version_types']}")
+                print(f"múltiplas versões por tipo: {_plain(res['multi_version_types'])}")
             print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
             return 0 if res["all_ok"] else 1
         reg = refdb.load_registry(ws)
@@ -949,8 +1149,8 @@ def cmd_rarefaction_curve(args) -> int:
     for ds in res["depth_summary"]:
         print(
             f"  depth={ds['depth']}: mantidas={ds['samples_retained']}/{res['samples_total']}  "
-            f"obs_med={ds['observed_median']}  goods_med={ds['goods_coverage_median']}  "
-            f"slope_1k={ds['slope_observed_per_1k_reads']}"
+            f"obs_med={ds['observed_median']}  goods_med={_plain(ds['goods_coverage_median'])}  "
+            f"slope_1k={_plain(ds['slope_observed_per_1k_reads'])}"
         )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
@@ -1006,6 +1206,12 @@ def cmd_meta_effect(args) -> int:
         f"features={res['features_tested']}  q<0.05={res['features_q_below_0_05']}  "
         f"I2_med={res['I2_median_pct']}%"
     )
+    if res["study_effects_left_out_count"]:
+        first = res["study_effects_left_out"][0]
+        print(
+            f"pares feature e estudo fora da conta: {res['study_effects_left_out_count']}  "
+            f"(ex.: {first['feature']} em {first['study']}: {first['reason']})"
+        )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -1155,6 +1361,14 @@ def cmd_mixs_export(args) -> int:
         f"mixs-export ({res['package']}  rascunho local, submitted=False): "
         f"amostras={res['samples_count']}  celulas_obrigatorias_ausentes={res['required_missing_cells_total']}"
     )
+    for row in res["checklist"]:
+        if row["invalid_format_count"] or (row["required_by_package"] and row["missing_count"]):
+            print(f"  {row['field']}: ausentes={row['missing_count']}  fora do formato={row['invalid_format_count']}")
+    for sid, names in list(res["samples_with_several_files"].items())[:10]:
+        print(f"  {sid}: mais de um arquivo por par, nenhum gravado: {', '.join(names)}")
+    if res["fastq_files_without_sample"]:
+        print(f"  FASTQ sem amostra na planilha: {', '.join(res['fastq_files_without_sample'][:10])}")
+    _print_library(res)
     print(f"biosample: {res['artifacts']['biosample_tsv']['path']}")
     print(f"sra:       {res['artifacts']['sra_metadata_tsv']['path']}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
@@ -1201,6 +1415,7 @@ def cmd_diff_abund(args) -> int:
             reference=args.reference,
             target_level=args.target_level,
             covariates=covs,
+            categorical_covariates=[c.strip() for c in (args.categorical_covariates or "").split(",") if c.strip()],
             method=args.method,
             min_prevalence=args.min_prevalence,
             pseudocount=args.pseudocount,
@@ -1226,6 +1441,8 @@ def cmd_diff_abund(args) -> int:
         f"abaixo_alpha={res['features_below_alpha']} (up={res['features_up_below_alpha']}  "
         f"down={res['features_down_below_alpha']})  struc_zero={res['structural_zero_count']}"
     )
+    if res.get("covariate_types"):
+        print("covariáveis: " + "  ".join(f"{c}={kind}" for c, kind in res["covariate_types"].items()))
     print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
     for mg_name, mg_ref in sorted((res.get("multigroup_tables") or {}).items()):
         print(f"multigrupo[{mg_name}]: {mg_ref['path']}  sha256={mg_ref['sha256'][:16]}")
@@ -1295,6 +1512,7 @@ def cmd_maaslin(args) -> int:
             normalization=args.normalization,
             transform=args.transform,
             pseudocount=args.pseudocount,
+            log_zero_floor=args.log_zero_floor,
             min_prevalence=args.min_prevalence,
             min_abundance=args.min_abundance,
             min_variance=args.min_variance,
@@ -1332,24 +1550,33 @@ def cmd_da_consensus(args) -> int:
             print("recusado: nome de método vazio em --method", file=sys.stderr)
             return 2
         method_tables[mname] = Path(mpath.strip())
+    rows: dict[str, list[tuple[str, str]]] = {}
+    for spec in args.rows or []:
+        mname, colon, rest = spec.partition(":")
+        col, eq, value = rest.partition("=")
+        if not (colon and eq and mname.strip() and col.strip()):
+            print(f"recusado: --rows espera formato método:coluna=valor (recebido: {spec})", file=sys.stderr)
+            return 2
+        rows.setdefault(mname.strip(), []).append((col.strip(), value.strip()))
     try:
         res = da_consensus.run_da_consensus(
             ws,
             method_tables=method_tables,
             alpha=args.alpha,
             require_same_direction=not args.ignore_direction,
+            rows=rows,
         )
     except da_consensus.ConsensusRefused as exc:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     print(
-        f"da-consensus (métodos={res['methods']}  alpha={res['alpha']}): "
+        f"da-consensus (métodos: {_plain(res['methods'])}  alpha={res['alpha']}): "
         f"união={res['features_union']}  concordância_total={res['all_methods_agree_count']}"
     )
     for pw in res["pairwise_overlap"]:
         print(
             f"  {pw['method_a']} x {pw['method_b']}: inter={pw['intersection']}  "
-            f"jaccard={pw['jaccard']}  mesmo_sinal={pw['same_direction_in_intersection']}"
+            f"jaccard={'não definido' if pw['jaccard'] is None else pw['jaccard']}  mesmo_sinal={pw['same_direction_in_intersection']}"
         )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
@@ -1374,9 +1601,9 @@ def cmd_indval(args) -> int:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     print(
-        f"indval ({res['group_col']}  strata={res['strata_col']}  seed={res['seed']}): "
+        f"indval ({res['group_col']}  strata={_plain(res['strata_col'])}  seed={res['seed']}): "
         f"testados={res['taxa_tested']}  abaixo_alpha={res['features_below_alpha']}  "
-        f"por_grupo={res['features_below_alpha_by_group']}"
+        f"por grupo: {_plain(res['features_below_alpha_by_group'])}"
     )
     print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
@@ -1496,6 +1723,9 @@ def cmd_bundle(args) -> int:
         f"raw_excluidos={res['excluded_raw_files_count']}  "
         f"citacoes={len(res['citations_keys'])}  ledger_ok={res['ledger_verified']}"
     )
+    if res["files_with_home_folder_path_count"]:
+        print(f"  {res['files_with_home_folder_path_count']} arquivos do pacote trazem escrito o caminho da sua pasta "
+              f"de usuário ({Path.home()}); a lista está no JSON abaixo")
     print(f"zip: {res['bundle']['path']}  sha256={res['bundle']['sha256'][:16]}  bytes={res['bundle']['bytes']}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
@@ -1524,6 +1754,11 @@ def cmd_db_rda(args) -> int:
         f"db-rda (n={res['samples_used']}  perms={res['permutations']}  seed={res['seed']}): "
         f"R2={res['R2']}  R2_adj={res['R2_adjusted']}  F={res['F_statistic']}  p={res['p_value']}"
     )
+    if res["condition"]:
+        print(
+            f"  R2 sobre o que resta depois de {', '.join(res['condition'])}; "
+            f"sobre o total (como no vegan): R2={res['R2_of_total']}  R2_adj={res['R2_of_total_adjusted']}"
+        )
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -1710,6 +1945,7 @@ def cmd_collapse_taxa(args) -> int:
         f"features_in={res['features_before']}  taxa_out={res['taxa_after']}  "
         f"unclassified_reads_pct={res['unclassified_reads_pct']}%"
     )
+    _print_by_position(res["features_ranked_by_position"])
     print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
     return 0
 
@@ -1740,7 +1976,7 @@ def cmd_core_microbiome(args) -> int:
     print(
         f"core-microbiome (prev>={pc['prevalence_threshold']}  det{pc['detection_operator']}{pc['detection_threshold']}): "
         f"core={pc['core_taxa_count']}/{res['features_total']} ({pc['core_read_mass_pct']}% leituras)  "
-        f"sloan_m={sn.get('migration_rate_m')}  sloan_R2={sn.get('r2_neutral')}"
+        f"sloan_m={_plain(sn.get('migration_rate_m'))}  sloan_R2={_plain(sn.get('r2_neutral'))}"
     )
     print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
     return 0
@@ -1882,6 +2118,8 @@ def cmd_pathway_enrich(args) -> int:
         f"ora_q<={res['q_threshold']}={res['ora_pathways_q_le_threshold']}  "
         f"rank_q<={res['q_threshold']}={res['rank_pathways_q_le_threshold']}"
     )
+    if res["features_without_q_value"]:
+        print(f"features sem q-valor, fora da comparação ORA: {res['features_without_q_value']}")
     print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
     return 0
 
@@ -1900,6 +2138,7 @@ def cmd_assembly(args) -> int:
             beta_nti_cutoff=args.beta_nti_cutoff,
             rc_cutoff=args.rc_cutoff,
             prune_missing=args.prune_missing,
+            midpoint_root=args.midpoint_root,
             seed=args.seed,
             samples_as_rows=args.samples_as_rows,
             prefix=args.prefix,
@@ -2026,6 +2265,14 @@ def cmd_niche_audit(args) -> int:
         f"beta_SNE_med={sor['nestedness_or_gradient']['median']}  "
         f"levins_BA_med={res['levins_breadth']['BA_summary']['median']}  seed={res['seed']})"
     )
+    func = res["functional_redundancy"]
+    if func:
+        for key, words in (
+            ("samples_not_in_functional_table", "amostras sem coluna na tabela funcional"),
+            ("samples_with_zero_functional_total", "amostras com soma funcional zero"),
+        ):
+            if func[key]:
+                print(f"{words}, fora da comparação funcional: {len(func[key])} ({', '.join(func[key][:10])})")
     print(f"{res['artifacts']['json']['path']}  sha256={res['artifacts']['json']['sha256'][:16]}")
     return 0
 
@@ -2208,6 +2455,11 @@ def cmd_mags(args) -> int:
         f"mags: total={res['mags_total']}  high={t['high']}  high_comp_only={t['high_completeness_only']}  "
         f"medium={t['medium']}  low={t['low']}  contaminated={t['contaminated']}"
     )
+    for table, missing in res["genomes_not_in_table"].items():
+        if missing:
+            print(f"genomas do CheckM2 ausentes em {table}: {len(missing)} ({', '.join(missing[:5])})")
+    if res["genomes_without_gtdb_name"]:
+        print(f"genomas sem classificação na tabela do GTDB-Tk: {res['genomes_without_gtdb_name']}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -2297,8 +2549,10 @@ def cmd_folds(args) -> int:
     for f in res["folds"]:
         print(
             f"fold {f['fold']} ({f['test_project']}): "
-            f"train={f['train_class_counts']}  test={f['test_class_counts']}"
+            f"treino: {_plain(f['train_class_counts'])}  teste: {_plain(f['test_class_counts'])}"
         )
+    if res["dropped_samples"]:
+        print(f"amostras fora por falta de {args.study_col} ou {args.target_col}: {len(res['dropped_samples'])}")
     print(f"{res['folds_file']['path']}  sha256={res['folds_file']['sha256'][:16]}")
     return 0
 
@@ -2318,6 +2572,10 @@ def cmd_train(args) -> int:
         f"seed={res['seed']}  qza_uuid={res['source_qza_uuid']}  "
         f"lopo_acc={res['metrics']['lopo_accuracy_mean']:.4f}"
     )
+    if res["samples_without_features"]:
+        print(f"amostras dos folds ausentes da tabela exportada: {len(res['samples_without_features'])}")
+    for f in res["folds_not_evaluated"]:
+        print(f"fold {f['fold']} ({f['test_project']}) não avaliado: sem amostras de treino ou de teste na tabela")
     print(f"shap: {res['artifacts']['shap_values']['path']}  sha256={res['artifacts']['shap_values']['sha256'][:16]}")
     return 0
 
@@ -2329,6 +2587,13 @@ def _print_figure_result(res: dict) -> None:
         f"figure {res['figure_type']} ({res['prefix']}  palette={res['palette']}  "
         f"dpi={res['dpi']}  seed={res['seed']}): {'  '.join(parts)}"
     )
+    summary = res.get("summary") or {}
+    left_out = summary.get("samples_without_metadata") or []
+    if left_out:
+        shown = ", ".join(left_out[:10]) + (", ..." if len(left_out) > 10 else "")
+        print(f"  fora da figura, sem linha nos metadados: {len(left_out)} ({shown})")
+    if summary.get("nodes_total", 0) > summary.get("nodes_plotted", 0):
+        print(f"  nós desenhados: {summary['nodes_plotted']} de {summary['nodes_total']} (--max-nodes)")
     for k, v in sorted(arts.items()):
         print(f"  {k}: {v['path']}  sha256={v['sha256'][:16]}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
@@ -2555,6 +2820,15 @@ def cmd_figure_richness(args) -> int:
     return 0
 
 
+def _print_library(res: dict) -> None:
+    """What the drafts say about the sequencing, since most of it comes from option defaults."""
+    print(
+        f"  gravado nos rascunhos: plataforma={res['platform']}  aparelho={res['instrument'] or '(em branco)'}  "
+        f"biblioteca={res['library_strategy']}/{res['library_source']}/{res['library_selection']}"
+        + (f"  estudo={res['study_accession'] or '(em branco)'}" if "study_accession" in res else "")
+    )
+
+
 def cmd_submission_prep(args) -> int:
     ws = _ws(args)
     try:
@@ -2584,6 +2858,20 @@ def cmd_submission_prep(args) -> int:
         f"amostras={sm['samples_count']}  fastqs={sm['fastq_files_checksummed']}  "
         f"pendências={sm['total_issues_count']}  (local apenas, não submetido)"
     )
+    for issue in res["issues"][:30]:
+        value = f": {issue['value']}" if issue["value"] else ""
+        print(f"  {issue['sample_name'] or '(várias)'} [{issue['field']}] {issue['check_code']}{value}")
+    if len(res["issues"]) > 30:
+        print(f"  ... e mais {len(res['issues']) - 30}, todas em {res['artifacts']['compliance_checklist']['path']}")
+    if sm["orphan_fastq_files"]:
+        print(f"  FASTQ sem amostra na planilha: {', '.join(sm['orphan_fastq_files'][:10])}"
+              + (f" e mais {sm['orphan_fastq_count'] - 10}" if sm["orphan_fastq_count"] > 10 else ""))
+    if sm["declared_missing_by_field"]:
+        print("  ausência declarada (termos INSDC): "
+              + ", ".join(f"{field}={n}" for field, n in sm["declared_missing_by_field"].items()))
+    if sm["webin_manifests_not_from_this_run"]:
+        print(f"  manifestos de outra preparação na mesma pasta: {', '.join(sm['webin_manifests_not_from_this_run'][:10])}")
+    _print_library(res)
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -2604,6 +2892,7 @@ def cmd_submission_verify(args) -> int:
     print(
         f"submission-verify: integrity_ok={res['integrity_ok']}  "
         f"artefatos={res['artifacts_checked']} (divergências={res['artifact_mismatches']})  "
+        f"manifestos={res['webin_manifests_checked']} (divergências={res['webin_manifest_mismatches']})  "
         f"fastqs={res['fastqs_checked']} (ausentes={res['fastqs_missing']}  "
         f"divergências={res['fastq_checksum_mismatches']}  corrompidos={res['fastq_corrupt_count']})"
     )
@@ -2690,7 +2979,8 @@ def cmd_ui(args) -> int:
     from . import ui
 
     ws = _ws(args)
-    ui.serve(ws, port=args.port, open_browser=not args.no_browser, with_listener=not args.no_listen)
+    ui.serve(ws, port=args.port, open_browser=not args.no_browser, with_listener=not args.no_listen,
+             with_watch=not args.no_watch)
     return 0
 
 
@@ -2775,6 +3065,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="porta local (padrão: run.weblog_port ou 8765)")
     s.add_argument("--run", default=None, help="nome da corrida quando não estiver nos parâmetros do evento")
     s.set_defaults(func=cmd_listen)
+
+    s = sub.add_parser("watch", help="vigia as pastas que você indicou: lista o que chega, confere arquivos e coleta números")
+    s.add_argument("--add", metavar="PASTA", help="passa a vigiar uma pasta")
+    s.add_argument("--run", help="com --add: a corrida a que os arquivos da pasta pertencem")
+    s.add_argument("--remove", metavar="PASTA", help="deixa de vigiar uma pasta; a pasta continua como está")
+    s.add_argument("--show", action="store_true", help="mostra o que o vigia já registrou, sem olhar as pastas")
+    s.add_argument("--json", action="store_true", help="como --show, em JSON")
+    s.add_argument("--once", action="store_true", help="olha uma vez e termina")
+    s.add_argument("--list-only", action="store_true", help="só lista os arquivos; não confere nem coleta números")
+    s.add_argument("--interval", type=int, help="segundos entre uma olhada e outra (padrão: 60)")
+    s.set_defaults(func=cmd_watch)
 
     s = sub.add_parser("measure", help="extrai métricas dos resultados e compara com config/rules.yaml")
     s.add_argument("run", nargs="?", default=None)
@@ -2889,7 +3190,7 @@ def build_parser() -> argparse.ArgumentParser:
     sr = rsub.add_parser("register", help="registra um arquivo de banco de referência com checksum")
     sr.add_argument("--name", required=True)
     sr.add_argument("--path", required=True)
-    sr.add_argument("--db-type", choices=list(refdb.DB_TYPES), required=True)
+    sr.add_argument("--db-type", choices=list(choices.REFDB_DB_TYPES), required=True)
     sr.add_argument("--version", required=True)
     sr.add_argument("--marker", default=None)
     sr.add_argument("--expected-md5", default=None)
@@ -2966,7 +3267,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_meta_effect)
 
     s = sub.add_parser("power", help="curva de poder estatístico por bootstrap determinístico (alpha ou permanova)")
-    s.add_argument("--mode", choices=list(power.POWER_MODES), required=True)
+    s.add_argument("--mode", choices=list(choices.POWER_MODES), required=True)
     s.add_argument("--metadata", required=True)
     s.add_argument("--group-col", default="diagnosis")
     s.add_argument("--sizes", required=True, help="tamanhos por grupo separados por vírgula (ex.: 5,10,20,30)")
@@ -2975,10 +3276,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--alpha-table", default=None)
     s.add_argument("--alpha-metric", default="shannon_mean")
-    s.add_argument("--alpha-test", choices=list(power.ALPHA_TESTS), default="mannwhitney")
+    s.add_argument("--alpha-test", choices=list(choices.POWER_ALPHA_TESTS), default="mannwhitney")
     s.add_argument("--table", default=None)
     s.add_argument("--matrix", default=None)
-    s.add_argument("--beta-metric", choices=list(diversity.BETA_METRICS), default="braycurtis")
+    s.add_argument("--beta-metric", choices=list(choices.DIVERSITY_BETA_METRICS), default="braycurtis")
     s.add_argument("--permutations", type=int, default=99)
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_power)
@@ -3004,7 +3305,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("mixs-export", help="gera rascunhos locais BioSample/SRA (MIxS/MIMARKS) e checklist; nunca submete")
     s.add_argument("--metadata", required=True)
-    s.add_argument("--package", choices=list(mixs_export.MIXS_PACKAGES), default="mimarks-survey")
+    s.add_argument("--package", choices=list(choices.MIXS_EXPORT_PACKAGE_NAMES), default="mimarks-survey")
     s.add_argument("--organism", default=None)
     s.add_argument("--platform", default="ILLUMINA")
     s.add_argument("--instrument", default="")
@@ -3026,7 +3327,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("beta", help="matrizes de diversidade beta (Bray-Curtis, Jaccard, Sørensen, Aitchison) e PCoA")
     s.add_argument("--table", required=True)
-    s.add_argument("--metric", choices=list(diversity.BETA_METRICS), default="braycurtis")
+    s.add_argument("--metric", choices=list(choices.DIVERSITY_BETA_METRICS), default="braycurtis")
     s.add_argument("--depth", type=int, default=0, help="profundidade de rarefação avgdist (0 = sem rarefação)")
     s.add_argument("--iterations", type=int, default=10)
     s.add_argument("--pseudocount", type=float, default=0.5, help="pseudo-contagem para Aitchison")
@@ -3041,7 +3342,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reference", default=None, help="nível de referência explícito para o contraste")
     s.add_argument("--target-level", default=None, help="nível alvo comparado contra a referência")
     s.add_argument("--covariates", default=None, help="covariáveis separadas por vírgula para fórmula ANCOM-BC (ex.: study)")
-    s.add_argument("--method", choices=list(diff_abund.DA_METHODS), default="ancombc")
+    s.add_argument("--categorical-covariates", default=None, help="covariáveis com códigos numéricos tratadas como categorias (ex.: lote 1, 2, 3)")
+    s.add_argument("--method", choices=list(choices.DIFF_ABUND_DA_METHODS), default="ancombc")
     s.add_argument("--min-prevalence", type=float, default=0.0)
     s.add_argument("--pseudocount", type=float, default=1.0)
     s.add_argument("--alpha", type=float, default=0.05)
@@ -3064,13 +3366,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--group-col", default="diagnosis")
     s.add_argument("--reference", default=None)
     s.add_argument("--target-level", default=None)
-    s.add_argument("--denom", choices=list(aldex.DENOM_METHODS), default="all")
+    s.add_argument("--denom", choices=list(choices.ALDEX_DENOM_METHODS), default="all")
     s.add_argument("--mc-samples", type=int, default=128)
     s.add_argument("--dirichlet-prior", type=float, default=0.5)
     s.add_argument("--min-prevalence", type=float, default=0.0)
     s.add_argument("--min-total-reads", type=float, default=0.0)
     s.add_argument("--alpha", type=float, default=0.05)
-    s.add_argument("--primary-test", choices=list(aldex.PRIMARY_TESTS), default="welch")
+    s.add_argument("--primary-test", choices=list(choices.ALDEX_PRIMARY_TESTS), default="welch")
     s.add_argument("--kw", action="store_true")
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--samples-as-rows", action="store_true")
@@ -3083,8 +3385,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--metadata", required=True)
     s.add_argument("--fixed-effects", required=True)
     s.add_argument("--random-effect", default=None)
-    s.add_argument("--normalization", choices=list(maaslin.NORMALIZATIONS), default="tss")
-    s.add_argument("--transform", choices=list(maaslin.TRANSFORMS), default="log")
+    s.add_argument("--normalization", choices=list(choices.MAASLIN_NORMALIZATIONS), default="tss")
+    s.add_argument("--transform", choices=list(choices.MAASLIN_TRANSFORMS), default="log")
+    s.add_argument("--log-zero-floor", choices=list(choices.MAASLIN_LOG_ZERO_FLOORS), default="table",
+                   help="valor que substitui o zero antes do log: metade do menor valor positivo da tabela inteira (table) "
+                        "ou da mesma feature (feature, como no MaAsLin2)")
     s.add_argument("--pseudocount", type=float, default=0.5)
     s.add_argument("--min-prevalence", type=float, default=0.1)
     s.add_argument("--min-abundance", type=float, default=0.0)
@@ -3101,6 +3406,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--method", action="append", required=True, help="par nome=caminho.tsv (repita >= 2 vezes)")
     s.add_argument("--alpha", type=float, default=0.05)
     s.add_argument("--ignore-direction", action="store_true", help="não exige o mesmo sinal de efeito para concordância total")
+    s.add_argument(
+        "--rows", action="append", default=None, metavar="MÉTODO:COLUNA=VALOR",
+        help="linhas a usar de uma tabela com várias linhas por feature (ex.: maaslin:metadata=idade); pode repetir",
+    )
     s.set_defaults(func=cmd_da_consensus)
 
     s = sub.add_parser("indval", help="espécies indicadoras estratificadas (IndVal.g) com permutação em blocos e FDR")
@@ -3119,7 +3428,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--table", required=True)
     s.add_argument("--min-prevalence", type=float, default=0.2)
     s.add_argument("--pseudocount", type=float, default=0.5)
-    s.add_argument("--method", choices=list(cooccurrence.CORR_METHODS), default="clr_spearman")
+    s.add_argument("--method", choices=list(choices.COOCCURRENCE_CORR_METHODS), default="clr_spearman")
     s.add_argument("--min-abs-corr", type=float, default=0.5)
     s.add_argument("--max-fdr", type=float, default=0.05)
     s.add_argument("--hub-quantile", type=float, default=0.95)
@@ -3136,7 +3445,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--group-b", default=None)
     s.add_argument("--min-prevalence", type=float, default=0.2)
     s.add_argument("--pseudocount", type=float, default=0.5)
-    s.add_argument("--method", choices=list(cooccurrence.CORR_METHODS), default="clr_spearman")
+    s.add_argument("--method", choices=list(choices.COOCCURRENCE_CORR_METHODS), default="clr_spearman")
     s.add_argument("--min-abs-corr", type=float, default=0.3)
     s.add_argument("--max-fdr", type=float, default=0.05)
     s.add_argument("--hub-quantile", type=float, default=0.9)
@@ -3147,7 +3456,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3) ou resistoma (AMRFinderPlus/CARD)")
     s.add_argument("--table", required=True)
-    s.add_argument("--mode", choices=list(functional.FUNC_MODES), default="picrust2")
+    s.add_argument("--mode", choices=list(choices.FUNCTIONAL_FUNC_MODES), default="picrust2")
     s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")
     s.add_argument("--metadata", default=None)
     s.add_argument("--group-col", default=None, help="coluna de grupo nos metadados para comparar NSTI (Kruskal-Wallis)")
@@ -3230,7 +3539,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("procrustes", help="sobreposição de Procrustes (simétrica/assimétrica) e teste de permutação PROTEST")
     s.add_argument("--input-a", required=True)
     s.add_argument("--input-b", required=True)
-    s.add_argument("--input-kind", choices=list(procrustes.INPUT_KINDS), default="auto")
+    s.add_argument("--input-kind", choices=list(choices.PROCRUSTES_INPUT_KINDS), default="auto")
     s.add_argument("--axes", type=int, default=3)
     s.add_argument("--asymmetric", action="store_true")
     s.add_argument("--permutations", type=int, default=999)
@@ -3244,7 +3553,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dist-a", required=True, help="primeira matriz de distância TSV")
     s.add_argument("--dist-b", required=True, help="segunda matriz de distância TSV")
     s.add_argument("--control-dist", default=None, help="terceira matriz de distância TSV para Mantel parcial")
-    s.add_argument("--method", choices=list(ordination.MANTEL_METHODS), default="spearman")
+    s.add_argument("--method", choices=list(choices.ORDINATION_MANTEL_METHODS), default="spearman")
     s.add_argument("--permutations", type=int, default=999)
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--procrustes-axes", type=int, default=3)
@@ -3269,19 +3578,19 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("decontam-py", help="auditoria de contaminantes em Python puro (Davis et al. frequência, prevalência, combinado e perfil de brancos)")
     s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
     s.add_argument("--metadata", required=True, help="TSV de metadados das amostras")
-    s.add_argument("--method", choices=list(decontam_py.DECONTAM_PY_METHODS), default="auto")
+    s.add_argument("--method", choices=list(choices.DECONTAM_PY_METHODS), default="auto")
     s.add_argument("--sample-col", default=None)
     s.add_argument("--neg-col", default=None, help="coluna que identifica controles negativos")
     s.add_argument("--neg-value", default=None, help="valor(es) de controle negativo separados por vírgula (ex.: blank,control)")
     s.add_argument("--conc-col", default=None, help="coluna numérica (> 0) de concentração de DNA")
     s.add_argument("--batch-col", default=None, help="coluna de lote/corrida de extração")
-    s.add_argument("--batch-combine", choices=list(decontam_py.BATCH_COMBINE_MODES), default="minimum")
+    s.add_argument("--batch-combine", choices=list(choices.DECONTAM_PY_BATCH_COMBINE_MODES), default="minimum")
     s.add_argument("--threshold", type=float, default=None, help="limiar estrito p < threshold (padrão 0.1 ou 0.5 com --not-contaminant)")
     s.add_argument("--threshold-freq", type=float, default=None)
     s.add_argument("--threshold-prev", type=float, default=None)
     s.add_argument("--not-contaminant", action="store_true", help="modo isNotContaminant para baixa biomassa")
     s.add_argument("--no-normalize", action="store_true", help="não normalizar contagens em frequências relativas")
-    s.add_argument("--prev-test", choices=list(decontam_py.PREV_TEST_MODES), default="decontam_auto")
+    s.add_argument("--prev-test", choices=list(choices.DECONTAM_PY_PREV_TEST_MODES), default="decontam_auto")
     s.add_argument("--drop-controls", action="store_true", help="omitir colunas de controles negativos da tabela limpa")
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default="decontam_py")
@@ -3291,9 +3600,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
     s.add_argument("--taxonomy", required=True, help="tabela de taxonomia QIIME 2/DADA2 TSV ou .qza")
     s.add_argument("--rank", default="genus", help="nível alvo: domain/kingdom, phylum, class, order, family, genus, species")
-    s.add_argument("--unclassified-mode", choices=list(collapse_taxa.UNCLASSIFIED_MODES), default="ancestor")
-    s.add_argument("--label-mode", choices=list(collapse_taxa.LABEL_MODES), default="lineage")
-    s.add_argument("--harmonize", choices=list(taxonomy.SCHEMES), default="none")
+    s.add_argument("--unclassified-mode", choices=list(choices.COLLAPSE_TAXA_UNCLASSIFIED_MODES), default="ancestor")
+    s.add_argument("--label-mode", choices=list(choices.COLLAPSE_TAXA_LABEL_MODES), default="lineage")
+    s.add_argument("--harmonize", choices=list(choices.TAXONOMY_SCHEMES), default="none")
     s.add_argument("--synonyms", default=None, help="TSV opcional de sinônimos (rank, source_name, target_name)")
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default=None)
@@ -3322,8 +3631,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sample-col", default=None)
     s.add_argument("--min-prevalence", type=float, default=0.1)
     s.add_argument("--pseudocount", type=float, default=0.5)
-    s.add_argument("--zero-method", choices=list(compositional.ZERO_METHODS), default="pseudocount")
-    s.add_argument("--adjust", choices=list(batch_audit.ADJUST_MODES), default="none")
+    s.add_argument("--zero-method", choices=list(choices.COMPOSITIONAL_ZERO_METHODS), default="pseudocount")
+    s.add_argument("--adjust", choices=list(choices.BATCH_AUDIT_ADJUST_MODES), default="none")
     s.add_argument("--k-neighbors", type=int, default=None, help="vizinhos k para teste local estilo kBET")
     s.add_argument("--permutations", type=int, default=199)
     s.add_argument("--seed", type=int, default=42)
@@ -3334,8 +3643,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("community-types", help="agrupamento de tipos comunitários / enterótipos (PAM, Ward, UPGMA) com silhueta, CH, DB, Prediction Strength e estabilidade bootstrap")
     s.add_argument("--table", default=None, help="tabela de contagens TSV/CSV, BIOM ou .qza")
     s.add_argument("--dist", default=None, help="matriz de distância TSV pré-computada (alternativa a --table)")
-    s.add_argument("--metric", choices=list(community_types.METRICS), default="jsd")
-    s.add_argument("--method", choices=list(community_types.METHODS), default="pam")
+    s.add_argument("--metric", choices=list(choices.COMMUNITY_TYPES_METRICS), default="jsd")
+    s.add_argument("--method", choices=list(choices.COMMUNITY_TYPES_METHODS), default="pam")
     s.add_argument("--k-range", default="2..5", help="faixa ou lista declarada de k (ex.: 2..5 ou 2,3,4)")
     s.add_argument("--pseudocount", type=float, default=0.5)
     s.add_argument("--bootstraps", type=int, default=30)
@@ -3363,7 +3672,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("pathway-enrich", help="enriquecimento funcional ORA (hipergeométrico) e por ranqueamento (Mann-Whitney / rank-biserial) sobre vias KEGG/GMT/TSV")
     s.add_argument("--stats", required=True, help="TSV com estatísticas por feature (ex.: saída de diff-abund ou tabela de KOs)")
-    s.add_argument("--mode", choices=list(pathway_enrich.ENRICH_MODES), default="both")
+    s.add_argument("--mode", choices=list(choices.PATHWAY_ENRICH_ENRICH_MODES), default="both")
     s.add_argument("--feature-col", default=None)
     s.add_argument("--score-col", default=None)
     s.add_argument("--q-col", default=None)
@@ -3386,6 +3695,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--beta-nti-cutoff", type=float, default=2.0)
     s.add_argument("--rc-cutoff", type=float, default=0.95)
     s.add_argument("--prune-missing", action="store_true", help="podar features ausentes da árvore ao calcular betaNTI")
+    s.add_argument("--midpoint-root", action="store_true", help="enraíza pelo ponto médio se a árvore estiver não enraizada")
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default="assembly")
@@ -3407,7 +3717,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pseudocounts", default="0.1,0.5,1.0", help="pseudo-contagens CLR separadas por vírgula")
     s.add_argument("--depths", default=None, help="profundidades de rarefação opcionais separadas por vírgula")
     s.add_argument("--strata-col", default=None, help="coluna de estrato opcional para permutações PERMANOVA")
-    s.add_argument("--da-method", choices=list(sensitivity.DA_METHODS), default="clr_mw")
+    s.add_argument("--da-method", choices=list(choices.SENSITIVITY_DA_METHODS), default="clr_mw")
     s.add_argument("--da-top-k", type=int, default=20)
     s.add_argument("--da-alpha", type=float, default=0.05)
     s.add_argument("--permutations", type=int, default=199)
@@ -3437,10 +3747,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--metadata", required=True, help="TSV de metadados com variáveis numéricas")
     s.add_argument("--env-cols", required=True, help="colunas ambientais numéricas separadas por vírgula")
     s.add_argument("--spatial-cols", default=None, help="par opcional de coordenadas (ex.: lat,lon ou x,y) para o correlograma")
-    s.add_argument("--spatial-metric", choices=list(env_gradient.SPATIAL_METRICS), default="haversine")
-    s.add_argument("--method", choices=list(env_gradient.CORR_METHODS), default="spearman")
+    s.add_argument("--spatial-metric", choices=list(choices.ENV_GRADIENT_SPATIAL_METRICS), default="haversine")
+    s.add_argument("--method", choices=list(choices.ENV_GRADIENT_CORR_METHODS), default="spearman")
     s.add_argument("--n-classes", type=int, default=0, help="número de classes de distância (0 = regra de Sturges)")
-    s.add_argument("--binning", choices=list(env_gradient.BINNING_MODES), default="equal_width")
+    s.add_argument("--binning", choices=list(choices.ENV_GRADIENT_BINNING_MODES), default="equal_width")
     s.add_argument("--max-subset-size", type=int, default=4)
     s.add_argument("--permutations", type=int, default=199)
     s.add_argument("--seed", type=int, default=42)
@@ -3470,7 +3780,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--source-value", default="source")
     s.add_argument("--sink-value", default="sink")
     s.add_argument("--source-smoothing", type=float, default=1e-6)
-    s.add_argument("--max-iter", type=int, default=200)
+    s.add_argument("--max-iter", type=int, default=10_000)
     s.add_argument("--tol", type=float, default=1e-7)
     s.add_argument("--bootstraps", type=int, default=50)
     s.add_argument("--seed", type=int, default=42)
@@ -3485,7 +3795,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--subject-col", default=None, help="coluna de sujeito opcional para trajetórias pareadas")
     s.add_argument("--group-col", default=None, help="coluna de grupo opcional para comparar resiliência")
     s.add_argument("--perturbation-time", type=float, default=None, help="instante numérico da perturbação para calcular resistência e recuperação")
-    s.add_argument("--metric", choices=list(temporal_dynamics.TEMPORAL_METRICS), default="braycurtis")
+    s.add_argument("--metric", choices=list(choices.TEMPORAL_METRICS), default="braycurtis")
     s.add_argument("--pseudocount", type=float, default=0.5)
     s.add_argument("--permutations", type=int, default=199)
     s.add_argument("--seed", type=int, default=42)
@@ -3595,8 +3905,8 @@ def build_parser() -> argparse.ArgumentParser:
         default_font_size: float = 9.0,
     ) -> None:
         fp.add_argument("--title", default=None)
-        fp.add_argument("--palette", choices=list(figures.PALETTES), default="okabe_ito")
-        fp.add_argument("--format", choices=list(figures.FORMATS), default="both")
+        fp.add_argument("--palette", choices=list(choices.FIGURES_PALETTES), default="okabe_ito")
+        fp.add_argument("--format", choices=list(choices.FIGURES_FORMATS), default="both")
         fp.add_argument("--width", type=float, default=default_width)
         fp.add_argument("--height", type=float, default=default_height)
         fp.add_argument("--dpi", type=int, default=300)
@@ -3626,10 +3936,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     fp = fsub.add_parser("rarefaction", help="curvas de rarefação com bandas de incerteza e marcadores de profundidade")
     fp.add_argument("--rarefaction", default=None)
-    fp.add_argument("--metric", choices=list(figures.RAREFACTION_METRICS), default="observed")
+    fp.add_argument("--metric", choices=list(choices.FIGURES_RAREFACTION_METRICS), default="observed")
     fp.add_argument("--metadata", default=None)
     fp.add_argument("--group-col", default=None)
-    fp.add_argument("--ci-mode", choices=list(figures.CI_MODES), default="ci95")
+    fp.add_argument("--ci-mode", choices=list(choices.FIGURES_CI_MODES), default="ci95")
     fp.add_argument("--depth-markers", default=None)
     _add_figure_style_args(fp, default_width=7.4, default_height=4.8)
     fp.set_defaults(func=cmd_figure_rarefaction)
@@ -3637,7 +3947,7 @@ def build_parser() -> argparse.ArgumentParser:
     fp = fsub.add_parser("taxa-bar", help="barras empilhadas de abundância relativa (top-N táxons + Other)")
     fp.add_argument("--table", required=True)
     fp.add_argument("--taxonomy", default=None)
-    fp.add_argument("--rank", choices=list(taxonomy.RANKS), default="genus")
+    fp.add_argument("--rank", choices=list(choices.TAXONOMY_RANKS), default="genus")
     fp.add_argument("--metadata", default=None)
     fp.add_argument("--group-col", default=None)
     fp.add_argument("--group-mean", action="store_true")
@@ -3648,12 +3958,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     fp = fsub.add_parser("volcano", help="gráficos Volcano e MA a partir de resultados de diff-abund, aldex, maaslin ou da-consensus")
     fp.add_argument("--results", required=True)
-    fp.add_argument("--term", default=None)
+    fp.add_argument(
+        "--term", default=None,
+        help="qual teste desenhar quando a tabela tem vários por feature (ex.: diagnosis, diagnosis:CIN1 ou o contraste)",
+    )
     fp.add_argument("--feature-col", default=None)
     fp.add_argument("--effect-col", default=None)
     fp.add_argument("--q-col", default=None)
     fp.add_argument("--abundance-col", default=None)
-    fp.add_argument("--mode", choices=list(figures.VOLCANO_MODES), default="auto")
+    fp.add_argument("--mode", choices=list(choices.FIGURES_VOLCANO_MODES), default="auto")
     fp.add_argument("--alpha", type=float, default=0.05)
     fp.add_argument("--effect-cutoff", type=float, default=1.0)
     fp.add_argument("--label-top", type=int, default=10)
@@ -3668,8 +3981,8 @@ def build_parser() -> argparse.ArgumentParser:
     fp.add_argument("--features", default=None)
     fp.add_argument("--already-transformed", action="store_true")
     fp.add_argument("--pseudocount", type=float, default=0.5)
-    fp.add_argument("--scale", choices=list(figures.HEATMAP_SCALES), default="row")
-    fp.add_argument("--linkage", choices=list(figures.HEATMAP_LINKAGES), default="average")
+    fp.add_argument("--scale", choices=list(choices.FIGURES_HEATMAP_SCALES), default="row")
+    fp.add_argument("--linkage", choices=list(choices.FIGURES_HEATMAP_LINKAGES), default="average")
     fp.add_argument("--no-cluster-rows", action="store_true")
     fp.add_argument("--no-cluster-cols", action="store_true")
     fp.add_argument("--samples-as-rows", action="store_true")
@@ -3679,7 +3992,7 @@ def build_parser() -> argparse.ArgumentParser:
     fp = fsub.add_parser("network", help="rede de coocorrência com arestas positivas/negativas, grau e comunidades")
     fp.add_argument("--edges", default=None)
     fp.add_argument("--nodes", default=None)
-    fp.add_argument("--layout", choices=list(figures.NETWORK_LAYOUTS), default="spring")
+    fp.add_argument("--layout", choices=list(choices.FIGURES_NETWORK_LAYOUTS), default="spring")
     fp.add_argument("--max-nodes", type=int, default=60)
     fp.add_argument("--min-abs-corr", type=float, default=0.0)
     fp.add_argument("--label-top", type=int, default=12)
@@ -3699,13 +4012,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--metadata", required=True)
     s.add_argument("--fastq-dir", default=None)
-    s.add_argument("--portal", choices=list(submission.PORTALS), default="both")
-    s.add_argument("--package", choices=list(submission.SUBMISSION_PACKAGES), default="mimarks-survey")
-    s.add_argument("--layout", choices=list(submission.LAYOUTS), default="paired")
+    s.add_argument("--portal", choices=list(choices.SUBMISSION_PORTALS), default="both")
+    s.add_argument("--package", choices=list(choices.SUBMISSION_PACKAGE_NAMES), default="mimarks-survey")
+    s.add_argument("--layout", choices=list(choices.SUBMISSION_LAYOUTS), default="paired")
     s.add_argument("--study-accession", default="")
     s.add_argument("--organism", default=None)
     s.add_argument("--platform", default="ILLUMINA")
-    s.add_argument("--instrument", default="Illumina MiSeq")
+    s.add_argument("--instrument", default="")
     s.add_argument("--library-strategy", default="AMPLICON")
     s.add_argument("--library-source", default="METAGENOMIC")
     s.add_argument("--library-selection", default="PCR")
@@ -3728,7 +4041,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="converte tabelas de features entre TSV, BIOM JSON (v1) e BIOM HDF5 (v2.1) com metadados e SHA-256",
     )
     s.add_argument("--input", required=True)
-    s.add_argument("--to-format", choices=list(interop.BIOM_TARGETS), default="biom-hdf5")
+    s.add_argument("--to-format", choices=list(choices.INTEROP_BIOM_TARGETS), default="biom-hdf5")
     s.add_argument("--metadata", default=None)
     s.add_argument("--taxonomy", default=None)
     s.add_argument("--out", default=None)
@@ -3741,8 +4054,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="importa ou exporta artefatos QIIME 2 .qza (FeatureTable, Taxonomy, Phylogeny, DistanceMatrix) com proveniência",
     )
     s.add_argument("--input", required=True)
-    s.add_argument("--direction", choices=list(interop.QZA_DIRECTIONS), default="to-qza")
-    s.add_argument("--semantic-type", choices=list(interop.QZA_TYPES), default=None)
+    s.add_argument("--direction", choices=list(choices.INTEROP_QZA_DIRECTIONS), default="to-qza")
+    s.add_argument("--semantic-type", choices=list(choices.INTEROP_QZA_TYPES), default=None)
     s.add_argument("--uuid", default=None)
     s.add_argument("--out", default=None)
     s.add_argument("--samples-as-rows", action="store_true")
@@ -3753,7 +4066,7 @@ def build_parser() -> argparse.ArgumentParser:
         "export-r-script",
         help="gera scripts R reprodutíveis (phyloseq, mia, SpiecEasi/NetCoMi, vegan) com verificação SHA-256 e seed",
     )
-    s.add_argument("--target", choices=list(interop.R_TARGETS), default="phyloseq")
+    s.add_argument("--target", choices=list(choices.INTEROP_R_TARGETS), default="phyloseq")
     s.add_argument("--table", default=None)
     s.add_argument("--metadata", default=None)
     s.add_argument("--taxonomy", default=None)
@@ -3776,7 +4089,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--config", help="caminho alternativo para workspaces.yaml")
     s.set_defaults(func=cmd_serve_all)
 
-    s = sub.add_parser("launchd", help="gera plist do launchd (macOS) para o servidor MCP do workspace")
+    s = sub.add_parser("launchd", help="gera plist do launchd (macOS) para o servidor MCP ou para o vigia do workspace")
+    s.add_argument("--service", choices=["mcp", "watch"], default="mcp",
+                   help="o que o macOS inicia junto com a sua sessão: o servidor MCP ou o vigia de pastas")
     s.add_argument("--port", type=int, default=8701)
     s.add_argument("--amplisentinel-bin", default="amplisentinel")
     s.add_argument("--out")
@@ -3791,6 +4106,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-browser", action="store_true", help="não abre o navegador automaticamente")
     s.add_argument("--no-listen", action="store_true",
                    help="não inicia o receptor weblog do Nextflow (use se `amplisentinel listen` já estiver rodando)")
+    s.add_argument("--no-watch", action="store_true",
+                   help="não liga o vigia de pastas junto com o painel")
     s.set_defaults(func=cmd_ui)
 
     fill_missing_help(p)
@@ -3812,10 +4129,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"recusado: {exc}", file=sys.stderr)
             return 2
     try:
-        return args.func(args)
+        code = args.func(args)
+        for line in report_match(args, _ws if code == 0 else None):
+            print(line, file=sys.stdout if code == 0 else sys.stderr)
+        return code
     except (WorkspaceError, ConfigError, ToolError) as exc:
         print(f"erro: {exc}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("interrompido (Ctrl+C)", file=sys.stderr)
+        if args.func is cmd_run and args.denoiser != "deblur":
+            print(f"{args.run} continua no estado em que estava; `amplisentinel run {args.run}` "
+                  "reaproveita as tarefas já concluídas (-resume)", file=sys.stderr)
+        return 130
     except Exception as exc:
         # Safety net for input files read outside the shared loaders: non-UTF-8,
         # empty or malformed TSV. Any other exception propagates unchanged.

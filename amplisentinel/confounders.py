@@ -25,7 +25,14 @@ import pandas as pd
 from scipy import stats
 
 from .between import _is_missing_series
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    read_metadata,
+    round_p,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
 from .workspace import Workspace
 
 
@@ -99,7 +106,7 @@ def _analyze_categorical_pair(
     odds_ratio: float | None = None
     if r == 2 and c == 2:
         f_res = stats.fisher_exact(obs)
-        fisher_p = round(float(f_res.pvalue), 6)
+        fisher_p = round_p(float(f_res.pvalue), 6)
         odds_ratio = round(float(f_res.statistic), 6) if np.isfinite(f_res.statistic) else None
 
     h_batch = _entropy(obs.sum(axis=1))
@@ -138,7 +145,7 @@ def _analyze_categorical_pair(
         "lopo_evaluable_batches": lopo_evaluable,
         "chi2_statistic": round(chi2_val, 6),
         "chi2_dof": chi2_dof,
-        "chi2_p_value": round(chi2_p, 6),
+        "chi2_p_value": round_p(chi2_p, 6),
         "fisher_p_value": fisher_p,
         "fisher_odds_ratio": odds_ratio,
         "cramers_v": round(cramers_v, 6),
@@ -202,7 +209,7 @@ def _analyze_numeric_covariate(
         "dropped_missing": int(bad.sum()),
         "testable": True,
         "kruskal_H": round(h_val, 6),
-        "kruskal_p_value": round(p_val, 6),
+        "kruskal_p_value": round_p(p_val, 6),
         "epsilon_squared": round(float(eps2), 6),
         "groups": per_group,
     }
@@ -220,7 +227,7 @@ def run_confounders(
     if not metadata_path.exists():
         raise ConfoundersRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
-    df = read_tsv(metadata_path, ConfoundersRefused)
+    df = read_metadata(metadata_path, ConfoundersRefused)
     if df.empty:
         raise ConfoundersRefused("metadados vazios")
 
@@ -230,6 +237,8 @@ def run_confounders(
     for col in [target_col, *batches, *nums]:
         if col not in df.columns:
             raise ConfoundersRefused(f"coluna '{col}' ausente em {metadata_path}")
+    if target_col in [*batches, *nums]:
+        raise ConfoundersRefused(f"a coluna '{target_col}' é o alvo e não pode ser comparada com ela mesma")
 
     categorical_results: list[dict[str, Any]] = []
     all_ct_rows: list[dict[str, Any]] = []

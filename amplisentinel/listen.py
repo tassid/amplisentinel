@@ -7,6 +7,7 @@ entries to the workspace ledger in arrival order.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -15,7 +16,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from .run import DEFAULT_WEBLOG_PORT, settings
+from .run import DEFAULT_WEBLOG_PORT, project_key, settings
+from .runs import ConfigError
 from .workspace import Workspace
 
 LOOPBACK = "127.0.0.1"
@@ -82,6 +84,10 @@ def handle_weblog_payload(
     ledger_event = map_weblog_event(payload)
     if ledger_event is None:
         return {"ok": True, "recorded": False, "nf_event": payload.get("event")}
+    sender = (query or {}).get("project", [""])[0].strip()
+    if sender and sender != project_key(ws):
+        # The port is the same for every project: the run belongs to another one.
+        return {"ok": True, "recorded": False, "reason": "outro projeto"}
 
     trace = payload.get("trace") if isinstance(payload.get("trace"), dict) else {}
     run_name = resolve_run(payload, query=query, default_run=default_run)
@@ -110,6 +116,15 @@ class ExclusiveHTTPServer(ThreadingHTTPServer):
 
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
+
+
+def port_problem(exc: Exception, port: int) -> str:
+    """Why a local server could not open its port, in one line."""
+    if isinstance(exc, OSError) and exc.errno == errno.EADDRINUSE:
+        return f"a porta {port} já está em uso por outro programa"
+    if isinstance(exc, OverflowError):
+        return f"porta inválida: {port}"
+    return f"a porta {port} não abriu: {exc}"
 
 
 def make_server(
@@ -171,8 +186,12 @@ def make_server(
 
 def serve(ws: Workspace, *, port: int | None = None, default_run: str | None = None) -> int:
     """Start `amplisentinel listen` until interrupted."""
-    server = make_server(ws, port=port if port is not None else settings(ws).weblog_port or DEFAULT_WEBLOG_PORT,
-                         default_run=default_run)
+    wanted = port if port is not None else settings(ws).weblog_port or DEFAULT_WEBLOG_PORT
+    try:
+        server = make_server(ws, port=wanted, default_run=default_run)
+    except (OSError, ValueError) as exc:
+        text = port_problem(exc, wanted) if isinstance(exc, OSError) else str(exc)
+        raise ConfigError(f"{text}; a porta do receptor é run.weblog_port em amplisentinel.yaml") from None
     host, actual_port = server.server_address[:2]
     print(f"escutando weblog em http://{host}:{actual_port}/events (workspace: {ws.name})", flush=True)
     try:

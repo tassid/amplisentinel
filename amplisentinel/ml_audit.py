@@ -24,9 +24,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .between import _is_missing_series
 from .common import (
     input_file_error_message,
-    read_tsv,
+    read_labeled_tsv,
+    read_metadata,
     refuse_duplicate_ids,
     sha256_file,
     utc_iso,
@@ -71,7 +73,7 @@ def _audit_shap_stability(
     study_col: str,
     top_k: int,
 ) -> dict[str, Any]:
-    df = read_tsv(shap_path, MlAuditRefused, index_col=0)
+    df = read_labeled_tsv(shap_path, MlAuditRefused, index=True)
     if df.empty or df.shape[1] == 0:
         return {"available": False, "reason": "shap_values.tsv vazio"}
     df.index = df.index.astype(str)
@@ -87,13 +89,15 @@ def _audit_shap_stability(
 
     cross_study: dict[str, Any] = {"evaluated": False}
     if metadata_path is not None and metadata_path.exists():
-        meta = read_tsv(metadata_path, MlAuditRefused)
+        meta = read_metadata(metadata_path, MlAuditRefused)
         if not meta.empty:
             id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in meta.columns), meta.columns[0])
             refuse_duplicate_ids(meta[id_col], MlAuditRefused)
             if study_col in meta.columns:
                 meta[id_col] = meta[id_col].astype(str)
                 meta = meta.set_index(id_col)
+                # A sample with an empty study cell belongs to no study.
+                meta = meta[~_is_missing_series(meta[study_col])]
                 common = [s for s in num.index if s in meta.index]
                 if len(common) >= 4:
                     studies = sorted(meta.loc[common, study_col].astype(str).unique().tolist())
@@ -173,7 +177,7 @@ def run_ml_audit(
     if metadata_path is not None:
         if not metadata_path.exists():
             raise MlAuditRefused(f"arquivo de metadados não encontrado: {metadata_path}")
-        mdf = read_tsv(metadata_path, MlAuditRefused)
+        mdf = read_metadata(metadata_path, MlAuditRefused)
         if mdf.empty:
             raise MlAuditRefused(f"arquivo vazio: {metadata_path}")
         id_col = next((c for c in ("sample", "ID", "sample_id", "sample-id") if c in mdf.columns), mdf.columns[0])

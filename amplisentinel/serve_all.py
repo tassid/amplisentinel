@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import time
@@ -120,11 +121,31 @@ def render_launchd_plist(
         raise ConfigError("launchd plist aceita apenas host 127.0.0.1")
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
         raise ConfigError("porta inválida para launchd plist")
-    label = f"org.amplisentinel.mcp.{ws.name}"
-    ws_root = escape(str(ws.root))
-    log_out = escape(str(ws.home / "logs" / "mcp.stdout.log"))
-    log_err = escape(str(ws.home / "logs" / "mcp.stderr.log"))
-    bin_esc = escape(amplisentinel_bin)
+    return _render_plist(ws, "mcp", [amplisentinel_bin, "-w", str(ws.root), "mcp", "--http", "--host", host,
+                                     "--port", str(port)])
+
+
+def program_path(name: str) -> str:
+    """Absolute path of the program: launchd does not read the PATH of the Terminal."""
+    if "/" in name:
+        return str(Path(name).expanduser().absolute())
+    beside_python = Path(sys.executable).with_name(name)
+    found = shutil.which(name) or (str(beside_python) if beside_python.exists() else None)
+    if not found:
+        raise ConfigError(f"programa não encontrado: {name}; informe o caminho completo em --amplisentinel-bin")
+    return str(Path(found).absolute())
+
+
+def render_watch_plist(ws: Workspace, *, amplisentinel_bin: str = "/opt/homebrew/bin/amplisentinel") -> str:
+    """Render a macOS launchd user agent plist that keeps `amplisentinel watch` on."""
+    return _render_plist(ws, "watch", [amplisentinel_bin, "-w", str(ws.root), "watch"])
+
+
+def _render_plist(ws: Workspace, service: str, argv: list[str]) -> str:
+    label = f"org.amplisentinel.{service}.{ws.name}"
+    log_out = escape(str(ws.home / "logs" / f"{service}.stdout.log"))
+    log_err = escape(str(ws.home / "logs" / f"{service}.stderr.log"))
+    arguments = "".join(f"    <string>{escape(a)}</string>\n" for a in argv)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -135,15 +156,7 @@ def render_launchd_plist(
         f"  <string>{escape(label)}</string>\n"
         "  <key>ProgramArguments</key>\n"
         "  <array>\n"
-        f"    <string>{bin_esc}</string>\n"
-        "    <string>-w</string>\n"
-        f"    <string>{ws_root}</string>\n"
-        "    <string>mcp</string>\n"
-        "    <string>--http</string>\n"
-        "    <string>--host</string>\n"
-        f"    <string>{host}</string>\n"
-        "    <string>--port</string>\n"
-        f"    <string>{port}</string>\n"
+        f"{arguments}"
         "  </array>\n"
         "  <key>RunAtLoad</key>\n"
         "  <true/>\n"

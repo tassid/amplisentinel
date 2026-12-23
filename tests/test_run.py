@@ -246,8 +246,37 @@ def test_exact_nextflow_command_and_environment_logged_before_run(tmp_path):
     assert nf_cmd[nf_cmd.index("-c") + 1] == str(weblog)
     text = weblog.read_text(encoding="utf-8")
     # A plugins block here would replace the plugin versions declared by the pipeline.
-    assert "plugins" not in text and "url = 'http://127.0.0.1:8999/events?run=S1'" in text
+    assert "plugins" not in text
+    assert f"url = 'http://127.0.0.1:8999/events?run=S1&project={run.project_key(ws)}'" in text
     assert ws.ledger.verify().ok
+
+
+def test_each_run_resumes_from_its_own_history(tmp_path, monkeypatch):
+    """Nextflow keeps the history where it was started: two runs of one folder shared a session."""
+    seen = []
+    tools = FakeRunTools()
+
+    def runner_with(env=None):
+        def runner(argv):
+            if argv[:2] in (["nextflow", "-log"], ["nextflow", "inspect"]):
+                seen.append(env)
+            return tools(argv)
+        return runner
+
+    monkeypatch.setattr(run, "make_subprocess_runner", runner_with)
+    ws = make_ready_ws(tmp_path)
+    run.run_pipeline(ws, "S1", environ={"PATH": "/bin"})
+    run_dir = ws.root / "runs" / "S1"
+    assert len(seen) == 2
+    for env in seen:
+        assert env["NXF_CACHE_DIR"] == str(run_dir / ".nextflow")
+        assert env["NXF_WORK"] == str(run_dir / "work")
+        assert env["PATH"] == "/bin"
+    manifest = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["nextflow_env"]["NXF_CACHE_DIR"] == str(run_dir / ".nextflow")
+    # A folder declared by the researcher still gets one history per project and run.
+    declared = run.nextflow_folders(ws, "S1", {"NXF_CACHE_DIR": "/scratch/nf"})["NXF_CACHE_DIR"]
+    assert declared == f"/scratch/nf/{run.project_key(ws)}/S1"
 
 
 def test_process_events_need_no_change_in_the_pipeline_plugins(tmp_path):
@@ -288,6 +317,8 @@ def test_nextflow_failure_moves_to_blocked_with_literal_stderr(tmp_path):
     stderr_path = Path(err["data"]["stderr"]["path"])
     assert stderr_path.read_bytes() == literal_err
     assert err["data"]["stderr"]["sha256"] == hashlib.sha256(literal_err).hexdigest()
+    ended = [e for e in ws.ledger.entries() if e["event"] == "run_completed"][-1]["data"]
+    assert ended["disk_free_bytes"] > 0 and "nextflow_log" in ended
 
     with pytest.raises(run.RunRefused, match="BLOCKED"):
         run.run_ampliseq(ws, "S1", runner=tools, environ={})

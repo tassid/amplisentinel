@@ -151,6 +151,8 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
 # Groups of pipelines whose metric names are only known after they run. The key is
 # the metric name of `amplisentinel show metrics <RUN>` plus _min or _max.
 OPEN_GROUPS = ("output", "multiqc")
+# What `measure` reads from the results of nf-core/ampliseq. The other groups are of other commands.
+AMPLISEQ_GROUPS = ("dada2", "primers", "depth", "asv", "taxonomy", "quality")
 
 DECONTAM_KEYS = ("method", "threshold", "notcontaminant_threshold")
 DECONTAM_METHODS = ("auto", "frequency", "prevalence", "combined", "minimum", "either", "both")

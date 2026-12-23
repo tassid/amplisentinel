@@ -5,7 +5,7 @@
   observation (taxonomy) and sample metadata with SHA-256 provenance.
 - ``amplisentinel qza-export``: bidirectional QIIME 2 ``.qza`` import and export
   for ``FeatureTable[Frequency]``, ``FeatureData[Taxonomy]``,
-  ``Phylogeny[Rooted]``, and ``DistanceMatrix`` with deterministic UUID5
+  ``Phylogeny[Rooted]``, and ``DistanceMatrix`` with deterministic UUID
   provenance and fixed ZIP metadata.
 - ``amplisentinel export-r-script``: generates reproducible standalone R scripts
   for ``phyloseq``, ``mia`` (TreeSummarizedExperiment), ``SpiecEasi``/``NetCoMi``,
@@ -18,12 +18,13 @@ digests. Never interprets results or recommends downstream software choices.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
-import os
 import tempfile
 import uuid
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,10 +35,21 @@ import pandas as pd
 import yaml
 
 from . import __version__
-from .bio_export import BioExportRefused, _load_metadata_tsv, _load_taxonomy_table
+from .bio_export import (
+    READ_LABELED_R,
+    BioExportRefused,
+    _load_metadata_tsv,
+    _load_taxonomy_table,
+)
+from .choices import INTEROP_BIOM_TARGETS as BIOM_TARGETS
+from .choices import INTEROP_QZA_DIRECTIONS as QZA_DIRECTIONS
+from .choices import INTEROP_QZA_TYPES as QZA_TYPES
+from .choices import INTEROP_R_TARGETS as R_TARGETS
 from .common import (
     load_distance_matrix,
-    read_tsv,
+    md5_file,
+    read_labeled_tsv,
+    replacing,
     safe_prefix,
     sha256_file,
     utc_iso,
@@ -49,16 +61,6 @@ from .compositional import CompositionalRefused, load_feature_table
 from .ml import MLRefused, extract_qza_uuid
 from .workspace import Workspace
 
-BIOM_TARGETS = ("tsv", "biom-json", "biom-hdf5")
-QZA_DIRECTIONS = ("to-qza", "from-qza")
-QZA_TYPES = (
-    "FeatureTable[Frequency]",
-    "FeatureData[Taxonomy]",
-    "Phylogeny[Rooted]",
-    "DistanceMatrix",
-)
-R_TARGETS = ("phyloseq", "mia", "spieceasi", "vegan", "all")
-
 _QZA_FORMAT_SPEC: dict[str, tuple[str, str]] = {
     "FeatureTable[Frequency]": ("BIOMV210DirFmt", "feature-table.biom"),
     "FeatureData[Taxonomy]": ("TSVTaxonomyDirectoryFormat", "taxonomy.tsv"),
@@ -67,7 +69,6 @@ _QZA_FORMAT_SPEC: dict[str, tuple[str, str]] = {
 }
 _FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
 _FIXED_BIOM_DATE = "2020-01-01T00:00:00"
-_UUID_NAMESPACE = uuid.UUID("a4b5c6d7-1111-5222-8333-445566778899")
 
 
 class InteropRefused(Exception):
@@ -170,6 +171,14 @@ def _biom_to_df_and_meta(
     return df, obs_meta, samp_meta
 
 
+def _same_keys(ids: list[str], meta: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Metadata of `ids` in order. BIOM needs the same keys in every entry: the missing ones stay empty."""
+    if not any((meta or {}).get(i) for i in ids):
+        return None
+    blank = {k: [] if isinstance(v, (list, tuple)) else "" for i in ids for k, v in meta.get(i, {}).items()}
+    return [{**blank, **meta.get(i, {})} for i in ids]
+
+
 def _df_to_biom_table(
     df: pd.DataFrame,
     *,
@@ -179,8 +188,8 @@ def _df_to_biom_table(
 ) -> biom.Table:
     obs_ids = [str(x) for x in df.index]
     samp_ids = [str(x) for x in df.columns]
-    om_list = [obs_meta.get(oid, {}) for oid in obs_ids] if obs_meta else None
-    sm_list = [samp_meta.get(sid, {}) for sid in samp_ids] if samp_meta else None
+    om_list = _same_keys(obs_ids, obs_meta)
+    sm_list = _same_keys(samp_ids, samp_meta)
     return biom.Table(
         df.to_numpy(dtype=float),
         observation_ids=obs_ids,
@@ -193,11 +202,8 @@ def _df_to_biom_table(
 
 
 def _write_biom_hdf5_atomic(bt: biom.Table, out_path: Path) -> str:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
-    with h5py.File(tmp, "w") as h5f:
-        bt.to_hdf5(h5f, generated_by=f"AmpliSentinel {__version__}")
-    os.replace(tmp, out_path)
+    with replacing(out_path) as tmp, h5py.File(tmp, "w") as h5f:
+        bt.to_hdf5(h5f, generated_by=f"AmpliSentinel {__version__}", creation_date=datetime.fromisoformat(_FIXED_BIOM_DATE))
     return sha256_file(out_path)
 
 
@@ -340,6 +346,12 @@ def run_biom_convert(
 # ---------------------------------------------------------------------------
 
 
+def _content_uuid(*parts: str) -> str:
+    """UUID made from the content. QIIME 2 refuses a file whose UUID does not carry the version 4 mark."""
+    digest = hashlib.sha256("\0".join(parts).encode("utf-8")).digest()
+    return str(uuid.UUID(bytes=digest[:16], version=4))
+
+
 def _write_deterministic_qza(
     out_qza: Path,
     *,
@@ -347,8 +359,11 @@ def _write_deterministic_qza(
     semantic_type: str,
     data_filename: str,
     data_bytes: bytes,
+    source_name: str,
     source_sha256: str,
+    source_md5: str,
 ) -> str:
+    """Archive of QIIME 2, version 5 of the format: provenance and MD5 of every file."""
     fmt_name, _ = _QZA_FORMAT_SPEC[semantic_type]
     version_txt = "QIIME 2\narchive: 5\nframework: 2024.10.0\n"
     meta_yaml = yaml.safe_dump(
@@ -357,29 +372,38 @@ def _write_deterministic_qza(
     )
     action_yaml = yaml.safe_dump(
         {
-            "execution": {"uuid": artifact_uuid, "runtime": {"start": _FIXED_BIOM_DATE, "end": _FIXED_BIOM_DATE}},
+            "execution": {
+                "uuid": _content_uuid("execution", artifact_uuid),
+                "runtime": {"start": _FIXED_BIOM_DATE, "end": _FIXED_BIOM_DATE, "duration": "0 microseconds"},
+            },
             "action": {
                 "type": "import",
                 "format": fmt_name,
+                "manifest": [{"name": source_name, "md5sum": source_md5}],
                 "amplisentinel_version": __version__,
                 "source_sha256": source_sha256,
             },
+            "environment": {"plugins": {}, "python-packages": {"amplisentinel": __version__}},
         },
         sort_keys=False,
+        allow_unicode=True,
     )
 
-    entries = [
-        (f"{artifact_uuid}/VERSION", version_txt.encode("utf-8")),
-        (f"{artifact_uuid}/metadata.yaml", meta_yaml.encode("utf-8")),
-        (f"{artifact_uuid}/provenance/VERSION", version_txt.encode("utf-8")),
-        (f"{artifact_uuid}/provenance/metadata.yaml", meta_yaml.encode("utf-8")),
-        (f"{artifact_uuid}/provenance/action/action.yaml", action_yaml.encode("utf-8")),
-        (f"{artifact_uuid}/data/{data_filename}", data_bytes),
+    files = [
+        ("VERSION", version_txt.encode("utf-8")),
+        ("metadata.yaml", meta_yaml.encode("utf-8")),
+        ("provenance/VERSION", version_txt.encode("utf-8")),
+        ("provenance/metadata.yaml", meta_yaml.encode("utf-8")),
+        ("provenance/action/action.yaml", action_yaml.encode("utf-8")),
+        ("provenance/citations.bib", b""),
+        (f"data/{data_filename}", data_bytes),
     ]
+    checksums = "".join(f"{hashlib.md5(content).hexdigest()}  {name}\n" for name, content in files)
+    files.append(("checksums.md5", checksums.encode("utf-8")))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for arcname, content in entries:
-            zi = zipfile.ZipInfo(filename=arcname, date_time=_FIXED_ZIP_TIME)
+        for name, content in files:
+            zi = zipfile.ZipInfo(filename=f"{artifact_uuid}/{name}", date_time=_FIXED_ZIP_TIME)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.external_attr = 0o644 << 16
             zf.writestr(zi, content)
@@ -419,31 +443,31 @@ def run_qza_export(
             )
         if artifact_uuid is not None:
             try:
-                art_uuid = str(uuid.UUID(artifact_uuid))
+                given = uuid.UUID(artifact_uuid)
             except ValueError:
                 raise InteropRefused(f"UUID inválido: {artifact_uuid!r}") from None
-        else:
-            art_uuid = str(uuid.uuid5(_UUID_NAMESPACE, f"{semantic_type}:{src_sha}"))
+            if given.version != 4:
+                raise InteropRefused(f"UUID não é da versão 4, a única que o QIIME 2 aceita: {artifact_uuid!r}")
 
         _, data_filename = _QZA_FORMAT_SPEC[semantic_type]
 
         if semantic_type == "FeatureTable[Frequency]":
             df, obs_m, samp_m, _ = _load_any_feature_table(input_path, samples_as_rows=samples_as_rows)
-            bt = _df_to_biom_table(df, obs_meta=obs_m or None, samp_meta=samp_m or None, table_id=art_uuid)
+            bt = _df_to_biom_table(df, obs_meta=obs_m or None, samp_meta=samp_m or None, table_id=src_sha)
             with tempfile.NamedTemporaryFile(suffix=".biom", delete=True) as tmp:
                 with h5py.File(tmp.name, "w") as h5f:
-                    bt.to_hdf5(h5f, generated_by=f"AmpliSentinel {__version__}")
+                    bt.to_hdf5(h5f, generated_by=f"AmpliSentinel {__version__}", creation_date=datetime.fromisoformat(_FIXED_BIOM_DATE))
                 data_bytes = Path(tmp.name).read_bytes()
             details = {"features_count": int(df.shape[0]), "samples_count": int(df.shape[1])}
         elif semantic_type == "FeatureData[Taxonomy]":
-            tdf = read_tsv(input_path, InteropRefused, dtype=str).fillna("")
+            tdf = read_labeled_tsv(input_path, InteropRefused, dtype=str).fillna("")
             if tdf.empty or len(tdf.columns) < 2:
                 raise InteropRefused(f"tabela de taxonomia vazia ou inválida: {input_path}")
             data_bytes = tdf.to_csv(sep="\t", index=False).encode("utf-8")
             details = {"features_count": len(tdf), "columns": list(tdf.columns)}
         elif semantic_type == "Phylogeny[Rooted]":
             try:
-                nwk = input_path.read_text(encoding="utf-8").strip()
+                nwk = input_path.read_text(encoding="utf-8-sig").strip()
             except UnicodeDecodeError as exc:
                 raise InteropRefused(f"arquivo Newick não está em UTF-8: {exc}") from None
             if not nwk or "(" not in nwk or not nwk.endswith(";"):
@@ -455,6 +479,11 @@ def run_qza_export(
             data_bytes = dm.round(8).to_csv(sep="\t", index_label="").encode("utf-8")
             details = {"samples_count": int(dm.shape[0])}
 
+        art_uuid = (
+            str(given)
+            if artifact_uuid is not None
+            else _content_uuid(semantic_type, src_sha, hashlib.sha256(data_bytes).hexdigest())
+        )
         qza_target = out_path or (out_dir / f"{out_pfx}.qza")
         qza_sha = _write_deterministic_qza(
             qza_target,
@@ -462,7 +491,9 @@ def run_qza_export(
             semantic_type=semantic_type,
             data_filename=data_filename,
             data_bytes=data_bytes,
+            source_name=input_path.name,
             source_sha256=src_sha,
+            source_md5=md5_file(input_path),
         )
         artifacts["qza"] = {"path": str(qza_target), "sha256": qza_sha}
         resolved_type = semantic_type
@@ -507,7 +538,7 @@ def run_qza_export(
             except UnicodeDecodeError as exc:
                 raise InteropRefused(f"taxonomy.tsv dentro de .qza não está em UTF-8: {exc}") from None
             sha = write_text_atomic(target, text)
-            tdf = read_tsv(target, InteropRefused, dtype=str)
+            tdf = read_labeled_tsv(target, InteropRefused, dtype=str)
             artifacts["exported"] = {"path": str(target), "sha256": sha}
             details = {"features_count": len(tdf)}
         elif resolved_type == "Phylogeny[Rooted]":
@@ -591,10 +622,13 @@ def _r_header(
         "    if (!identical(tolower(actual), tolower(pinned_sha256))) {",
         "      stop(sprintf('SHA-256 mismatch for %s: pinned %s, actual %s', path, pinned_sha256, actual))",
         "    }",
+        "  } else {",
+        "    message(sprintf('SHA-256 not checked for %s: R package digest is not installed', path))",
         "  }",
         "  invisible(TRUE)",
         "}",
         "",
+        READ_LABELED_R,
         "# Pinned workspace inputs (path + SHA-256)",
     ]
     for key, info in sorted(pinned_files.items()):
@@ -623,14 +657,15 @@ def _render_r_phyloseq(
         "  library(ape)",
         "})",
         "",
-        "otu_mat <- as.matrix(read.delim(TABLE_PATH, row.names = 1, check.names = FALSE))",
+        "otu_mat <- as.matrix(read_labeled(TABLE_PATH))",
         "components <- list(phyloseq::otu_table(otu_mat, taxa_are_rows = TRUE))",
     ]
     if has_meta:
         body.extend(
             [
-                "meta_df <- read.delim(METADATA_PATH, row.names = 1, check.names = FALSE)",
+                "meta_df <- read_labeled(METADATA_PATH)",
                 "common_samples <- intersect(colnames(otu_mat), rownames(meta_df))",
+                "cat('samples in both files:', length(common_samples), 'of', ncol(otu_mat), 'in the table and', nrow(meta_df), 'in the metadata\\n')",
                 "stopifnot(length(common_samples) >= 2L)",
                 "otu_mat <- otu_mat[, common_samples, drop = FALSE]",
                 "meta_df <- meta_df[common_samples, , drop = FALSE]",
@@ -641,8 +676,9 @@ def _render_r_phyloseq(
     if has_tax:
         body.extend(
             [
-                "tax_mat <- as.matrix(read.delim(TAXONOMY_PATH, row.names = 1, check.names = FALSE))",
+                "tax_mat <- as.matrix(read_labeled(TAXONOMY_PATH))",
                 "common_taxa <- intersect(rownames(otu_mat), rownames(tax_mat))",
+                "cat('features with taxonomy (the others are left out):', length(common_taxa), 'of', nrow(otu_mat), '\\n')",
                 "tax_mat <- tax_mat[common_taxa, , drop = FALSE]",
                 "components <- c(components, list(phyloseq::tax_table(tax_mat)))",
             ]
@@ -661,6 +697,7 @@ def _render_r_phyloseq(
             "",
             "# Deterministic alpha diversity and Bray-Curtis PCoA",
             "alpha_df <- phyloseq::estimate_richness(ps, measures = c('Observed', 'Shannon', 'Chao1'))",
+            "rownames(alpha_df) <- phyloseq::sample_names(ps)  # phyloseq turns 001 into X001",
             "ord_bc <- phyloseq::ordinate(ps, method = 'PCoA', distance = 'bray')",
             f"# Declared grouping variable: {group_col}",
             "print(head(alpha_df))",
@@ -691,13 +728,14 @@ def _render_r_mia(
         "  library(scater)",
         "})",
         "",
-        "counts <- as.matrix(read.delim(TABLE_PATH, row.names = 1, check.names = FALSE))",
+        "counts <- as.matrix(read_labeled(TABLE_PATH))",
     ]
     if has_meta:
         body.extend(
             [
-                "col_df <- read.delim(METADATA_PATH, row.names = 1, check.names = FALSE)",
+                "col_df <- read_labeled(METADATA_PATH)",
                 "common_samples <- intersect(colnames(counts), rownames(col_df))",
+                "cat('samples in both files:', length(common_samples), 'of', ncol(counts), 'in the table and', nrow(col_df), 'in the metadata\\n')",
                 "counts <- counts[, common_samples, drop = FALSE]",
                 "col_df <- col_df[common_samples, , drop = FALSE]",
             ]
@@ -707,8 +745,10 @@ def _render_r_mia(
     if has_tax:
         body.extend(
             [
-                "row_df <- read.delim(TAXONOMY_PATH, row.names = 1, check.names = FALSE)",
-                "row_df <- row_df[rownames(counts), , drop = FALSE]",
+                "row_df <- read_labeled(TAXONOMY_PATH)",
+                "cat('features with taxonomy:', sum(rownames(counts) %in% rownames(row_df)), 'of', nrow(counts), '\\n')",
+                "row_df <- row_df[match(rownames(counts), rownames(row_df)), , drop = FALSE]",
+                "rownames(row_df) <- rownames(counts)",
             ]
         )
     else:
@@ -754,7 +794,7 @@ def _render_r_spieceasi(
         "  library(igraph)",
         "})",
         "",
-        "counts <- as.matrix(read.delim(TABLE_PATH, row.names = 1, check.names = FALSE))",
+        "counts <- as.matrix(read_labeled(TABLE_PATH))",
         f"MIN_PREV <- {float(min_prevalence)}",
         "prev <- rowMeans(counts > 0)",
         "counts_filt <- counts[prev >= MIN_PREV, , drop = FALSE]",
@@ -772,19 +812,27 @@ def _render_r_spieceasi(
         "ig_mb <- SpiecEasi::adj2igraph(SpiecEasi::getRefit(se_mb), vertex.attr = list(name = rownames(counts_filt)))",
         "print(ig_mb)",
         "",
-        "# Optional NetCoMi construction (runs when NetCoMi is installed)",
-        "if (requireNamespace('NetCoMi', quietly = TRUE)) {",
+        "# Optional NetCoMi construction (runs when NetCoMi is installed and loads)",
+        "netcomi_loads <- tryCatch({",
+        "  loadNamespace('NetCoMi')",
+        "  TRUE",
+        "}, error = function(e) {",
+        "  cat('NetCoMi part not run:', conditionMessage(e), '\\n')",
+        "  FALSE",
+        "})",
+        "if (netcomi_loads) {",
         "  set.seed(SEED)",
         "  net_nc <- NetCoMi::netConstruct(",
         "    t(counts_filt),",
         "    measure = 'sparcc',",
         "    normMethod = 'none',",
-        "    zeroMethod = 'pseudo',",
+        "    zeroMethod = 'none',",
         "    sparsMethod = 'threshold',",
         "    thresh = 0.3,",
         "    seed = SEED",
         "  )",
-        "  print(summary(net_nc))",
+        "  cat('NetCoMi (SparCC, absolute correlation >= 0.3), edges:', NROW(net_nc$edgelist1), '\\n')",
+        "  print(net_nc$edgelist1)",
         "}",
         "",
         "sessionInfo()",
@@ -815,7 +863,7 @@ def _render_r_vegan(
     if has_dist:
         body.extend(
             [
-                "dist_mat <- as.matrix(read.delim(DISTANCE_MATRIX_PATH, row.names = 1, check.names = FALSE))",
+                "dist_mat <- as.matrix(read_labeled(DISTANCE_MATRIX_PATH))",
                 "d_obj <- as.dist(dist_mat)",
                 "sample_ids <- rownames(dist_mat)",
             ]
@@ -823,7 +871,7 @@ def _render_r_vegan(
     else:
         body.extend(
             [
-                "counts <- as.matrix(read.delim(TABLE_PATH, row.names = 1, check.names = FALSE))",
+                "counts <- as.matrix(read_labeled(TABLE_PATH))",
                 "d_obj <- vegan::vegdist(t(counts), method = 'bray')",
                 "sample_ids <- colnames(counts)",
             ]
@@ -831,24 +879,28 @@ def _render_r_vegan(
     if has_meta:
         body.extend(
             [
-                "meta_df <- read.delim(METADATA_PATH, row.names = 1, check.names = FALSE)",
-                "common_samples <- intersect(sample_ids, rownames(meta_df))",
-                "meta_df <- meta_df[common_samples, , drop = FALSE]",
-                "d_mat_sub <- as.matrix(d_obj)[common_samples, common_samples]",
-                "d_sub <- as.dist(d_mat_sub)",
+                "meta_df <- read_labeled(METADATA_PATH)",
                 "stopifnot(GROUP_COL %in% colnames(meta_df))",
-                "fml <- stats::as.formula(paste('d_sub ~', GROUP_COL))",
+                "common_samples <- intersect(sample_ids, rownames(meta_df))",
+                "cat('samples in both files:', length(common_samples), 'of', length(sample_ids), 'in the distances and', nrow(meta_df), 'in the metadata\\n')",
+                "group <- trimws(as.character(meta_df[common_samples, GROUP_COL]))",
+                "has_value <- !(is.na(group) | tolower(group) %in% c('', 'na', 'n/a', 'nan', 'none', 'null'))",
+                "cat('samples without a value in', GROUP_COL, 'left out:', sum(!has_value), '\\n')",
+                "common_samples <- common_samples[has_value]",
+                "group_df <- data.frame(group = factor(group[has_value]), row.names = common_samples)",
+                "d_sub <- as.dist(as.matrix(d_obj)[common_samples, common_samples])",
+                "fml <- d_sub ~ group",
                 "",
                 "# PERMANOVA (adonis2) and PERMDISP (betadisper)",
                 "set.seed(SEED)",
-                "perm_res <- vegan::adonis2(fml, data = meta_df, permutations = PERMUTATIONS)",
+                "perm_res <- vegan::adonis2(fml, data = group_df, permutations = PERMUTATIONS)",
                 "print(perm_res)",
                 "set.seed(SEED)",
-                "disp_res <- vegan::betadisper(d_sub, meta_df[[GROUP_COL]])",
+                "disp_res <- vegan::betadisper(d_sub, group_df$group)",
                 "print(vegan::permutest(disp_res, permutations = PERMUTATIONS))",
                 "",
                 "# Constrained ordination (capscale / db-RDA)",
-                "cap_res <- vegan::capscale(fml, data = meta_df)",
+                "cap_res <- vegan::capscale(fml, data = group_df)",
                 "print(vegan::RsquareAdj(cap_res))",
             ]
         )

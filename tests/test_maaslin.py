@@ -13,6 +13,7 @@ import statsmodels.api as sm
 
 from amplisentinel import cli, da_consensus, maaslin, queries
 from amplisentinel.mcp_server import build_server
+from amplisentinel.mixed_model import fit_random_intercept
 from amplisentinel.workspace import Workspace
 from tests._opinion import assert_no_opinion
 
@@ -212,9 +213,7 @@ def test_maaslin_reml_lmm_and_explicit_ols_fallback(
     xg_u = np.zeros((4, 3), dtype=float)
     np.add.at(xg_u, inv_u, X_u)
     yg_u = np.bincount(inv_u, weights=y_u)
-    fast_fit = maaslin._fit_single_lmm_reml(
-        X_u.T @ X_u, xg_u, ng_u, X_u.T @ y_u, yg_u, float(y_u @ y_u), n_u, 3
-    )
+    fast_fit = fit_random_intercept(X_u.T @ X_u, xg_u, ng_u, X_u.T @ y_u, yg_u, float(y_u @ y_u), reml=True)
     np.testing.assert_allclose(fast_fit["betas"], np.asarray(sm_fit.fe_params, dtype=float), atol=1e-4)
     # Analytical GLS SE matches exact REML Fisher info (and statsmodels bse_fe within ~1%)
     lam_sm = float(sm_fit.cov_re[0, 0]) / float(sm_fit.scale)
@@ -229,7 +228,7 @@ def test_maaslin_reml_lmm_and_explicit_ols_fallback(
     def _boom(*args, **kwargs):
         raise np.linalg.LinAlgError("singular test matrix")
 
-    monkeypatch.setattr(maaslin, "_fit_single_lmm_reml", _boom)
+    monkeypatch.setattr(maaslin, "fit_random_intercept", _boom)
     res_fb = maaslin.run_maaslin(
         ws,
         table_path=table_path,
@@ -440,3 +439,23 @@ def test_maaslin_refuses_bad_inputs_and_parameters(
     assert_no_opinion(err, OPINION_WORDS)
     assert not list(ws.metrics_dir.glob("maaslin*"))
     assert ws.ledger.verify().ok
+
+
+def test_log_zero_floor_of_the_table_or_of_the_feature(tmp_path: Path) -> None:
+    ws = _ws(tmp_path, "ws_floor")
+    table_path, meta_path = _write_multistudy_dataset(tmp_path)
+    kw = {"table_path": table_path, "metadata_path": meta_path, "fixed_effects": ["diagnosis"], "references": ["diagnosis=ctrl"]}
+    whole = maaslin.run_maaslin(ws, prefix="f_table", **kw)
+    by_feature = maaslin.run_maaslin(ws, prefix="f_feature", log_zero_floor="feature", **kw)
+    assert whole["log_zero_floor"] > 0.0 and whole["log_zero_floor_mode"] == "table"
+    assert by_feature["log_zero_floor"] is None and by_feature["log_zero_floor_mode"] == "feature"
+
+    mat = np.array([[0.0, 4.0, 6.0], [50.0, 0.0, 34.0], [50.0, 96.0, 60.0]])
+    norm = mat / mat.sum(axis=0)
+    got, _ = maaslin._normalize_and_transform(
+        mat, normalization="tss", transform="log", pseudocount=0.5, log_zero_floor="feature"
+    )
+    assert got[0, 0] == pytest.approx(np.log2(norm[0, 1] / 2))
+    assert got[1, 1] == pytest.approx(np.log2(norm[1, 2] / 2))
+    with pytest.raises(maaslin.MaaslinRefused, match="log_zero_floor"):
+        maaslin.run_maaslin(ws, log_zero_floor="sample", **kw)

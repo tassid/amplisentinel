@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import gzip
 import re
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -137,20 +138,20 @@ def iter_fastq_records(path: Path, *, max_reads: int | None = None) -> Iterator[
     """Yield (sequence, quality) pairs from a FASTQ or FASTQ.gz file."""
     opener = gzip.open if path.name.endswith(".gz") else open
     count = 0
-    with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
-        while True:
-            header = fh.readline()
-            if not header:
-                break
-            seq = fh.readline().strip().upper()
-            plus = fh.readline()
-            qual = fh.readline().strip()
-            if not seq or not plus or not qual:
-                break
-            yield seq, qual
-            count += 1
-            if max_reads is not None and count >= max_reads:
-                break
+    try:
+        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+            while max_reads is None or count < max_reads:
+                header = fh.readline()
+                seq = fh.readline().strip().upper()
+                plus = fh.readline()
+                qual = fh.readline()
+                # A read trimmed down to nothing is still a read; only the end of the file stops here.
+                if not header or not plus or (seq and not qual.strip()):
+                    break
+                yield seq, qual.strip()
+                count += 1
+    except (gzip.BadGzipFile, zlib.error, EOFError):
+        raise PrimersRefused(f"arquivo .gz corrompido ou incompleto: {path}") from None
 
 
 def _detect_mate(name: str) -> str:

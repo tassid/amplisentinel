@@ -19,7 +19,15 @@ from typing import Any
 
 import pandas as pd
 
-from .common import read_tsv, sha256_file, utc_iso, write_json_atomic, write_text_atomic
+from .common import (
+    column_separator,
+    read_labeled_tsv,
+    sha256_file,
+    utc_iso,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .mixs_checks import one_line
 from .workspace import Workspace
 
 _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
@@ -48,8 +56,8 @@ def _load_ena_records(ws: Workspace, ena_table_path: Path | None) -> tuple[dict[
     if ena_table_path is not None:
         if not ena_table_path.is_file():
             raise MetadataReconcileRefused(f"tabela ENA não encontrada: {ena_table_path}")
-        sep = "\t" if ena_table_path.suffix.lower() in {".tsv", ".txt"} else ","
-        df = read_tsv(ena_table_path, MetadataReconcileRefused, sep=sep, dtype=str)
+        sep = column_separator(ena_table_path)
+        df = read_labeled_tsv(ena_table_path, MetadataReconcileRefused, sep=sep, dtype=str)
         if df.empty:
             raise MetadataReconcileRefused(f"tabela ENA vazia: {ena_table_path}")
         cols_lower = {c.lower().strip(): c for c in df.columns}
@@ -94,8 +102,8 @@ def run_metadata_reconcile(
     if not metadata_path.is_file():
         raise MetadataReconcileRefused(f"arquivo de metadados não encontrado: {metadata_path}")
 
-    sep = "\t" if metadata_path.suffix.lower() in {".tsv", ".txt"} else ","
-    meta_df = read_tsv(metadata_path, MetadataReconcileRefused, sep=sep, dtype=str, keep_default_na=True)
+    sep = column_separator(metadata_path)
+    meta_df = read_labeled_tsv(metadata_path, MetadataReconcileRefused, sep=sep, dtype=str, keep_default_na=True)
     if meta_df.empty:
         raise MetadataReconcileRefused(f"metadados vazios: {metadata_path}")
     first_col = meta_df.columns[0]
@@ -156,6 +164,10 @@ def run_metadata_reconcile(
                 )
                 counts_by_field[canon_field] = counts_by_field.get(canon_field, 0) + 1
 
+    for wanted in (marker_col, study_col):
+        if wanted and wanted.lower().strip() not in cols_lower:
+            raise MetadataReconcileRefused(f"coluna ausente nos metadados: {wanted}")
+
     # Detect mixed markers/regions within the same study
     eff_marker = marker_col.lower().strip() if marker_col else next(
         (k for k in ("marker", "region", "target_gene", "amplicon_region") if k in cols_lower), None
@@ -188,7 +200,7 @@ def run_metadata_reconcile(
     tsv_cols = ["accession", "field", "metadata_value", "ena_value", "category"]
     tsv_lines = ["\t".join(tsv_cols)]
     for d in discrepancies:
-        tsv_lines.append("\t".join(d[c] for c in tsv_cols))
+        tsv_lines.append("\t".join(one_line(d[c]) for c in tsv_cols))
     tsv_path = ws.metrics_dir / "metadata_reconcile.tsv"
     tsv_sha = write_text_atomic(tsv_path, "\n".join(tsv_lines) + "\n")
 

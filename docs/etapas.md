@@ -60,15 +60,15 @@ Onde confunde:
 - **Arquivos FASTQ:** Um arquivo por amostra é single-end; dois (R1 e R2) é paired-end. Se um arquivo só mistura todas as amostras (multiplexado), a separação (demux) vem antes desta etapa e fica fora do AmpliSentinel.
 - **Qualidade das leituras:** Nos tutoriais, você olha este gráfico e só então escolhe onde cortar as leituras. Aqui o corte é declarado antes de run; qc-profile lê os FASTQ logo depois de fetch.
 - **Retirada dos primers:** Alguns tutoriais fazem isto com cutadapt, outros dentro do DADA2 (--p-trim-left). É a mesma etapa.
-- **Das leituras às ASVs:** Sem trunclenf e trunclenr, o nf-core/ampliseq calcula os dois cortes a partir de trunc_qmin e trunc_rmin. Uma corrida de sequenciamento por vez: corridas diferentes só se juntam depois, em juntar.
+- **Das leituras às ASVs:** Sem trunclenf e trunclenr, o nf-core/ampliseq calcula os dois cortes a partir de trunc_qmin e trunc_rmin. Os valores usados ficam em truncLen, no arquivo filterAndTrim.args.txt. Uma corrida de sequenciamento por vez: corridas diferentes só se juntam depois, em juntar.
 - **Nome dos organismos:** Os tutoriais discordam na ordem: uns dão nome antes da árvore e da diversidade, outros no fim. As duas ordens usam as mesmas ASVs; só o filtro por organismo precisa do nome antes.
 - **Filtros:** Daqui em diante há duas tabelas, com e sem filtro. Em alguns tutoriais, um comando seguinte volta a usar a tabela sem filtro. Sem exclude_taxa, o nf-core/ampliseq retira mitocôndria e cloroplasto.
 - **Árvore de parentesco:** Só Faith PD e UniFrac usam a árvore. Shannon e Bray-Curtis não usam.
-- **Mesma profundidade para todas:** No nf-core/ampliseq, a profundidade é a da menor amostra acima de diversity_rarefaction_depth; amostras abaixo dele ficam fora da diversidade. O valor que o pipeline usou está no nome do arquivo 'Use the sampling depth of ...'.
+- **Mesma profundidade para todas:** No nf-core/ampliseq, a profundidade é a da menor amostra acima de diversity_rarefaction_depth; amostras abaixo dele ficam fora da diversidade. O valor que o pipeline usou está no nome do arquivo que contém 'sampling depth of ...'.
 - **Diversidade:** Os testes por grupo tratam as amostras como independentes. Amostras repetidas da mesma pessoa têm comandos próprios: qiime longitudinal no QIIME 2 e longitudinal aqui.
 - **Quem muda entre os grupos:** No nf-core/ampliseq esta etapa só roda quando um dos parâmetros ancom* está declarado.
 - **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
-- **Guardar:** clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
+- **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
 - **Juntar as corridas:** Só existe com mais de uma corrida de amplicon.
 
 ## Metagenoma (DNA inteiro), com nf-core/mag
@@ -124,7 +124,7 @@ Onde confunde:
 - **Medida de cada genoma:** O tutorial MOSHPIT também junta genomas repetidos (mosh annotate dereplicate-mags) e estima a abundância de cada um. A documentação do nf-core/mag 5.0.0 não lista a etapa de juntar repetidos.
 - **Nome dos organismos:** No tutorial MOSHPIT o nome pode ser dado às leituras, sem montagem, ou aos genomas. São dois caminhos, não duas etapas seguidas.
 - **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
-- **Guardar:** clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
+- **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
 
 ## Outro pipeline declarado em config/runs.yaml
 
