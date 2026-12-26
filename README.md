@@ -316,7 +316,7 @@ runs:
 
 **Shotgun metagenomes without assembly.** nf-core/taxprofiler gives a name to each read, as module 4 of
 the [Galaxy metagenomics pathway](https://training.galaxyproject.org/training-material/learning-pathways/metagenomics.html)
-does with Kraken2, Bracken and Krona. `amplisentinel steps --path profiling` shows the steps.
+does with Kraken2, Bracken, MetaPhlAn and Krona. `amplisentinel steps --path profiling` shows the steps.
 
 ```yaml
 runs:
@@ -340,21 +340,38 @@ runs:
 ```
 
 `databases.csv` has the columns `tool`, `db_name`, `db_params` and `db_path`: the databases and their
-parameters are yours. `profile-table` then joins the reports, one per sample, in one table at the rank
-that you choose. Reports downloaded from Galaxy work too. In the folder of the project, with a database
-named `mydb` in `databases.csv`:
+parameters are yours. `profile-table` then joins the reports of Kraken2, Bracken or MetaPhlAn, one per
+sample, in one table at the rank that you choose, and lists the samples of the samplesheet that have no
+report. With a database named `mydb` in `databases.csv`, or with files downloaded from Galaxy:
 
 ```bash
-amplisentinel profile-table runs/SHOT1/results/kraken2/mydb/*.report.txt --rank genus --suffix _SHOT1_mydb.kraken2.kraken2.report.txt
-amplisentinel alpha --table .amplisentinel/metrics/profile_table/profile_table_genus_counts.tsv --depth 0
+amplisentinel profile-table --run SHOT1 --db mydb --rank genus
+amplisentinel profile-table galaxy/*.tabular --rank genus --prefix galaxy
+amplisentinel alpha --table .amplisentinel/metrics/profile_table/profile_table_genus_counts.tsv --depth 0 \
+  --extra berger_parker inverse_simpson fisher_alpha
 ```
+
+MetaPhlAn gives percentages, not reads. The table keeps them and its JSON says so.
+
+**Metatranscriptomes.** nf-core/metatdenovo covers the preprocessing of module 8, assembles the RNA of all
+samples together and counts the reads of each gene. `amplisentinel steps --path metatranscriptome` shows the
+steps. Its count table has one row per gene and sample; `functional` turns it into one column per sample,
+by gene or by function:
+
+```bash
+amplisentinel functional --mode metatdenovo \
+  --table runs/RNA1/results/summary_tables/megahit.prodigal.counts.tsv.gz \
+  --annotation runs/RNA1/results/summary_tables/megahit.prodigal.kofamscan-uniq.tsv.gz --by ko
+```
+
+The tables of HUMAnN, one per sample, are joined by `functional --mode humann --table S1.tsv S2.tsv`.
 
 ## Commands
 
 ```bash
 export AMPLISENTINEL_WORKSPACE=workspaces/cervical-cancer   # or: amplisentinel -w <path> ...
 amplisentinel steps           # the steps in order, in plain words, next to the QIIME 2 command of each one
-amplisentinel steps --path profiling   # the steps of one route: amplicon, metagenome, profiling or other
+amplisentinel steps --path profiling   # the steps of one route: amplicon, metagenome, profiling, metatranscriptome or other
 amplisentinel steps P1        # the same steps, with what is on record for run P1 (--step asv shows one step)
 amplisentinel init            # registers runs from config/runs.yaml
 amplisentinel inventory       # data/accessions/*_runs.txt × ENA → .amplisentinel/inventory/
@@ -384,11 +401,11 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 | Domain | Commands |
 |---|---|
 | Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `decontam-py`, `outlier-audit` |
-| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `profile-table` (Kraken2 or Bracken reports to one table), `collapse-taxa`, `batch-audit`, `sensitivity` |
+| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `profile-table` (Kraken2, Bracken or MetaPhlAn reports to one table), `collapse-taxa`, `batch-audit`, `sensitivity` |
 | Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `richness-extrap` (Chao1/iChao1/ACE, Hill iNEXT, accumulation), `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`), `niche-audit` (Baselga / Levins / Pianka / FRI) |
 | Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `varpart` (2/3-block adjusted R2 partitioning), `procrustes` (symmetric/asymmetric Procrustes + PROTEST), `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
 | Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `aldex` (Monte Carlo Dirichlet-CLR Welch/Wilcoxon/KW), `maaslin` (multivariate GLM/LMM with REML/OLS), `da-consensus`, `indval`, `meta-effect` |
-| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
+| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/metatdenovo/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
 | Publication figures | `figure pcoa` (ellipses/centroids), `figure rarefaction` (CI ribbons + depth markers), `figure taxa-bar` (stacked top-N + Other), `figure volcano` (Volcano + MA), `figure heatmap` (clustered CLR + metadata strips), `figure network` (signed co-occurrence), `figure richness` (Hill iNEXT + accumulation) |
 | Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `biom-convert` (TSV/BIOM JSON/HDF5), `qza-export` (bidirectional QIIME 2 `.qza`), `export-r-script` (`phyloseq`, `mia`, `SpiecEasi`/`NetCoMi`, `vegan`), `submission-prep` / `submission-verify` (ENA Webin / NCBI SRA local kit + checksums), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
 

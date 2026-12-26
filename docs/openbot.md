@@ -64,7 +64,7 @@ Tools (76 total, all read only, all return the source file and its sha256):
 | `mixs_export_report` | local BioSample/SRA submission draft checklist (never transmitted) |
 | `metadata_reconcile_report` | workspace metadata vs ENA inventory discrepancies and mixed markers |
 | `taxonomy_check_report(run?)` | taxonomy completeness, homonyms, organelle counts, and harmonized names |
-| `profile_table_report(prefix?)` | table made from Kraken2 or Bracken reports at one rank, reads per sample, report hashes |
+| `profile_table_report(prefix?)` | table made from Kraken2, Bracken or MetaPhlAn reports at one rank, reads per sample, report hashes |
 | `collapse_taxa_report(prefix?)` | rank-collapsed taxon counts, unclassified read mass, and homonym collisions |
 
 ### Diversity, ordination, ecology, gradients, and time series (23 tools)
@@ -107,7 +107,7 @@ Tools (76 total, all read only, all return the source file and its sha256):
 | `meta_effect_report` | DerSimonian-Laird RE / IVW FE meta-analysis (pooled effect, I2, Q, tau2, LOSO) |
 | `cooccurrence_report` | CLR co-occurrence network counts, centrality, and bootstrap stability |
 | `cooccurrence_compare_report` | two-group network comparison (edge/hub Jaccard, permutation & Fisher-z tests) |
-| `functional_report(prefix?)` | PICRUSt2, weighted NSTI, gene panels, HUMAnN3, and AMR resistome summaries |
+| `functional_report(prefix?)` | PICRUSt2, weighted NSTI, gene panels, HUMAnN3 and nf-core/metatdenovo tables, and AMR resistome summaries |
 | `pathway_enrich_report(prefix?)` | ORA hypergeometric and rank-biserial Mann-Whitney U over KEGG/GMT/TSV sets |
 | `mags_report` | MIMAG tier counts from CheckM2 (or CheckM, or Binette), GTDB-Tk, QUAST, and rRNA/tRNA tables |
 | `ml_audit_report` | LOPO leakage counts, class balance, provenance hashes, SHAP rank stability |
