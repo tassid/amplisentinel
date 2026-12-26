@@ -199,7 +199,7 @@ def build_server(ws: Workspace):
     def functional_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.functional_report, prefix)
 
-    @server.tool(annotations=ro, description="MAG quality audit counts under Bowers et al. (2017) MIMAG tiers from CheckM2, GTDB-Tk, QUAST and RNA tables.")
+    @server.tool(annotations=ro, description="MAG quality audit counts under Bowers et al. (2017) MIMAG tiers from CheckM2 (or CheckM, or Binette), GTDB-Tk, QUAST and RNA tables.")
     def mags_report() -> dict[str, Any]:
         return q.mags_report(ws)
 

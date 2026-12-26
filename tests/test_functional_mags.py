@@ -174,3 +174,39 @@ def test_mags_names_with_and_without_the_fasta_ending(tmp_path):
     quast.write_text("Assembly\tN50\nA.1.fa\t111\nA.1\t222\n", encoding="utf-8")
     with pytest.raises(mags.MagsRefused, match="mesmo genoma"):
         mags.run_mags(Workspace.create(tmp_path / "ws2", name="bio"), checkm2_path=cm2, quast_path=quast)
+
+
+QUAST_REPORT = """Assembly\tbin.1\tbin.2
+# contigs (>= 0 bp)\t4\t9
+Total length (>= 0 bp)\t500100\t499976
+# contigs\t3\t1
+Total length\t499982\t499976
+GC (%)\t65.06\t35.03
+N50\t200111\t499976
+"""
+
+
+def test_mags_reads_the_checkm_and_quast_tables_of_galaxy(tmp_path):
+    """CheckM `--tab_table`, and the `report.tsv` of QUAST, with one column per genome."""
+    checkm, quast = tmp_path / "checkm.tsv", tmp_path / "report.tsv"
+    checkm.write_text("Bin Id\tMarker lineage\t# genomes\tCompleteness\tContamination\tGC\n"
+                      "bin.1\tk__Bacteria (UID203)\t5449\t95.67\t0.00\t65.1\nbin.2\troot (UID1)\t5656\t0.00\t0.00\t\n",
+                      encoding="utf-8")
+    quast.write_text(QUAST_REPORT, encoding="utf-8")
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    res = mags.run_mags(ws, checkm2_path=checkm, quast_path=quast)
+    assert res["quality_program"] == "CheckM" and res["genomes_not_in_table"] == {"quast": []}
+    rows = [line.split("\t") for line in Path(res["audit_table"]["path"]).read_text(encoding="utf-8").splitlines()]
+    assert [dict(zip(rows[0], r))["contig_n50"] for r in rows[1:]] == ["200111", "499976"]
+    assert [dict(zip(rows[0], r))["contigs"] for r in rows[1:]] == ["3", "1"]
+    assert [dict(zip(rows[0], r))["gc_content"] for r in rows[1:]] == ["0.651", "0.3503"]
+    assert ws.ledger.entries()[-1]["data"]["quality_program"] == "CheckM"
+
+
+def test_mags_reads_the_table_of_binette(tmp_path):
+    table = tmp_path / "final_bins_quality_reports.tsv"
+    table.write_text("name\torigin\tcompleteness\tcontamination\tscore\tcheckm2_model\tsize\tN50\tcoding_density\tcontig_count\n"
+                     "binette_bin1\tA\t96.1\t1.2\t93.7\tGradient Boost\t3200000\t51000\t0.9\t77\n", encoding="utf-8")
+    res = mags.run_mags(Workspace.create(tmp_path / "ws", name="bio"), checkm2_path=table)
+    row = Path(res["audit_table"]["path"]).read_text(encoding="utf-8").splitlines()[1].split("\t")
+    assert res["quality_program"] == "Binette" and row[4:7] == ["3200000", "51000", "77"]

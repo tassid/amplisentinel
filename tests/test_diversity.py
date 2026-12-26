@@ -162,3 +162,13 @@ def test_alpha_of_percentages_has_no_chao1(tmp_path, capsys):
     assert data["metrics_summary"]["chao1"]["median"] is None and data["metrics_summary"]["shannon"]["max"] > 0
     got = pd.read_csv(ws.metrics_dir / "alpha_samples.tsv", sep="\t", index_col=0)
     assert got["chao1_mean"].isna().all() and got["shannon_mean"].notna().all()
+
+
+def test_rule_of_observed_taxa_reads_what_alpha_writes(tmp_path):
+    from amplisentinel.measure import evaluate_bioinfo_rules
+
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    diversity.run_alpha(ws, table_path=_write_diversity_table(tmp_path), depth=0)
+    ws.rules_file.write_text("alpha:\n  observed_median_min: 10\n", encoding="utf-8")
+    res = evaluate_bioinfo_rules(ws)
+    assert [(v["metric"], v["value"]) for v in res["violations"]] == [("alpha.observed_median", 4.0)]

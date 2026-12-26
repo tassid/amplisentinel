@@ -203,7 +203,7 @@ OPTION_HELP: dict[str, str] = {
     "--mixs-package": "pacote MIxS usado na validação",
     "--package": "pacote MIxS do arquivo exportado",
     # Other tools' files
-    "--checkm2": "saída quality_report.tsv do CheckM2",
+    "--checkm2": "tabela de qualidade: quality_report.tsv do CheckM2, tabela do CheckM ou final_bins_quality_reports.tsv do Binette",
     "--gtdbtk": "saída summary.tsv do GTDB-Tk",
     "--quast": "saída report.tsv do QUAST",
     "--qza": "arquivo .qza do QIIME 2",

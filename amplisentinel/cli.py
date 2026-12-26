@@ -2494,12 +2494,12 @@ def cmd_mags(args) -> int:
         return 2
     t = res["counts_by_tier"]
     print(
-        f"mags: total={res['mags_total']}  high={t['high']}  high_comp_only={t['high_completeness_only']}  "
+        f"mags ({res['quality_program'] or 'programa não identificado'}): total={res['mags_total']}  high={t['high']}  high_comp_only={t['high_completeness_only']}  "
         f"medium={t['medium']}  low={t['low']}  contaminated={t['contaminated']}"
     )
     for table, missing in res["genomes_not_in_table"].items():
         if missing:
-            print(f"genomas do CheckM2 ausentes em {table}: {len(missing)} ({', '.join(missing[:5])})")
+            print(f"genomas da tabela de qualidade ausentes em {table}: {len(missing)} ({', '.join(missing[:5])})")
     if res["genomes_without_gtdb_name"]:
         print(f"genomas sem classificação na tabela do GTDB-Tk: {res['genomes_without_gtdb_name']}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
@@ -3510,7 +3510,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_functional)
 
-    s = sub.add_parser("mags", help="audita genomas montados (MAGs) pelos critérios MIMAG usando CheckM2, GTDB-Tk, QUAST e rRNA/tRNA")
+    s = sub.add_parser("mags", help="audita genomas montados (MAGs) pelos critérios MIMAG usando CheckM2 (ou CheckM, ou Binette), GTDB-Tk, QUAST e rRNA/tRNA")
     s.add_argument("--checkm2", required=True)
     s.add_argument("--gtdbtk", default=None)
     s.add_argument("--quast", default=None)

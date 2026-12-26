@@ -1,7 +1,9 @@
 """Metagenome-Assembled Genome (MAG) quality auditor under MIMAG criteria.
 
-`amplisentinel mags` merges CheckM2 (`quality_report.tsv`), optional GTDB-Tk
-(`gtdbtk.*.summary.tsv`), optional QUAST (`transposed_report.tsv`), and
+`amplisentinel mags` merges the quality table of CheckM2 (`quality_report.tsv`),
+CheckM (`--tab_table`) or Binette (`final_bins_quality_reports.tsv`), optional
+GTDB-Tk (`gtdbtk.*.summary.tsv`), optional QUAST (`transposed_report.tsv`, or the
+`report.tsv` that Galaxy gives, with one column per genome), and
 optional rRNA/tRNA marker counts (`--rna-table`) to classify each genome using
 Bowers et al. (2017) MIMAG thresholds:
 - `high`: completeness > 90%, contamination < 5%, plus 23S >= 1, 16S >= 1,
@@ -29,6 +31,7 @@ import pandas as pd
 
 from .common import (
     read_labeled_tsv,
+    read_tsv,
     sha256_file,
     utc_iso,
     write_json_atomic,
@@ -70,6 +73,28 @@ def _by_genome(table: dict[str, Any], what: str) -> Callable[[str], Any]:
     return find
 
 
+def _quality_program(table: pd.DataFrame) -> str | None:
+    """Program that wrote the quality table, from a column that only it has."""
+    for column, program in (("marker lineage", "CheckM"), ("completeness_model_used", "CheckM2"), ("checkm2_model", "Binette"),
+                            ("contig_count", "Binette")):
+        if _col_lookup(table, (column,)):
+            return program
+    return None
+
+
+def _read_quast(path: Path) -> pd.DataFrame:
+    """One row per genome, also from `report.tsv`, where QUAST writes one column per genome."""
+    table = read_labeled_tsv(path, MagsRefused)
+    first = table.columns[0]
+    if str(first).strip().lower() != "assembly" or "N50" not in set(table[first].astype(str).str.strip()):
+        return table
+    # read again as plain text: the names of its rows start with #, as comments do
+    raw = read_tsv(path, MagsRefused, header=None, dtype=str, encoding="utf-8-sig")
+    turned = raw.set_index(0).T
+    turned.columns = [str(c).strip() for c in turned.columns]
+    return turned.reset_index(drop=True)
+
+
 def _classify_mimag(
     completeness: float,
     contamination: float,
@@ -108,25 +133,27 @@ def run_mags(
 ) -> dict[str, Any]:
     """Audit MAG quality tables under Bowers et al. (2017) MIMAG tiers."""
     if not checkm2_path.exists():
-        raise MagsRefused(f"relatório CheckM2 não encontrado: {checkm2_path}")
+        raise MagsRefused(f"tabela de qualidade não encontrada: {checkm2_path}")
 
     cm = read_labeled_tsv(checkm2_path, MagsRefused)
     if cm.empty:
-        raise MagsRefused("relatório CheckM2 vazio")
+        raise MagsRefused(f"tabela de qualidade vazia: {checkm2_path}")
+    program = _quality_program(cm)
+    what = program or "tabela de qualidade"
 
     name_col = _col_lookup(cm, ("name", "bin id", "genome", "mag_id", "user_genome"))
     comp_col = _col_lookup(cm, ("completeness",))
     cont_col = _col_lookup(cm, ("contamination",))
     if not (name_col and comp_col and cont_col):
-        raise MagsRefused("CheckM2 precisa das colunas Name, Completeness e Contamination")
+        raise MagsRefused("a tabela de qualidade precisa das colunas Name (ou Bin Id), Completeness e Contamination")
     names = cm[name_col].astype(str).str.strip()
     if names.duplicated().any():
-        raise MagsRefused(f"genomas repetidos no CheckM2: {sorted(set(names[names.duplicated()]))[:5]}")
+        raise MagsRefused(f"{what}: genomas repetidos: {sorted(set(names[names.duplicated()]))[:5]}")
 
-    size_col = _col_lookup(cm, ("genome_size", "genome size (bp)", "total_length"))
+    size_col = _col_lookup(cm, ("genome_size", "genome size (bp)", "total_length", "size"))
     n50_col = _col_lookup(cm, ("contig_n50", "n50", "n50 (contigs)"))
     gc_col = _col_lookup(cm, ("gc_content", "gc", "gc (%)"))
-    contigs_col = _col_lookup(cm, ("total_contigs", "contigs", "# contigs"))
+    contigs_col = _col_lookup(cm, ("total_contigs", "contigs", "# contigs", "contig_count"))
 
     sources: dict[str, Any] = {
         "checkm2": {"path": str(checkm2_path), "sha256": sha256_file(checkm2_path)},
@@ -150,11 +177,12 @@ def run_mags(
     if quast_path is not None:
         if not quast_path.exists():
             raise MagsRefused(f"tabela QUAST não encontrada: {quast_path}")
-        qdf = read_labeled_tsv(quast_path, MagsRefused)
+        qdf = _read_quast(quast_path)
         q_id = _col_lookup(qdf, ("assembly", "name", "genome", "mag_id"))
         q_n50 = _col_lookup(qdf, ("n50",))
         q_len = _col_lookup(qdf, ("total length", "total_length"))
         q_cnt = _col_lookup(qdf, ("# contigs", "contigs"))
+        q_gc = _col_lookup(qdf, ("gc (%)",))
         if not q_id:
             raise MagsRefused("QUAST precisa da coluna Assembly/Name")
         for _, r in qdf.iterrows():
@@ -164,6 +192,7 @@ def run_mags(
                     "n50": float(r[q_n50]) if q_n50 and pd.notna(r[q_n50]) else None,
                     "genome_size": float(r[q_len]) if q_len and pd.notna(r[q_len]) else None,
                     "contigs": int(r[q_cnt]) if q_cnt and pd.notna(r[q_cnt]) else None,
+                    "gc": float(r[q_gc]) / 100.0 if q_gc and pd.notna(r[q_gc]) else None,
                 }
             except (ValueError, TypeError):
                 raise MagsRefused(f"QUAST contém valores não numéricos para {key}") from None
@@ -208,9 +237,9 @@ def run_mags(
             comp = float(r[comp_col])
             cont = float(r[cont_col])
         except (ValueError, TypeError):
-            raise MagsRefused(f"CheckM2 contém Completeness/Contamination não numérico para {gid}") from None
+            raise MagsRefused(f"{what} contém Completeness/Contamination não numérico para {gid}") from None
         if not (math.isfinite(comp) and math.isfinite(cont)):
-            raise MagsRefused(f"CheckM2 contém Completeness/Contamination NaN ou infinito para {gid}")
+            raise MagsRefused(f"{what} contém Completeness/Contamination NaN ou infinito para {gid}")
         q_info = find_quast(gid) or {}
         gsize = (
             float(r[size_col])
@@ -219,6 +248,10 @@ def run_mags(
         )
         n50 = float(r[n50_col]) if n50_col and pd.notna(r[n50_col]) else q_info.get("n50")
         gc = float(r[gc_col]) if gc_col and pd.notna(r[gc_col]) else None
+        if gc is not None and program == "CheckM":
+            gc /= 100.0  # CheckM writes a percentage; CheckM2, a fraction
+        if gc is None:
+            gc = q_info.get("gc")
         contigs = (
             int(r[contigs_col])
             if contigs_col and pd.notna(r[contigs_col])
@@ -275,6 +308,7 @@ def run_mags(
         "workspace": ws.name,
         "generated_at": utc_iso(),
         "mags_total": len(rows),
+        "quality_program": program,
         "rna_criteria_evaluated": has_rna,
         "counts_by_tier": {
             "high": int(tier_counts["high"]),
@@ -303,6 +337,7 @@ def run_mags(
         {
             "run": "mags",
             "mags_total": len(rows),
+            "quality_program": program,
             "rna_criteria_evaluated": has_rna,
             "counts_by_tier": payload["counts_by_tier"],
             "completeness_median": payload["completeness_median"],

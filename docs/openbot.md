@@ -109,7 +109,7 @@ Tools (76 total, all read only, all return the source file and its sha256):
 | `cooccurrence_compare_report` | two-group network comparison (edge/hub Jaccard, permutation & Fisher-z tests) |
 | `functional_report(prefix?)` | PICRUSt2, weighted NSTI, gene panels, HUMAnN3, and AMR resistome summaries |
 | `pathway_enrich_report(prefix?)` | ORA hypergeometric and rank-biserial Mann-Whitney U over KEGG/GMT/TSV sets |
-| `mags_report` | MIMAG tier counts from CheckM2, GTDB-Tk, QUAST, and rRNA/tRNA tables |
+| `mags_report` | MIMAG tier counts from CheckM2 (or CheckM, or Binette), GTDB-Tk, QUAST, and rRNA/tRNA tables |
 | `ml_audit_report` | LOPO leakage counts, class balance, provenance hashes, SHAP rank stability |
 | `biomarker_eval_report(prefix?)` | out-of-fold ROC-AUC DeLong/bootstrap CI, PR-AUC, Brier, ECE, per-study audit |
 | `bio_export_report(prefix?)` | BIOM v1, phyloseq, and AnnData export alignment counts, UUIDs, and hashes |
