@@ -271,7 +271,7 @@ def parse_report(path: Path, rank: str) -> Profile:
 
 
 def sample_name(path: Path, suffix: str | None) -> str:
-    """Name of the file without `suffix`, or without .txt, .tsv, .report, .kreport and .gz when none is given."""
+    """Name of the file without `suffix`, or without .txt, .tsv, .tabular, .report, .kreport and .gz when none is given."""
     name = path.name
     if suffix:
         if not name.endswith(suffix):
@@ -279,7 +279,7 @@ def sample_name(path: Path, suffix: str | None) -> str:
         name = name[: -len(suffix)]
     else:
         name = name.removesuffix(".gz")
-        for ending in (".txt", ".tsv", ".kreport", ".report"):
+        for ending in (".txt", ".tsv", ".tabular", ".kreport", ".report"):
             name = name.removesuffix(ending)
     if not name.strip():
         raise ProfileTableRefused(f"{path}: não sobra nome de amostra depois de tirar {suffix!r}")

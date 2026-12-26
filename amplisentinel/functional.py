@@ -7,6 +7,10 @@ modifying source files:
   (with optional Kruskal-Wallis test of NSTI across metadata groups), and
   targeted gene panels (built-in `nitrogen_cycle` or researcher-provided
   `--gene-list` TSV).
+  In mode `humann` the table can come in one file per sample, as HUMAnN and Galaxy
+  give it. The rows UNMAPPED, UNGROUPED and UNINTEGRATED are not functions: they
+  are left out of the counts and reported apart. `<prefix>_table.tsv` has only the
+  functions of the whole community, one column per sample, for the other commands.
 - Mode `amr`: parses AMRFinderPlus or Abricate/CARD TSV reports, summarizing
   gene hits by drug class, gene symbol, element type/subtype, and per-sample
   hit counts.
@@ -18,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -42,6 +47,7 @@ from .common import (
     write_json_atomic,
     write_text_atomic,
 )
+from .profile_table import ProfileTableRefused, named_reports
 from .workspace import Workspace
 
 BUILTIN_PANELS: dict[str, dict[str, str]] = {
@@ -57,6 +63,11 @@ BUILTIN_PANELS: dict[str, dict[str, str]] = {
 }
 
 
+# Rows that HUMAnN adds for what it could not name, not functions.
+NOT_FUNCTIONS = ("UNMAPPED", "READS_UNMAPPED", "UNGROUPED", "UNINTEGRATED")
+HUMANN_HEADER = re.compile(r"^(?P<sample>.*?)_Abundance(?:-(?P<unit>[A-Za-z]+))?$")
+
+
 class FunctionalRefused(Exception):
     """Functional summary could not start."""
 
@@ -68,6 +79,47 @@ def _read_tsv(path: Path) -> pd.DataFrame:
         return read_labeled_tsv(path, FunctionalRefused, compression="infer")
     except (gzip.BadGzipFile, EOFError, OSError) as exc:
         raise FunctionalRefused(f"arquivo compactado inválido ({exc}): {path}") from None
+
+
+def _humann_samples(table: pd.DataFrame, path: Path) -> tuple[pd.DataFrame, set[str]]:
+    """`S1_Abundance-RPKs` is the sample S1 in RPK. Returns the table with the sample names, and the units."""
+    units: set[str] = set()
+    names = [str(table.columns[0])]
+    for column in table.columns[1:]:
+        found = HUMANN_HEADER.match(str(column))
+        names.append(found["sample"] if found and found["sample"] else str(column))
+        if found:
+            units.add(found["unit"] or "sem unidade")
+    if len(set(names)) != len(names):
+        raise FunctionalRefused(f"{path}: amostras repetidas no cabeçalho: {', '.join(names[1:])}")
+    return table.set_axis(names, axis=1), units
+
+
+def _join_humann(paths: list[Path], suffix: str | None) -> tuple[pd.DataFrame, str | None]:
+    """One table from the files of HUMAnN. Several files are one sample each, named by the file."""
+    tables, units = [], set()
+    if len(paths) == 1:
+        if suffix:
+            raise FunctionalRefused("--suffix é para mais de uma tabela")
+        table, units = _humann_samples(_read_tsv(paths[0]), paths[0])
+    else:
+        try:
+            named = named_reports(paths, suffix)
+        except ProfileTableRefused as exc:
+            raise FunctionalRefused(str(exc)) from None
+        for sample, path in sorted(named.items()):
+            one, unit = _humann_samples(_read_tsv(path), path)
+            if one.shape[1] != 2:
+                raise FunctionalRefused(f"{path}: {one.shape[1] - 1} amostras; com mais de uma tabela, cada uma tem uma amostra")
+            if one.iloc[:, 0].duplicated().any():
+                raise FunctionalRefused(f"{path}: linha repetida: {one.iloc[:, 0][one.iloc[:, 0].duplicated()].iloc[0]}")
+            units |= unit
+            tables.append(one.set_axis(["id", sample], axis=1).set_index("id"))
+        # a function that a file does not list was not found in that sample
+        table = pd.concat(tables, axis=1, sort=True).fillna(0.0).rename_axis("id").reset_index()
+    if len(units) > 1:
+        raise FunctionalRefused(f"tabelas do HUMAnN em unidades diferentes: {', '.join(sorted(units))}")
+    return table, next(iter(units), None)
 
 
 def _load_gene_list(panel: str | None, gene_list_path: Path | None) -> dict[str, str]:
@@ -218,8 +270,9 @@ def _run_amr_summary(table_path: Path) -> tuple[dict[str, Any], pd.DataFrame]:
 def run_functional(
     ws: Workspace,
     *,
-    table_path: Path,
+    table_path: Path | list[Path],
     mode: str = "picrust2",
+    suffix: str | None = None,
     nsti_path: Path | None = None,
     metadata_path: Path | None = None,
     group_col: str | None = None,
@@ -234,11 +287,16 @@ def run_functional(
     if mode not in FUNC_MODES:
         raise FunctionalRefused(f"modo inválido: {mode}; aceitos: {', '.join(FUNC_MODES)}")
 
-    sources: dict[str, Any] = {
-        "table": {"path": str(table_path), "sha256": sha256_file(table_path)} if table_path.exists() else None,
-    }
-    if not table_path.exists():
-        raise FunctionalRefused(f"tabela funcional não encontrada: {table_path}")
+    paths = [table_path] if isinstance(table_path, Path) else list(table_path)
+    for path in paths:
+        if not path.is_file():
+            raise FunctionalRefused(f"tabela funcional não encontrada: {path}")
+    if mode != "humann" and (len(paths) != 1 or suffix):
+        raise FunctionalRefused(f"--mode {mode} lê uma tabela; mais de uma, e --suffix, só com --mode humann")
+    table_path = paths[0]
+    sources: dict[str, Any] = {"table": {"path": str(table_path), "sha256": sha256_file(table_path)}}
+    if len(paths) > 1:
+        sources = {"tables": [{"path": str(p), "sha256": sha256_file(p)} for p in paths]}
 
     out_pfx = prefix or f"functional_{mode}"
 
@@ -270,7 +328,11 @@ def run_functional(
         )
         return {"output": {"path": str(out_path), "sha256": out_sha}, **payload}
 
-    df = _read_tsv(table_path)
+    unit: str | None = None
+    if mode == "humann":
+        df, unit = _join_humann(paths, suffix)
+    else:
+        df = _read_tsv(table_path)
     if df.empty or df.shape[1] < 2:
         raise FunctionalRefused("tabela funcional precisa de coluna de ID e pelo menos 1 coluna de amostra")
 
@@ -297,6 +359,16 @@ def run_functional(
     ids = set(num_df.index)
     by_species = [("|" in i and i.split("|", 1)[0] in ids) for i in num_df.index]
     num_df = num_df[[not b for b in by_species]]
+    not_functions: dict[str, dict[str, float]] = {}
+    if mode == "humann":
+        totals = num_df.sum(axis=0)
+        for name in NOT_FUNCTIONS:
+            if name in num_df.index:
+                share = (100.0 * num_df.loc[[name]].sum(axis=0) / totals.where(totals > 0)).fillna(0.0)
+                not_functions[name] = {f"pct_{how}": round_value(float(getattr(share, how)())) for how in ("min", "median", "max")}
+        num_df = num_df[[i.split("|", 1)[0] not in NOT_FUNCTIONS for i in num_df.index]]
+        if num_df.empty:
+            raise FunctionalRefused("nenhuma função na tabela do HUMAnN, só leituras sem função")
 
     mat = num_df.to_numpy(dtype=float)
     n_features, n_samples = mat.shape
@@ -357,11 +429,22 @@ def run_functional(
     tsv_path = ws.metrics_dir / f"{out_pfx}_panel.tsv"
     tsv_sha = write_text_atomic(tsv_path, panel_df.to_csv(sep="\t", index=False))
 
+    humann: dict[str, Any] = {}
+    if mode == "humann":
+        table_out = ws.metrics_dir / f"{out_pfx}_table.tsv"
+        text = num_df.rename_axis("function").to_csv(sep="\t")
+        humann = {
+            "unit": unit,
+            "not_functions": not_functions,
+            "function_table": {"path": str(table_out), "sha256": write_text_atomic(table_out, text)},
+        }
+
     out_path = ws.metrics_dir / f"{out_pfx}.json"
     payload = {
         "workspace": ws.name,
         "generated_at": utc_iso(),
         "mode": mode,
+        **humann,
         "features_total": int(n_features),
         "features_nonzero": nonzero_features,
         "samples_count": int(n_samples),
@@ -392,6 +475,7 @@ def run_functional(
             "weighted_nsti_median": nsti_summary["median"] if nsti_summary else None,
             "sources": sources,
             "panel_table": payload["panel_table"],
+            **humann,
             "output": {"path": str(out_path), "sha256": out_sha},
         },
     )

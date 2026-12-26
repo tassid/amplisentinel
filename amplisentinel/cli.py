@@ -2452,8 +2452,9 @@ def cmd_functional(args) -> int:
     try:
         res = functional.run_functional(
             ws,
-            table_path=Path(args.table),
+            table_path=[Path(t) for t in args.table],
             mode=args.mode,
+            suffix=args.suffix,
             nsti_path=Path(args.nsti) if args.nsti else None,
             metadata_path=Path(args.metadata) if args.metadata else None,
             group_col=args.group_col,
@@ -2472,6 +2473,10 @@ def cmd_functional(args) -> int:
             f"functional ({res['mode']}): features={res['features_total']}  "
             f"amostras={res['samples_count']}  painel_detectados={res['panel_features_detected']}/{res['panel_features_queried']}"
         )
+        for name, share in (res.get("not_functions") or {}).items():
+            print(f"  {name} (não é função): mediana={share['pct_median']}%  de {share['pct_min']}% a {share['pct_max']}%")
+        if res.get("function_table"):
+            print(res["function_table"]["path"])
         if res.get("weighted_nsti"):
             nsti = res["weighted_nsti"]
             print(f"  weighted_nsti: median={nsti['median']}  max={nsti['max']}")
@@ -3499,7 +3504,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_cooccurrence_compare)
 
     s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3) ou resistoma (AMRFinderPlus/CARD)")
-    s.add_argument("--table", required=True)
+    s.add_argument("--table", required=True, nargs="+",
+                   help="tabela de funções; com --mode humann pode ser mais de uma, uma por amostra")
+    s.add_argument("--suffix", default=None, help="com mais de uma tabela, fim do nome dos arquivos que não é nome da amostra")
     s.add_argument("--mode", choices=list(choices.FUNCTIONAL_FUNC_MODES), default="picrust2")
     s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")
     s.add_argument("--metadata", default=None)

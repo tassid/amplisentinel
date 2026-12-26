@@ -210,3 +210,45 @@ def test_mags_reads_the_table_of_binette(tmp_path):
     res = mags.run_mags(Workspace.create(tmp_path / "ws", name="bio"), checkm2_path=table)
     row = Path(res["audit_table"]["path"]).read_text(encoding="utf-8").splitlines()[1].split("\t")
     assert res["quality_program"] == "Binette" and row[4:7] == ["3200000", "51000", "77"]
+
+
+def _humann(name, rows, unit="-RPKs"):
+    return f"# Gene Family\t{name}_Abundance{unit}\n" + "".join(f"{i}\t{v}\n" for i, v in rows)
+
+
+def test_humann_tables_of_one_sample_each_become_one(tmp_path, capsys):
+    """Galaxy gives one file per sample, always with the header humann_Abundance."""
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    one, two = tmp_path / "T1A_genes.tabular", tmp_path / "T1B_genes.tabular"
+    one.write_text(_humann("humann", [("UNMAPPED", 50.0), ("UniRef90_A", 30.0), ("UniRef90_A|g__X.s__Y", 30.0),
+                                      ("UniRef90_B: name", 20.0)]), encoding="utf-8")
+    two.write_text(_humann("humann", [("UNMAPPED", 10.0), ("UniRef90_A", 10.0), ("UNGROUPED", 0.0)]), encoding="utf-8")
+    assert main(["-w", str(ws.root), "functional", "--mode", "humann", "--table", str(two), str(one),
+                 "--suffix", "_genes.tabular"]) == 0
+    assert "UNMAPPED (não é função): mediana=50.0%" in capsys.readouterr().out
+    data = json.loads((ws.metrics_dir / "functional_humann.json").read_text(encoding="utf-8"))
+    assert (data["features_total"], data["samples_count"], data["unit"]) == (2, 2, "RPKs")
+    assert data["sample_sum_max"] == 50.0, "the reads without a function are not in the sum"
+    assert data["not_functions"]["UNGROUPED"]["pct_max"] == 0.0 and len(data["sources"]["tables"]) == 2
+    assert Path(data["function_table"]["path"]).read_text(encoding="utf-8") == (
+        "function\tT1A\tT1B\nUniRef90_A\t30.0\t10.0\nUniRef90_B: name\t20.0\t0.0\n")
+    assert main(["-w", str(ws.root), "alpha", "--table", data["function_table"]["path"], "--depth", "0"]) == 0
+
+
+def test_humann_refusals(tmp_path):
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    rpk, cpm, only, two = (tmp_path / f"{n}.tsv" for n in ("rpk", "cpm", "only", "two"))
+    rpk.write_text(_humann("a", [("F1", 1)]), encoding="utf-8")
+    cpm.write_text(_humann("b", [("F1", 1)], "-CPM"), encoding="utf-8")
+    only.write_text(_humann("a", [("UNMAPPED", 9)]), encoding="utf-8")
+    two.write_text("# Gene Family\ts1\ts2\nF1\t1\t2\n", encoding="utf-8")
+    for message, tables, options in (
+        ("unidades diferentes: CPM, RPKs", [rpk, cpm], {}),
+        ("só leituras sem função", [only], {}),
+        ("2 amostras; com mais de uma tabela", [rpk, two], {}),
+        ("mesma amostra", [rpk, rpk], {}),
+        ("mais de uma tabela", [rpk], {"suffix": ".tsv"}),
+        ("lê uma tabela", [rpk, cpm], {"mode": "picrust2"}),
+    ):
+        with pytest.raises(functional.FunctionalRefused, match=message):
+            functional.run_functional(ws, table_path=tables, **{"mode": "humann", **options})
