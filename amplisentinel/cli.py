@@ -2455,6 +2455,8 @@ def cmd_functional(args) -> int:
             table_path=[Path(t) for t in args.table],
             mode=args.mode,
             suffix=args.suffix,
+            annotation_path=Path(args.annotation) if args.annotation else None,
+            annotation_by=args.by,
             nsti_path=Path(args.nsti) if args.nsti else None,
             metadata_path=Path(args.metadata) if args.metadata else None,
             group_col=args.group_col,
@@ -3068,7 +3070,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("steps", help="mostra as etapas em ordem, em palavras simples, e quais já têm registro")
     s.add_argument("run", nargs="?", help="corrida de config/runs.yaml; sem ela, mostra só o mapa")
     s.add_argument("--step", help="detalhe de uma etapa: número ou nome (ex.: 5 ou asv)")
-    s.add_argument("--path", choices=["amplicon", "metagenome", "profiling", "other"],
+    s.add_argument("--path", choices=["amplicon", "metagenome", "profiling", "metatranscriptome", "other"],
                    help="mostra o mapa de um caminho sem ler nenhuma corrida")
     s.add_argument("--format", choices=["text", "json", "md"], default="text",
                    help="formato da saída; md gera docs/etapas.md")
@@ -3503,9 +3505,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_cooccurrence_compare)
 
-    s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3) ou resistoma (AMRFinderPlus/CARD)")
+    s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3, nf-core/metatdenovo) ou resistoma (AMRFinderPlus/CARD)")
     s.add_argument("--table", required=True, nargs="+",
                    help="tabela de funções; com --mode humann pode ser mais de uma, uma por amostra")
+    s.add_argument("--annotation", default=None,
+                   help="com --mode metatdenovo, tabela com uma linha por gene (ex.: *.kofamscan-uniq.tsv.gz)")
+    s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da função (ex.: ko)")
     s.add_argument("--suffix", default=None, help="com mais de uma tabela, fim do nome dos arquivos que não é nome da amostra")
     s.add_argument("--mode", choices=list(choices.FUNCTIONAL_FUNC_MODES), default="picrust2")
     s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")

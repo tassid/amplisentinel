@@ -56,7 +56,7 @@ FIGURES_RAREFACTION_METRICS = ("observed", "shannon", "simpson", "coverage")
 FIGURES_VOLCANO_MODES = ("auto", "volcano", "both")
 
 # functional
-FUNCTIONAL_FUNC_MODES = ("picrust2", "humann", "amr")
+FUNCTIONAL_FUNC_MODES = ("picrust2", "humann", "metatdenovo", "amr")
 
 # interop
 INTEROP_BIOM_TARGETS = ("tsv", "biom-json", "biom-hdf5")

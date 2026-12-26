@@ -166,6 +166,18 @@ def test_galaxy_tools_come_with_their_tutorial():
     assert "no Galaxy:\n  Bracken\n" in text and "tutorials/taxonomic-profiling/tutorial.html" in text
 
 
+@pytest.mark.parametrize(("pipeline", "path"), [
+    ("nf-core/ampliseq", "amplicon"), ("nf-core/mag", "metagenome"), ("nf-core/taxprofiler", "profiling"),
+    ("nf-core/metatdenovo", "metatranscriptome"), ("nf-core/rnaseq", "other")])
+def test_path_of_each_pipeline(tmp_path, pipeline, path):
+    ws = _ws(tmp_path)
+    ws.runs_file.write_text(f'runs:\n  R1:\n    pipeline: {{name: {pipeline}, release: "1.0.0"}}\n', encoding="utf-8")
+    ws.state.register(["R1"])
+    assert steps.steps_report(ws, "R1")["path"] == path
+    choices = next(a for a in _subcommands()["steps"]._actions if a.dest == "path").choices
+    assert list(choices) == list(steps.PATHS)
+
+
 def test_merge_does_not_apply_to_a_project_with_one_amplicon_run(tmp_path):
     ws = _ws(tmp_path)
     ws.runs_file.write_text("runs:\n  A1: {}\n", encoding="utf-8")
@@ -268,8 +280,21 @@ TAXPROFILER_OUTPUTS = {
 }
 
 
-@pytest.mark.parametrize(("outputs", "step"), [(MAG_OUTPUTS, s) for s in steps.METAGENOME]
-                         + [(TAXPROFILER_OUTPUTS, s) for s in steps.PROFILING], ids=lambda v: getattr(v, "id", ""))
+# Names from the output lists in the tests of nf-core/metatdenovo 2.1.0.
+METATDENOVO_OUTPUTS = {
+    "limpeza": ("trimgalore/fastqc/R1_1_val_1_fastqc.html",),
+    "ribossomo": ("bbmap/bbduk/SAMPLE1_PE.bbduk.log",),
+    "montagem": ("megahit/megahit_assembly.contigs.fa.gz", "quast/megahit.tsv"),
+    "genes": ("summary_tables/megahit.prodigal.counts.tsv.gz", "featurecounts/SAMPLE1_PE.prodigal.featureCounts.tsv"),
+    "funcao": ("summary_tables/megahit.prodigal.kofamscan-uniq.tsv.gz", "summary_tables/megahit.prodigal.emapper.tsv.gz"),
+    "taxonomia": ("summary_tables/megahit.prodigal.gtdb-r220-test.diamond.taxonomy.tsv.gz",),
+}
+OUTPUTS = [(MAG_OUTPUTS, steps.METAGENOME), (TAXPROFILER_OUTPUTS, steps.PROFILING),
+           (METATDENOVO_OUTPUTS, steps.METATRANSCRIPTOME)]
+
+
+@pytest.mark.parametrize(("outputs", "step"), [(o, s) for o, route in OUTPUTS for s in route],
+                         ids=lambda v: getattr(v, "id", ""))
 def test_steps_find_the_files_of_the_pipeline(tmp_path, outputs, step):
     for rel in outputs.get(step.id, ()):
         path = tmp_path / rel

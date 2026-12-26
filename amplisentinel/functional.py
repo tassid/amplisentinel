@@ -11,6 +11,10 @@ modifying source files:
   give it. The rows UNMAPPED, UNGROUPED and UNINTEGRATED are not functions: they
   are left out of the counts and reported apart. `<prefix>_table.tsv` has only the
   functions of the whole community, one column per sample, for the other commands.
+- Mode `metatdenovo`: the count table of nf-core/metatdenovo has one row per gene
+  and sample. It becomes genes x samples or, with `--annotation` (one row per gene)
+  and `--by` (one of its columns, such as `ko`), functions x samples. The reads of
+  genes without a name in that column are left out and reported apart.
 - Mode `amr`: parses AMRFinderPlus or Abricate/CARD TSV reports, summarizing
   gene hits by drug class, gene symbol, element type/subtype, and per-sample
   hit counts.
@@ -120,6 +124,36 @@ def _join_humann(paths: list[Path], suffix: str | None) -> tuple[pd.DataFrame, s
     if len(units) > 1:
         raise FunctionalRefused(f"tabelas do HUMAnN em unidades diferentes: {', '.join(sorted(units))}")
     return table, next(iter(units), None)
+
+
+def _gene_counts(path: Path, annotation: Path | None, by: str | None) -> tuple[pd.DataFrame, pd.Series]:
+    """Genes, or functions, x samples from a `*.counts.tsv.gz`; and the reads per sample of genes without a function."""
+    long = _read_tsv(path)
+    if not {"orf", "sample", "count"} <= set(long.columns):
+        raise FunctionalRefused(f"{path}: sem as colunas orf, sample e count do nf-core/metatdenovo")
+    counts = pd.to_numeric(long["count"], errors="coerce")
+    if long.empty or counts.isna().any() or (counts < 0).any():
+        raise FunctionalRefused(f"{path}: tabela vazia, ou coluna count com valor que não é uma contagem")
+    long = long.assign(count=counts, sample=long["sample"].astype(str))
+    if long.duplicated(["orf", "sample"]).any():
+        raise FunctionalRefused(f"{path}: gene repetido na mesma amostra: {long['orf'][long.duplicated(['orf', 'sample'])].iloc[0]}")
+    wide = long.pivot(index="orf", columns="sample", values="count").fillna(0.0)
+    nameless = pd.Series(0.0, index=wide.columns)
+    if annotation is not None:
+        table = _read_tsv(annotation)
+        if "orf" not in table.columns or by not in table.columns:
+            raise FunctionalRefused(f"{annotation}: precisa das colunas orf e {by}; tem: {', '.join(map(str, table.columns))}")
+        if table["orf"].duplicated().any():
+            raise FunctionalRefused(f"{annotation}: mais de uma linha para o gene {table['orf'][table['orf'].duplicated()].iloc[0]}; "
+                                    "as leituras dele contariam mais de uma vez")
+        names = table.set_index("orf")[by].dropna().astype(str).str.strip()
+        names = names[~names.isin(["", "-"])]
+        known = wide.index.isin(names.index)
+        nameless = wide[~known].sum(axis=0)
+        if not known.any():
+            raise FunctionalRefused(f"nenhum gene de {path} tem nome na coluna {by} de {annotation}")
+        wide = wide[known].groupby(names.reindex(wide.index[known]).to_numpy()).sum()
+    return wide.rename_axis("id").rename_axis(None, axis=1).reset_index(), nameless
 
 
 def _load_gene_list(panel: str | None, gene_list_path: Path | None) -> dict[str, str]:
@@ -273,6 +307,8 @@ def run_functional(
     table_path: Path | list[Path],
     mode: str = "picrust2",
     suffix: str | None = None,
+    annotation_path: Path | None = None,
+    annotation_by: str | None = None,
     nsti_path: Path | None = None,
     metadata_path: Path | None = None,
     group_col: str | None = None,
@@ -293,6 +329,8 @@ def run_functional(
             raise FunctionalRefused(f"tabela funcional não encontrada: {path}")
     if mode != "humann" and (len(paths) != 1 or suffix):
         raise FunctionalRefused(f"--mode {mode} lê uma tabela; mais de uma, e --suffix, só com --mode humann")
+    if bool(annotation_path) != bool(annotation_by) or (annotation_path and mode != "metatdenovo"):
+        raise FunctionalRefused("--annotation e --by vão juntos, e só com --mode metatdenovo")
     table_path = paths[0]
     sources: dict[str, Any] = {"table": {"path": str(table_path), "sha256": sha256_file(table_path)}}
     if len(paths) > 1:
@@ -331,6 +369,11 @@ def run_functional(
     unit: str | None = None
     if mode == "humann":
         df, unit = _join_humann(paths, suffix)
+    elif mode == "metatdenovo":
+        df, nameless = _gene_counts(table_path, annotation_path, annotation_by)
+        unit = "leituras"
+        if annotation_path is not None:
+            sources["annotation"] = {"path": str(annotation_path), "sha256": sha256_file(annotation_path), "column": annotation_by}
     else:
         df = _read_tsv(table_path)
     if df.empty or df.shape[1] < 2:
@@ -360,12 +403,18 @@ def run_functional(
     by_species = [("|" in i and i.split("|", 1)[0] in ids) for i in num_df.index]
     num_df = num_df[[not b for b in by_species]]
     not_functions: dict[str, dict[str, float]] = {}
+
+    def left_out(name: str, amount: pd.Series, totals: pd.Series) -> None:
+        share = (100.0 * amount / totals.where(totals > 0)).fillna(0.0)
+        not_functions[name] = {f"pct_{how}": round_value(float(getattr(share, how)())) for how in ("min", "median", "max")}
+
+    if mode == "metatdenovo" and annotation_path is not None:
+        left_out(f"gene sem {annotation_by}", nameless, num_df.sum(axis=0) + nameless)
     if mode == "humann":
         totals = num_df.sum(axis=0)
         for name in NOT_FUNCTIONS:
             if name in num_df.index:
-                share = (100.0 * num_df.loc[[name]].sum(axis=0) / totals.where(totals > 0)).fillna(0.0)
-                not_functions[name] = {f"pct_{how}": round_value(float(getattr(share, how)())) for how in ("min", "median", "max")}
+                left_out(name, num_df.loc[[name]].sum(axis=0), totals)
         num_df = num_df[[i.split("|", 1)[0] not in NOT_FUNCTIONS for i in num_df.index]]
         if num_df.empty:
             raise FunctionalRefused("nenhuma função na tabela do HUMAnN, só leituras sem função")
@@ -429,11 +478,11 @@ def run_functional(
     tsv_path = ws.metrics_dir / f"{out_pfx}_panel.tsv"
     tsv_sha = write_text_atomic(tsv_path, panel_df.to_csv(sep="\t", index=False))
 
-    humann: dict[str, Any] = {}
-    if mode == "humann":
+    joined: dict[str, Any] = {}
+    if mode in ("humann", "metatdenovo"):
         table_out = ws.metrics_dir / f"{out_pfx}_table.tsv"
-        text = num_df.rename_axis("function").to_csv(sep="\t")
-        humann = {
+        text = num_df.rename_axis("gene" if mode == "metatdenovo" and not annotation_by else "function").to_csv(sep="\t")
+        joined = {
             "unit": unit,
             "not_functions": not_functions,
             "function_table": {"path": str(table_out), "sha256": write_text_atomic(table_out, text)},
@@ -444,7 +493,7 @@ def run_functional(
         "workspace": ws.name,
         "generated_at": utc_iso(),
         "mode": mode,
-        **humann,
+        **joined,
         "features_total": int(n_features),
         "features_nonzero": nonzero_features,
         "samples_count": int(n_samples),
@@ -475,7 +524,7 @@ def run_functional(
             "weighted_nsti_median": nsti_summary["median"] if nsti_summary else None,
             "sources": sources,
             "panel_table": payload["panel_table"],
-            **humann,
+            **joined,
             "output": {"path": str(out_path), "sha256": out_sha},
         },
     )

@@ -252,3 +252,30 @@ def test_humann_refusals(tmp_path):
     ):
         with pytest.raises(functional.FunctionalRefused, match=message):
             functional.run_functional(ws, table_path=tables, **{"mode": "humann", **options})
+
+
+def test_gene_counts_of_metatdenovo_become_functions_by_sample(tmp_path, capsys):
+    import gzip
+
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    counts, ko = tmp_path / "megahit.prodigal.counts.tsv.gz", tmp_path / "megahit.prodigal.kofamscan-uniq.tsv.gz"
+    rows = [("g1", "R1", 10), ("g2", "R1", 5), ("g3", "R1", 5), ("g1", "R2", 1), ("g4", "R2", 3)]
+    counts.write_bytes(gzip.compress(("orf\tchr\tstart\tsample\tcount\ttpm\n" + "".join(
+        f"{g}\tk1\t1\t{s}\t{c}\t1.5\n" for g, s, c in rows)).encode()))
+    ko.write_bytes(gzip.compress(b"orf\tko\tscore\ng1\tK10944\t9\ng2\tK10944\t9\ng3\t-\t9\n"))
+    base = ["-w", str(ws.root), "functional", "--mode", "metatdenovo", "--table", str(counts)]
+    assert main(base) == 0
+    table = ws.metrics_dir / "functional_metatdenovo_table.tsv"
+    assert table.read_text(encoding="utf-8").splitlines()[:2] == ["gene\tR1\tR2", "g1\t10.0\t1.0"]
+    assert main([*base, "--annotation", str(ko), "--by", "ko", "--panel", "nitrogen_cycle"]) == 0
+    assert "gene sem ko (não é função): mediana=50.0%  de 25.0% a 75.0%" in capsys.readouterr().out
+    assert table.read_text(encoding="utf-8") == "function\tR1\tR2\nK10944\t15.0\t1.0\n"
+    data = json.loads((ws.metrics_dir / "functional_metatdenovo.json").read_text(encoding="utf-8"))
+    assert data["panel_features_detected"] == 1 and data["sources"]["annotation"]["column"] == "ko"
+
+    ko.write_bytes(gzip.compress(b"orf\tko\ng1\tK1\ng1\tK2\n"))
+    for message, options in (("mais de uma linha para o gene g1", {"annotation_by": "ko"}),
+                             ("precisa das colunas orf e name", {"annotation_by": "name"}),
+                             ("vão juntos", {})):
+        with pytest.raises(functional.FunctionalRefused, match=message):
+            functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=ko, **options)

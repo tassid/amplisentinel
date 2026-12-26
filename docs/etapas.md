@@ -178,13 +178,69 @@ Onde confunde:
 - **Qualidade e limpeza:** No nf-core/taxprofiler o corte só roda quando perform_shortread_qc ou perform_longread_qc está declarado. Sem eles saem só os gráficos de qualidade.
 - **Retirada do hospedeiro:** No nf-core/taxprofiler esta etapa só roda quando perform_shortread_hostremoval ou perform_longread_hostremoval está declarado.
 - **Nome de cada leitura:** O Kraken2 compara pedaços da leitura com genomas inteiros e conta leituras. O MetaPhlAn procura só genes marcadores e entrega proporções. Os dois números não são a mesma medida. A lista de bancos é um CSV com as colunas tool, db_name, db_params e db_path, e o parâmetro databases diz onde ele está.
-- **Estimativa por espécie:** No nf-core/taxprofiler o Bracken precisa de run_kraken2 também, e não roda em amostras de Nanopore (OXFORD_NANOPORE). Na coluna db_params, o que vem depois do ponto e vírgula é do Bracken.
+- **Estimativa por espécie:** No nf-core/taxprofiler o Bracken precisa de run_kraken2 também, e não roda em amostras de Nanopore (OXFORD_NANOPORE). Na coluna db_params, o que vem depois do ponto e vírgula é do Bracken. Com poucas leituras classificadas o Bracken para; o pipeline ignora esse erro e segue, e a amostra falta na tabela. O aviso aparece nesta página, e profile-table --run diz quais amostras ficaram sem relatório.
 - **Quem está em cada amostra:** No nf-core/taxprofiler esta etapa só roda quando run_krona está declarado.
-- **Tabela única por programa:** No Kraken2 esta tabela mistura níveis: a leitura que parou no gênero conta como gênero, ao lado das espécies dele. A tabela de um nível só vem de profile-table. Com taxpasta_add_name, taxpasta_add_rank ou taxpasta_add_lineage ela ganha colunas de texto, que alpha e beta recusam. No MetaPhlAn o número é a proporção multiplicada por um valor fixo, não uma contagem de leituras.
+- **Tabela única por programa:** No Kraken2 a linha 0 desta tabela são as leituras não classificadas: em alpha e beta ela conta como se fosse um organismo. A tabela também mistura níveis: a leitura que parou no gênero conta como gênero, ao lado das espécies dele. A tabela de um nível só vem de profile-table. Com taxpasta_add_name, taxpasta_add_rank ou taxpasta_add_lineage ela ganha colunas de texto, que alpha e beta recusam. No MetaPhlAn o número é a proporção multiplicada por um valor fixo, não uma contagem de leituras.
 - **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
 - **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
-- **Tabela do projeto em um nível:** A leitura que parou acima do nível escolhido fica fora da tabela e é contada por amostra. Relatórios feitos com bancos diferentes são recusados quando o mesmo organismo aparece com duas linhagens.
-- **Diversidade:** Com --depth 0, que não sorteia leituras, Shannon e Bray-Curtis são as mesmas contas do Krakentools. O Simpson é outra: aqui 1 - soma de p², no Krakentools 1 - soma de n(n-1)/N(N-1). beta precisa de pelo menos 3 amostras; o tutorial do Galaxy usa 2.
+- **Tabela do projeto em um nível:** A leitura que parou acima do nível escolhido fica fora da tabela e é contada por amostra. Relatórios feitos com bancos diferentes são recusados quando o mesmo organismo aparece com duas linhagens. No MetaPhlAn a tabela é de porcentagens, então Chao1 e Fisher ficam vazios em alpha.
+- **Diversidade:** Com --depth 0, que não sorteia leituras, Shannon, Berger-Parker, Fisher e Bray-Curtis são as mesmas contas do Krakentools. O Simpson é outra: aqui 1 - soma de p², no Krakentools 1 - soma de n(n-1)/N(N-1). beta precisa de pelo menos 3 amostras; o tutorial do Galaxy usa 2.
+
+## Metatranscriptoma (RNA da comunidade), com nf-core/metatdenovo
+
+### Antes de rodar
+
+Você prepara. As escolhas da pesquisadora nas fases seguintes são escritas em config/runs.yaml antes de rodar, porque o pipeline não para no meio para perguntar.
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |
+|---|---|---|---|---|---|
+| 1 | Planilha das amostras (`planilha`) | Lista as amostras e o que se sabe de cada uma (grupo, paciente, local, data). | uma tabela TSV: uma linha por amostra, primeira coluna com o nome da amostra | quais colunas descrevem o estudo | `qiime metadata tabulate` |
+| 2 | Arquivos FASTQ (`arquivos`) | Reúne as leituras do sequenciador e confere se cada arquivo está inteiro. | FASTQ conferidos, um ou dois por amostra | de onde vêm os arquivos | `qiime tools import`<br>`qiime demux emp-single` |
+
+### O pipeline faz sozinho
+
+Um comando só. Nos tutoriais do QIIME 2, cada etapa desta fase é um comando à parte.
+
+Comando: `amplisentinel run <CORRIDA>`
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
+|---|---|---|---|---|---|---|
+| 3 | Qualidade e limpeza (`limpeza`) | Mostra a qualidade e corta adaptadores e pontas de baixa confiança. | gráficos de qualidade e leituras limpas | se corta ou não |  | FastQC<br>Cutadapt<br>MultiQC<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
+| 4 | Retirada do RNA ribossômico (`ribossomo`) | Tira as leituras de RNA ribossômico (rRNA). Ele é a maior parte do RNA de uma célula e não mostra quais genes estavam em uso. | leituras sem as sequências desse FASTA | qual FASTA de sequências a retirar |  | Filter with SortMeRNA<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
+| 5 | Montagem (`montagem`) | Emenda leituras curtas de todas as amostras juntas em trechos longos, chamados contigs, e mede os contigs. | contigs e relatório QUAST | montador |  |  |
+| 6 | Genes e contagem (`genes`) | Procura genes nos contigs e conta quantas leituras de cada amostra caem em cada gene. | tabela de contagem: uma linha por gene e amostra | programa que procura os genes |  |  |
+| 7 | Funções (`funcao`) | Compara cada gene com bancos de funções e diz a função conhecida de cada um. | tabelas gene para função | quais bancos |  | HUMAnN<br>Regroup HUMAnN table features<br>Rename features of a HUMAnN generated table<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
+| 8 | De quem são os genes (`taxonomia`) | Compara cada gene com um banco de referência e diz de qual organismo ele parece vir. | tabela gene para linhagem | qual banco e qual versão |  | MetaPhlAn<br>Krona pie chart<br>GraPhlAn<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
+
+### Depois de rodar
+
+Cada linha é um comando seu.
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |
+|---|---|---|---|---|---|
+| 9 | Números da corrida (`conferir`) | Lê os números dos relatórios do pipeline (arquivos entregues e MultiQC) e compara com as regras que você escreveu. | métricas da corrida em .amplisentinel/metrics/ | os limites de cada regra |  |
+| 10 | Guardar (`guardar`) | Copia os resultados para fora deste computador e confere a cópia. Depois, clean libera espaço. | cópia conferida no destino configurado | quando apagar os FASTQ locais |  |
+
+### Perguntas do estudo
+
+Trabalha com as tabelas de genes ou de funções de todas as amostras.
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
+|---|---|---|---|---|---|---|
+| 11 | Tabela de funções do projeto (`tabela`) | Soma as leituras dos genes que têm a mesma função, em uma tabela com todas as amostras, e procura nela os genes de interesse. | funções x amostras em .amplisentinel/metrics/ | qual banco de funções dá o nome, e a lista de genes de interesse |  | Split a HUMAnN table<br>Renormalize a HUMAnN generated table<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
+| 12 | Análises do projeto (`analises`) | Compara amostras e grupos, função por função ou organismo por organismo. | tabelas em .amplisentinel/metrics/ e figuras | a pergunta, os grupos e o método |  |  |
+
+Onde confunde:
+
+- **Planilha das amostras:** O nome da amostra precisa ser idêntico na planilha e nos arquivos, e não pode repetir. Editores de planilha podem trocar datas e números ao salvar.
+- **Arquivos FASTQ:** Um arquivo por amostra é single-end; dois (R1 e R2) é paired-end. Se um arquivo só mistura todas as amostras (multiplexado), a separação (demux) vem antes desta etapa e fica fora do AmpliSentinel.
+- **Retirada do RNA ribossômico:** No nf-core/metatdenovo esta etapa só roda quando sequence_filter está declarado, com o programa BBDuk.
+- **Montagem:** É a maior diferença para o tutorial do Galaxy, que não monta: lá o MetaPhlAn e o HUMAnN leem as leituras direto e comparam com bancos de genes conhecidos. Aqui os genes saem das próprias amostras.
+- **Funções:** No nf-core/metatdenovo os quatro bancos já vêm ligados e são baixados na primeira vez.
+- **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
+- **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
+- **Tabela de funções do projeto:** No nf-core/metatdenovo a contagem está em summary_tables/*.counts.tsv.gz e a função em outra tabela, como *.kofamscan-uniq.tsv.gz (coluna ko). No HUMAnN, UNMAPPED, UNGROUPED e UNINTEGRATED não são funções. Nos dois casos, o que não tem função conhecida fica fora da tabela e a parte dele é mostrada.
+- **Análises do projeto:** Muito RNA de um gene pode vir de um gene mais usado ou de um organismo mais numeroso. O RNA sozinho não separa os dois; o DNA das mesmas amostras separa.
 
 ## Outro pipeline declarado em config/runs.yaml
 
@@ -229,6 +285,6 @@ Onde cada módulo da trilha [Metagenomics data processing and analysis for micro
 | 5. Diversidade | [Calculating α and β diversity from microbiome taxonomic data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/diversity/tutorial.html) | profiling: `tabela`, `diversidade` |
 | 6. Montagem | [Assembly of metagenomic sequencing data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-assembly/tutorial.html) | metagenome: `montagem` |
 | 7. Separação em genomas | [Binning of metagenomic sequencing data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-binning/tutorial.html) | metagenome: `genomas`, `mags` |
-| 8. Metatranscriptoma (RNA) | [Metatranscriptomics analysis using microbiome RNA-seq data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) | sem etapas próprias. O tutorial usa SortMeRNA, MetaPhlAn e HUMAnN; `amplisentinel functional` lê as tabelas do HUMAnN |
+| 8. Metatranscriptoma (RNA) | [Metatranscriptomics analysis using microbiome RNA-seq data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) | metatranscriptome: `limpeza`, `ribossomo`, `funcao`, `taxonomia`, `tabela` |
 | Continuação: plasmídeos | [Query an annotated mobile genetic element database to identify and annotate genetic elements (e.g. plasmids) in metagenomics data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metaplasmidome_query/tutorial.html) | sem etapas próprias |
 | Continuação: patógenos em alimentos | [Pathogen detection from (direct Nanopore) sequencing data using Galaxy - Foodborne Edition](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/pathogen-detection-from-nanopore-foodborne-data/tutorial.html) | metagenome: `hospedeiro`, `funcao`<br>profiling: `hospedeiro` |

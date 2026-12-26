@@ -10,8 +10,9 @@ the researcher. They never give a value for a choice, never judge a result and
 never say what to do next (CLAUDE.md: data, not opinions).
 
 Output file names come from the documentation of nf-core/ampliseq 3.1.0,
-nf-core/mag 5.0.0 and nf-core/taxprofiler 2.0.1, checked against the output lists
-in the tests of nf-core/mag 5.0.0 and 5.5.0 and of nf-core/taxprofiler 2.0.1.
+nf-core/mag 5.0.0, nf-core/taxprofiler 2.0.1 and nf-core/metatdenovo 2.1.0,
+checked against the output lists in the tests of nf-core/mag 5.0.0 and 5.5.0, of
+nf-core/taxprofiler 2.0.1 and of nf-core/metatdenovo 2.1.0.
 Another release can use other names; then the step shows "sem registro" although
 the pipeline did it.
 
@@ -34,6 +35,7 @@ from .workspace import Workspace
 
 MAG = "nf-core/mag"
 TAXPROFILER = "nf-core/taxprofiler"
+METATDENOVO = "nf-core/metatdenovo"
 
 RECORDED = "com registro"
 NOT_RECORDED = "sem registro"
@@ -85,8 +87,7 @@ GALAXY_MODULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("5. Diversidade", ("diversity",), ""),
     ("6. Montagem", ("metagenomics-assembly",), ""),
     ("7. Separação em genomas", ("metagenomics-binning",), ""),
-    ("8. Metatranscriptoma (RNA)", ("metatranscriptomics",),
-     "sem etapas próprias. O tutorial usa SortMeRNA, MetaPhlAn e HUMAnN; `amplisentinel functional` lê as tabelas do HUMAnN"),
+    ("8. Metatranscriptoma (RNA)", ("metatranscriptomics",), ""),
     ("Continuação: plasmídeos", ("metaplasmidome_query",), "sem etapas próprias"),
     ("Continuação: patógenos em alimentos", ("pathogen-detection-from-nanopore-foodborne-data",), ""),
 )
@@ -565,7 +566,9 @@ PROFILING: tuple[Step, ...] = (
         choice="o nível da estimativa e o tamanho da leitura, na coluna db_params da lista de bancos",
         params=("run_bracken", "bracken_save_intermediatekraken2"),
         note="No nf-core/taxprofiler o Bracken precisa de run_kraken2 também, e não roda em amostras de Nanopore "
-        "(OXFORD_NANOPORE). Na coluna db_params, o que vem depois do ponto e vírgula é do Bracken.",
+        "(OXFORD_NANOPORE). Na coluna db_params, o que vem depois do ponto e vírgula é do Bracken. Com poucas leituras "
+        "classificadas o Bracken para; o pipeline ignora esse erro e segue, e a amostra falta na tabela. O aviso aparece nesta "
+        "página, e profile-table --run diz quais amostras ficaram sem relatório.",
         files=("bracken/**/*",),
     ),
     Step(
@@ -588,7 +591,8 @@ PROFILING: tuple[Step, ...] = (
         tutorial="taxonomic-profiling",
         params=("run_profile_standardisation", "standardisation_taxpasta_format", "taxpasta_taxonomy_dir",
                 "taxpasta_add_name", "taxpasta_add_rank", "taxpasta_add_lineage"),
-        note="No Kraken2 esta tabela mistura níveis: a leitura que parou no gênero conta como gênero, ao lado das espécies "
+        note="No Kraken2 a linha 0 desta tabela são as leituras não classificadas: em alpha e beta ela conta como se fosse "
+        "um organismo. A tabela também mistura níveis: a leitura que parou no gênero conta como gênero, ao lado das espécies "
         "dele. A tabela de um nível só vem de profile-table. Com taxpasta_add_name, taxpasta_add_rank ou "
         "taxpasta_add_lineage ela ganha colunas de texto, que alpha e beta recusam. No MetaPhlAn o número é a proporção "
         "multiplicada por um valor fixo, não uma contagem de leituras.",
@@ -599,13 +603,15 @@ PROFILING: tuple[Step, ...] = (
     Step(
         "tabela", "estudo", "Tabela do projeto em um nível",
         "Junta os relatórios de todas as amostras em uma tabela de um nível só e guarda a linhagem à parte.",
-        "relatórios do Kraken2 ou do Bracken, um por amostra, do pipeline ou baixados do Galaxy",
+        "relatórios do Kraken2, do Bracken ou do MetaPhlAn, um por amostra, do pipeline ou baixados do Galaxy",
         "contagem (organismos x amostras), taxonomia e leituras por amostra em .amplisentinel/metrics/profile_table/",
         tutorial="diversity",
-        commands=("amplisentinel profile-table <RELATÓRIOS> --rank <NÍVEL>",),
+        commands=("amplisentinel profile-table --run <CORRIDA> --db <BANCO> --rank <NÍVEL>",
+                  "amplisentinel profile-table <RELATÓRIOS> --rank <NÍVEL>"),
         choice="qual nível (espécie, gênero, família...)",
         note="A leitura que parou acima do nível escolhido fica fora da tabela e é contada por amostra. Relatórios feitos "
-        "com bancos diferentes são recusados quando o mesmo organismo aparece com duas linhagens.",
+        "com bancos diferentes são recusados quando o mesmo organismo aparece com duas linhagens. No MetaPhlAn a tabela é de "
+        "porcentagens, então Chao1 e Fisher ficam vazios em alpha.",
         events=("profile_table_recorded",),
         project=True,
     ),
@@ -618,10 +624,11 @@ PROFILING: tuple[Step, ...] = (
         galaxy=("Krakentools: Calculate alpha diversity",
                 "Krakentools: Calculate beta diversity (Bray-Curtis dissimilarity)"),
         tutorial="diversity",
-        commands=("amplisentinel rarefaction-curve", "amplisentinel alpha", "amplisentinel beta", "amplisentinel permdisp"),
+        commands=("amplisentinel rarefaction-curve", "amplisentinel alpha --extra berger_parker inverse_simpson fisher_alpha",
+                  "amplisentinel beta", "amplisentinel permdisp"),
         choice="quantas leituras por amostra e quais grupos são comparados",
-        note="Com --depth 0, que não sorteia leituras, Shannon e Bray-Curtis são as mesmas contas do Krakentools. O Simpson "
-        "é outra: aqui 1 - soma de p², no Krakentools 1 - soma de n(n-1)/N(N-1). beta precisa de pelo menos 3 amostras; o "
+        note="Com --depth 0, que não sorteia leituras, Shannon, Berger-Parker, Fisher e Bray-Curtis são as mesmas contas do "
+        "Krakentools. O Simpson é outra: aqui 1 - soma de p², no Krakentools 1 - soma de n(n-1)/N(N-1). beta precisa de pelo menos 3 amostras; o "
         "tutorial do Galaxy usa 2.",
         events=("rarefaction_curve_recorded", "alpha_diversity_recorded", "beta_diversity_recorded", "permdisp_metrics"),
         project=True,
@@ -636,6 +643,114 @@ PROFILING: tuple[Step, ...] = (
                   "amplisentinel figure", "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
         events=("taxa_collapsed", "between_metrics", "diff_abund_recorded", "figure_recorded"),
+        project=True,
+    ),
+)
+
+METATRANSCRIPTOME_PHASES = (
+    BEFORE, DURING, AFTER,
+    Phase("estudo", "Perguntas do estudo", "Trabalha com as tabelas de genes ou de funções de todas as amostras."),
+)
+METATRANSCRIPTOME: tuple[Step, ...] = (
+    SHEET,
+    FILES,
+    Step(
+        "limpeza", "pipeline", "Qualidade e limpeza",
+        "Mostra a qualidade e corta adaptadores e pontas de baixa confiança.",
+        "FASTQ",
+        "gráficos de qualidade e leituras limpas",
+        galaxy=("FastQC", "Cutadapt", "MultiQC"),
+        tutorial="metatranscriptomics",
+        choice="se corta ou não",
+        params=("skip_trimming", "trim_nextseq"),
+        skip=("skip_fastqc",),
+        files=("trimgalore/**/*",),
+    ),
+    Step(
+        "ribossomo", "pipeline", "Retirada do RNA ribossômico",
+        "Tira as leituras de RNA ribossômico (rRNA). Ele é a maior parte do RNA de uma célula e não mostra quais genes estavam em uso.",
+        "leituras limpas e um FASTA com as sequências a retirar",
+        "leituras sem as sequências desse FASTA",
+        galaxy=("Filter with SortMeRNA",),
+        tutorial="metatranscriptomics",
+        choice="qual FASTA de sequências a retirar",
+        params=("sequence_filter",),
+        note="No nf-core/metatdenovo esta etapa só roda quando sequence_filter está declarado, com o programa BBDuk.",
+        files=("bbmap/bbduk/*",),
+    ),
+    Step(
+        "montagem", "pipeline", "Montagem",
+        "Emenda leituras curtas de todas as amostras juntas em trechos longos, chamados contigs, e mede os contigs.",
+        "leituras sem rRNA",
+        "contigs e relatório QUAST",
+        choice="montador",
+        params=("assembler", "min_contig_length", "bbnorm", "user_assembly"),
+        note="É a maior diferença para o tutorial do Galaxy, que não monta: lá o MetaPhlAn e o HUMAnN leem as leituras "
+        "direto e comparam com bancos de genes conhecidos. Aqui os genes saem das próprias amostras.",
+        files=("megahit/*", "spades/*", "quast/*.tsv"),
+    ),
+    Step(
+        "genes", "pipeline", "Genes e contagem",
+        "Procura genes nos contigs e conta quantas leituras de cada amostra caem em cada gene.",
+        "contigs e leituras sem rRNA",
+        "tabela de contagem: uma linha por gene e amostra",
+        choice="programa que procura os genes",
+        params=("orf_caller", "bbmap_minid", "skip_protein_consolidation"),
+        files=("summary_tables/*.counts.tsv.gz", "featurecounts/*"),
+    ),
+    Step(
+        "funcao", "pipeline", "Funções",
+        "Compara cada gene com bancos de funções e diz a função conhecida de cada um.",
+        "genes e os bancos",
+        "tabelas gene para função",
+        galaxy=("HUMAnN", "Regroup HUMAnN table features", "Rename features of a HUMAnN generated table"),
+        tutorial="metatranscriptomics",
+        choice="quais bancos",
+        params=("skip_eggnog", "skip_kofamscan", "skip_dbcan", "skip_interproscan"),
+        note="No nf-core/metatdenovo os quatro bancos já vêm ligados e são baixados na primeira vez.",
+        files=("summary_tables/*.emapper.tsv.gz", "summary_tables/*.kofamscan*.tsv.gz", "summary_tables/*.dbcan.tsv.gz",
+               "summary_tables/*.interproscan.tsv.gz", "summary_tables/*.prokka-annotations.tsv.gz"),
+    ),
+    Step(
+        "taxonomia", "pipeline", "De quem são os genes",
+        "Compara cada gene com um banco de referência e diz de qual organismo ele parece vir.",
+        "genes e o banco",
+        "tabela gene para linhagem",
+        galaxy=("MetaPhlAn", "Krona pie chart", "GraPhlAn"),
+        tutorial="metatranscriptomics",
+        choice="qual banco e qual versão",
+        params=("diamond_dbs", "eukulele_db", "skip_eukulele"),
+        files=("summary_tables/*.taxonomy.tsv.gz", "summary_tables/*.taxonomy-taxdump.tsv.gz"),
+    ),
+    MEASURE_OTHER,
+    STORE,
+    Step(
+        "tabela", "estudo", "Tabela de funções do projeto",
+        "Soma as leituras dos genes que têm a mesma função, em uma tabela com todas as amostras, e procura nela os genes de interesse.",
+        "contagem e função de cada gene (nf-core/metatdenovo), ou tabelas do HUMAnN rodado no Galaxy",
+        "funções x amostras em .amplisentinel/metrics/",
+        galaxy=("Split a HUMAnN table", "Renormalize a HUMAnN generated table"),
+        tutorial="metatranscriptomics",
+        commands=("amplisentinel functional --mode metatdenovo --table <CONTAGEM> --annotation <FUNÇÕES> --by <COLUNA>",
+                  "amplisentinel functional --mode humann --table <TABELAS>", "amplisentinel pathway-enrich"),
+        choice="qual banco de funções dá o nome, e a lista de genes de interesse",
+        note="No nf-core/metatdenovo a contagem está em summary_tables/*.counts.tsv.gz e a função em outra tabela, como "
+        "*.kofamscan-uniq.tsv.gz (coluna ko). No HUMAnN, UNMAPPED, UNGROUPED e UNINTEGRATED não são funções. Nos dois casos, "
+        "o que não tem função conhecida fica fora da tabela e a parte dele é mostrada.",
+        events=("functional_recorded",),
+        project=True,
+    ),
+    Step(
+        "analises", "estudo", "Análises do projeto",
+        "Compara amostras e grupos, função por função ou organismo por organismo.",
+        "tabela de funções e planilha",
+        "tabelas em .amplisentinel/metrics/ e figuras",
+        commands=("amplisentinel beta", "amplisentinel between", "amplisentinel diff-abund", "amplisentinel figure",
+                  "amplisentinel report"),
+        choice="a pergunta, os grupos e o método",
+        note="Muito RNA de um gene pode vir de um gene mais usado ou de um organismo mais numeroso. O RNA sozinho não separa "
+        "os dois; o DNA das mesmas amostras separa.",
+        events=("beta_diversity_recorded", "between_metrics", "diff_abund_recorded", "figure_recorded"),
         project=True,
     ),
 )
@@ -674,6 +789,8 @@ PATHS: dict[str, Route] = {
     "metagenome": Route("metagenome", "Metagenoma (DNA inteiro), com nf-core/mag", METAGENOME_PHASES, METAGENOME),
     "profiling": Route("profiling", "Metagenoma sem montagem (nome direto nas leituras), com nf-core/taxprofiler",
                        PROFILING_PHASES, PROFILING),
+    "metatranscriptome": Route("metatranscriptome", "Metatranscriptoma (RNA da comunidade), com nf-core/metatdenovo",
+                               METATRANSCRIPTOME_PHASES, METATRANSCRIPTOME),
     "other": Route("other", "Outro pipeline declarado em config/runs.yaml", OTHER_PHASES, OTHER),
 }
 
@@ -681,7 +798,7 @@ PATHS: dict[str, Route] = {
 def path_of(rc: RunConfig | None) -> str:
     if rc is None or rc.pipeline.name == AMPLISEQ:
         return "amplicon"
-    return {MAG: "metagenome", TAXPROFILER: "profiling"}.get(rc.pipeline.name, "other")
+    return {MAG: "metagenome", TAXPROFILER: "profiling", METATDENOVO: "metatranscriptome"}.get(rc.pipeline.name, "other")
 
 
 def _declared(rc: RunConfig, step: Step) -> dict[str, Any]:
