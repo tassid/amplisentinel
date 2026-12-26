@@ -1199,6 +1199,15 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
     return _page(ws, f"Corrida {run}", body, refresh=jobs.running() is not None)
 
 
+def _galaxy_text(item: dict) -> str:
+    """Tools of the Galaxy tutorial of this step, and the link to it."""
+    tutorial = item["galaxy_tutorial"]
+    lines = [_esc(name) for name in item["galaxy_tools"]]
+    if tutorial:
+        lines.append(f'tutorial: <a href="{_esc(tutorial["url"])}" rel="noreferrer">{_esc(tutorial["title"])}</a>')
+    return "<br>".join(lines)
+
+
 def _step_details(item: dict, run: str | None) -> str:
     def codes(values: list[str]) -> str:
         return "<br>".join(f"<code>{_esc(v.replace('<CORRIDA>', run) if run else v)}</code>" for v in values)
@@ -1211,6 +1220,7 @@ def _step_details(item: dict, run: str | None) -> str:
         ("onde confunde", _esc(item["note"])),
         ("comandos avulsos" if item["phase"] == "pipeline" else "comandos", codes(item["amplisentinel_commands"])),
         ("no QIIME 2", codes(item["qiime2_commands"])),
+        ("no Galaxy", _galaxy_text(item)),
     ]
     tag = ""
     if run:

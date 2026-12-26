@@ -24,7 +24,7 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (75 total, all read only, all return the source file and its sha256):
+Tools (76 total, all read only, all return the source file and its sha256):
 
 ### Core pipeline, ledger, and workspace (14 tools)
 
@@ -46,7 +46,7 @@ Tools (75 total, all read only, all return the source file and its sha256):
 | `between_metrics` | between-project PERMANOVA metrics |
 | `folds` | deterministic LOPO ML folds |
 
-### Bioinformatics catalog, QC, decontamination, metadata, and taxonomy (15 tools)
+### Bioinformatics catalog, QC, decontamination, metadata, and taxonomy (16 tools)
 
 | Tool | Returns |
 |---|---|
@@ -64,6 +64,7 @@ Tools (75 total, all read only, all return the source file and its sha256):
 | `mixs_export_report` | local BioSample/SRA submission draft checklist (never transmitted) |
 | `metadata_reconcile_report` | workspace metadata vs ENA inventory discrepancies and mixed markers |
 | `taxonomy_check_report(run?)` | taxonomy completeness, homonyms, organelle counts, and harmonized names |
+| `profile_table_report(prefix?)` | table made from Kraken2 or Bracken reports at one rank, reads per sample, report hashes |
 | `collapse_taxa_report(prefix?)` | rank-collapsed taxon counts, unclassified read mass, and homonym collisions |
 
 ### Diversity, ordination, ecology, gradients, and time series (23 tools)

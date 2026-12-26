@@ -1924,6 +1924,23 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<tbody>{top_rows}</tbody></table>"
         )
 
+    for ptpath in by_kind.get("profile_table", []):
+        artifact_count += 1
+        d = json.loads(ptpath.read_text(encoding="utf-8"))
+        rows = d.get("per_sample") or []
+        columns = ("sample", "total_reads", "unclassified_pct", "reads_at_rank", "reads_at_rank_pct",
+                   "reads_without_rank", "taxa_present", "reads_without_line")
+        body = "".join("<tr>" + "".join(f"<td>{_esc(r.get(c))}</td>" for c in columns) + "</tr>" for r in rows[:50])
+        sections.append(
+            f"<h3>Read classification table ({_esc(d.get('rank'))}: {_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, ptpath, sha256_file(ptpath))}\n"
+            f"<p>Format: {_code(d.get('format'))} | Samples: {_esc(d.get('samples_count'))} | "
+            f"Taxa: {_esc(d.get('taxa_count'))}</p>\n"
+            "<table><thead><tr><th>Sample</th><th>Total reads</th><th>Unclassified %</th><th>Reads at rank</th>"
+            "<th>Reads at rank %</th><th>Classified without a name at rank</th><th>Taxa</th>"
+            f"<th>Reads without a line</th></tr></thead><tbody>{body}</tbody></table>{_shown(rows, 50)}"
+        )
+
     for cmpath in by_kind.get("core_microbiome", []):
         artifact_count += 1
         d = json.loads(cmpath.read_text(encoding="utf-8"))

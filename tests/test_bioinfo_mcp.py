@@ -61,6 +61,7 @@ BIOINFO_TOOL_NAMES = {
     "longitudinal_report",
     "decontam_py_report",
     "collapse_taxa_report",
+    "profile_table_report",
     "core_microbiome_report",
     "batch_audit_report",
     "community_types_report",
@@ -128,6 +129,7 @@ def _populate_bioinfo_ws(tmp_path, name: str, run: str) -> Workspace:
         "longitudinal.json": {"workspace_tag": name, "design": "paired"},
         "decontam_py.json": {"workspace_tag": name, "method": "prevalence"},
         "collapse_taxa_genus.json": {"workspace_tag": name, "rank": "genus"},
+        "profile_table_species.json": {"workspace_tag": name, "rank": "species"},
         "core_microbiome.json": {"workspace_tag": name, "seed": 42},
         "batch_audit.json": {"workspace_tag": name, "batch_col": "study"},
         "community_types.json": {"workspace_tag": name, "method": "pam"},
@@ -177,7 +179,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         tools = await srv_a.list_tools()
         names = {t.name for t in tools}
         assert BIOINFO_TOOL_NAMES.issubset(names)
-        assert len(tools) == 75
+        assert len(tools) == 76
 
         forbidden_param_names = ("path", "file", "dir", "folder")
         opinion_words = ("recommend", "suspicious", "should ", "optimal", "best choice")
@@ -244,6 +246,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
             ("longitudinal_report", {}, "longitudinal", "cervical"),
             ("decontam_py_report", {}, "decontam_py", "cervical"),
             ("collapse_taxa_report", {}, "collapse_taxa", "cervical"),
+            ("profile_table_report", {}, "profile_table", "cervical"),
             ("core_microbiome_report", {}, "core_microbiome", "cervical"),
             ("batch_audit_report", {}, "batch_audit", "cervical"),
             ("community_types_report", {}, "community_types", "cervical"),
@@ -272,7 +275,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         # bioinfo_catalog lists all recorded bioinformatics artifacts and excludes run_metrics (P1.json)
         cat_a = await call_json(srv_a, "bioinfo_catalog", {})
         assert cat_a["workspace"] == "cervical"
-        assert cat_a["total_artifacts"] == 57  # 55 metrics + refdb + folds
+        assert cat_a["total_artifacts"] == 58  # 56 metrics + refdb + folds
         stems = {a["stem"] for a in cat_a["artifacts"]}
         assert "P1" not in stems
         assert {"permdisp", "alpha", "beta_aitchison", "clr_v4", "functional_amr", "refdb", "folds"}.issubset(stems)
@@ -356,6 +359,7 @@ def test_bioinfo_mcp_empty_workspace_returns_missing_sources(tmp_path):
             ("longitudinal_report", {}, "longitudinal"),
             ("decontam_py_report", {}, "decontam_py"),
             ("collapse_taxa_report", {}, "collapse_taxa"),
+            ("profile_table_report", {}, "profile_table"),
             ("core_microbiome_report", {}, "core_microbiome"),
             ("batch_audit_report", {}, "batch_audit"),
             ("community_types_report", {}, "community_types"),
@@ -414,6 +418,8 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
     with pytest.raises(q.QueryError):
         q.collapse_taxa_report(ws, prefix=bad_token)
     with pytest.raises(q.QueryError):
+        q.profile_table_report(ws, prefix=bad_token)
+    with pytest.raises(q.QueryError):
         q.core_microbiome_report(ws, prefix=bad_token)
     with pytest.raises(q.QueryError):
         q.batch_audit_report(ws, prefix=bad_token)
@@ -435,6 +441,7 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
             ("bio_export_report", "prefix"),
             ("decontam_py_report", "prefix"),
             ("collapse_taxa_report", "prefix"),
+            ("profile_table_report", "prefix"),
             ("core_microbiome_report", "prefix"),
             ("batch_audit_report", "prefix"),
             ("community_types_report", "prefix"),

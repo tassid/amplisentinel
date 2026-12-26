@@ -27,7 +27,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("3. Depois de rodar: medir, decidir e guardar",
      ("measure", "decontam", "decide", "move", "publish", "clean", "merge")),
     ("4. Conferir tabela, sequências e nomes",
-     ("seq-qc", "asv-search", "taxonomy-check", "collapse-taxa", "decontam-py", "outlier-audit", "batch-audit")),
+     ("seq-qc", "asv-search", "taxonomy-check", "profile-table", "collapse-taxa", "decontam-py", "outlier-audit", "batch-audit")),
     ("5. Diversidade",
      ("rarefaction-curve", "richness-extrap", "alpha", "alpha-lmm", "beta", "phylo", "between", "permdisp",
       "core-microbiome", "community-types", "niche-audit", "assembly")),

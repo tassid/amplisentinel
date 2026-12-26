@@ -23,18 +23,18 @@ Um comando só. Nos tutoriais do QIIME 2, cada etapa desta fase é um comando à
 
 Comando: `amplisentinel run <CORRIDA>`
 
-| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |
-|---|---|---|---|---|---|
-| 3 | Qualidade das leituras (`qualidade`) | Mostra a nota de confiança de cada posição das leituras. | gráficos de qualidade |  | `qiime demux summarize` |
-| 4 | Retirada dos primers (`primers`) | Corta do começo das leituras o primer usado no laboratório. | leituras sem primer | região e primers, que vêm do protocolo do laboratório ou do artigo | `qiime cutadapt trim-paired` |
-| 5 | Das leituras às ASVs (`asv`) | Corrige erros do sequenciador, junta R1 com R2 e retira quimeras. Cada sequência única que sobra é uma ASV. | tabela de contagem (ASVs x amostras), sequências das ASVs e leituras que sobraram por amostra | onde cortar as leituras R1 e R2 | `qiime dada2 denoise-paired`<br>`qiime dada2 denoise-single`<br>`qiime deblur denoise-16S` |
-| 6 | Nome dos organismos (`taxonomia`) | Compara cada ASV com um banco de referência e dá um nome a ela. | tabela ASV para linhagem | qual banco de referência e qual versão | `qiime feature-classifier classify-sklearn` |
-| 7 | Filtros (`filtros`) | Tira da tabela os organismos fora do estudo e as ASVs abaixo do mínimo declarado. | tabela filtrada | o que sai e quais são os mínimos | `qiime taxa filter-table`<br>`qiime feature-table filter-features`<br>`qiime feature-table filter-samples` |
-| 8 | Quem está em cada amostra (`composicao`) | Desenha a proporção de cada organismo por amostra. | gráfico de barras e tabelas por nível (filo, família, gênero) | qual coluna agrupa as barras | `qiime taxa barplot`<br>`qiime taxa collapse` |
-| 9 | Árvore de parentesco (`arvore`) | Estima o parentesco entre as ASVs. | uma árvore |  | `qiime phylogeny align-to-tree-mafft-fasttree` |
-| 10 | Mesma profundidade para todas (`profundidade`) | Sorteia o mesmo número de leituras em cada amostra, para comparar amostras de tamanhos diferentes. | curvas de rarefação e a profundidade usada | quantas leituras por amostra | `qiime diversity alpha-rarefaction` |
-| 11 | Diversidade (`diversidade`) | Alfa: variedade dentro de uma amostra. Beta: diferença entre duas amostras. Testa os grupos da planilha. | índices por amostra, distâncias entre amostras, gráfico PCoA e testes por grupo | quais colunas da planilha são comparadas | `qiime diversity core-metrics-phylogenetic`<br>`qiime diversity alpha-group-significance`<br>`qiime diversity beta-group-significance` |
-| 12 | Quem muda entre os grupos (`diferencas`) | Testa organismo por organismo se a abundância difere entre os grupos. | tabela com um resultado por organismo | método, grupos e nível (gênero, espécie, ASV) | `qiime composition add-pseudocount`<br>`qiime composition ancom` |
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
+|---|---|---|---|---|---|---|
+| 3 | Qualidade das leituras (`qualidade`) | Mostra a nota de confiança de cada posição das leituras. | gráficos de qualidade |  | `qiime demux summarize` | FASTQE<br>FastQC<br>MultiQC<br>[tutorial](https://training.galaxyproject.org/training-material/topics/sequence-analysis/tutorials/quality-control/tutorial.html) |
+| 4 | Retirada dos primers (`primers`) | Corta do começo das leituras o primer usado no laboratório. | leituras sem primer | região e primers, que vêm do protocolo do laboratório ou do artigo | `qiime cutadapt trim-paired` |  |
+| 5 | Das leituras às ASVs (`asv`) | Corrige erros do sequenciador, junta R1 com R2 e retira quimeras. Cada sequência única que sobra é uma ASV. | tabela de contagem (ASVs x amostras), sequências das ASVs e leituras que sobraram por amostra | onde cortar as leituras R1 e R2 | `qiime dada2 denoise-paired`<br>`qiime dada2 denoise-single`<br>`qiime deblur denoise-16S` |  |
+| 6 | Nome dos organismos (`taxonomia`) | Compara cada ASV com um banco de referência e dá um nome a ela. | tabela ASV para linhagem | qual banco de referência e qual versão | `qiime feature-classifier classify-sklearn` |  |
+| 7 | Filtros (`filtros`) | Tira da tabela os organismos fora do estudo e as ASVs abaixo do mínimo declarado. | tabela filtrada | o que sai e quais são os mínimos | `qiime taxa filter-table`<br>`qiime feature-table filter-features`<br>`qiime feature-table filter-samples` |  |
+| 8 | Quem está em cada amostra (`composicao`) | Desenha a proporção de cada organismo por amostra. | gráfico de barras e tabelas por nível (filo, família, gênero) | qual coluna agrupa as barras | `qiime taxa barplot`<br>`qiime taxa collapse` |  |
+| 9 | Árvore de parentesco (`arvore`) | Estima o parentesco entre as ASVs. | uma árvore |  | `qiime phylogeny align-to-tree-mafft-fasttree` |  |
+| 10 | Mesma profundidade para todas (`profundidade`) | Sorteia o mesmo número de leituras em cada amostra, para comparar amostras de tamanhos diferentes. | curvas de rarefação e a profundidade usada | quantas leituras por amostra | `qiime diversity alpha-rarefaction` |  |
+| 11 | Diversidade (`diversidade`) | Alfa: variedade dentro de uma amostra. Beta: diferença entre duas amostras. Testa os grupos da planilha. | índices por amostra, distâncias entre amostras, gráfico PCoA e testes por grupo | quais colunas da planilha são comparadas | `qiime diversity core-metrics-phylogenetic`<br>`qiime diversity alpha-group-significance`<br>`qiime diversity beta-group-significance` |  |
+| 12 | Quem muda entre os grupos (`diferencas`) | Testa organismo por organismo se a abundância difere entre os grupos. | tabela com um resultado por organismo | método, grupos e nível (gênero, espécie, ASV) | `qiime composition add-pseudocount`<br>`qiime composition ancom` |  |
 
 ### Depois de rodar
 
@@ -88,15 +88,15 @@ Um comando só. Nos tutoriais do QIIME 2, cada etapa desta fase é um comando à
 
 Comando: `amplisentinel run <CORRIDA>`
 
-| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |
-|---|---|---|---|---|---|
-| 3 | Qualidade e limpeza (`limpeza`) | Mostra a qualidade e corta adaptadores e pontas de baixa confiança. | leituras limpas | ferramenta e limites do corte | `mosh demux summarize`<br>`mosh cutadapt trim-paired` |
-| 4 | Retirada do hospedeiro (`hospedeiro`) | Tira as leituras que pertencem à pessoa, planta ou animal de onde veio a amostra. | leituras sem hospedeiro | qual genoma de hospedeiro | `mosh quality-control filter-reads`<br>`mosh annotate filter-reads-pangenome` |
-| 5 | Montagem (`montagem`) | Emenda leituras curtas em trechos longos, chamados contigs, e mede os contigs. | contigs e relatório QUAST | montador; cada amostra sozinha ou grupos juntos | `mosh assembly assemble-megahit`<br>`mosh assembly evaluate-quast` |
-| 6 | Separação em genomas (`genomas`) | Agrupa contigs que parecem vir do mesmo organismo. Cada grupo é um MAG. | um FASTA por genoma | ferramentas e tamanho mínimo do contig | `mosh assembly index-contigs`<br>`mosh assembly map-reads`<br>`mosh annotate bin-contigs-metabat` |
-| 7 | Medida de cada genoma (`mags`) | Mede quanto do genoma foi recuperado e quanto veio de outro organismo. | completude e contaminação por genoma | ferramenta, e os limites para manter um genoma | `mosh annotate evaluate-busco`<br>`mosh annotate filter-mags` |
-| 8 | Nome dos organismos (`taxonomia`) | Compara genomas com um banco de referência. | tabela genoma para linhagem | qual banco e qual versão | `mosh annotate classify-kraken2`<br>`mosh annotate estimate-bracken`<br>`mosh annotate classify-kaiju` |
-| 9 | Genes e funções (`funcao`) | Procura genes nos genomas e diz a função conhecida de cada um. | lista de genes e funções | qual banco de funções | `mosh annotate search-orthologs-diamond`<br>`mosh annotate map-eggnog`<br>`mosh annotate extract-annotations` |
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
+|---|---|---|---|---|---|---|
+| 3 | Qualidade e limpeza (`limpeza`) | Mostra a qualidade e corta adaptadores e pontas de baixa confiança. | leituras limpas | ferramenta e limites do corte | `mosh demux summarize`<br>`mosh cutadapt trim-paired` | FASTQE<br>FastQC<br>Cutadapt<br>NanoPlot<br>PycoQC<br>MultiQC<br>[tutorial](https://training.galaxyproject.org/training-material/topics/sequence-analysis/tutorials/quality-control/tutorial.html) |
+| 4 | Retirada do hospedeiro (`hospedeiro`) | Tira as leituras que pertencem à pessoa, planta ou animal de onde veio a amostra. | leituras sem hospedeiro | qual genoma de hospedeiro | `mosh quality-control filter-reads`<br>`mosh annotate filter-reads-pangenome` | Map with minimap2<br>Kraken2<br>Krakentools: Extract Kraken Reads By ID<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/pathogen-detection-from-nanopore-foodborne-data/tutorial.html) |
+| 5 | Montagem (`montagem`) | Emenda leituras curtas em trechos longos, chamados contigs, e mede os contigs. | contigs e relatório QUAST | montador; cada amostra sozinha ou grupos juntos | `mosh assembly assemble-megahit`<br>`mosh assembly evaluate-quast` | MEGAHIT<br>metaSPAdes<br>QUAST<br>Bowtie2<br>CoverM contig<br>Bandage<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-assembly/tutorial.html) |
+| 6 | Separação em genomas (`genomas`) | Agrupa contigs que parecem vir do mesmo organismo. Cada grupo é um MAG. | um FASTA por genoma | ferramentas e tamanho mínimo do contig | `mosh assembly index-contigs`<br>`mosh assembly map-reads`<br>`mosh annotate bin-contigs-metabat` | Bowtie2<br>MetaBAT2<br>MaxBin2<br>SemiBin<br>CONCOCT<br>COMEBin<br>Binette<br>DAS Tool<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-binning/tutorial.html) |
+| 7 | Medida de cada genoma (`mags`) | Mede quanto do genoma foi recuperado e quanto veio de outro organismo. | completude e contaminação por genoma | ferramenta, e os limites para manter um genoma | `mosh annotate evaluate-busco`<br>`mosh annotate filter-mags` | CheckM<br>dRep<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-binning/tutorial.html) |
+| 8 | Nome dos organismos (`taxonomia`) | Compara genomas com um banco de referência. | tabela genoma para linhagem | qual banco e qual versão | `mosh annotate classify-kraken2`<br>`mosh annotate estimate-bracken`<br>`mosh annotate classify-kaiju` |  |
+| 9 | Genes e funções (`funcao`) | Procura genes nos genomas e diz a função conhecida de cada um. | lista de genes e funções | qual banco de funções | `mosh annotate search-orthologs-diamond`<br>`mosh annotate map-eggnog`<br>`mosh annotate extract-annotations` | ABRicate<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/pathogen-detection-from-nanopore-foodborne-data/tutorial.html) |
 
 ### Depois de rodar
 
@@ -121,10 +121,70 @@ Onde confunde:
 - **Arquivos FASTQ:** Um arquivo por amostra é single-end; dois (R1 e R2) é paired-end. Se um arquivo só mistura todas as amostras (multiplexado), a separação (demux) vem antes desta etapa e fica fora do AmpliSentinel.
 - **Qualidade e limpeza:** mosh é o nome do comando qiime no tutorial MOSHPIT. Aqui não há primer: o DNA inteiro foi sequenciado, não uma região só.
 - **Retirada do hospedeiro:** No nf-core/mag esta etapa só roda quando host_genome ou host_fasta está declarado.
-- **Medida de cada genoma:** O tutorial MOSHPIT também junta genomas repetidos (mosh annotate dereplicate-mags) e estima a abundância de cada um. A documentação do nf-core/mag 5.0.0 não lista a etapa de juntar repetidos.
-- **Nome dos organismos:** No tutorial MOSHPIT o nome pode ser dado às leituras, sem montagem, ou aos genomas. São dois caminhos, não duas etapas seguidas.
+- **Medida de cada genoma:** Os tutoriais MOSHPIT (mosh annotate dereplicate-mags) e do Galaxy (dRep) também juntam genomas repetidos, e o MOSHPIT estima a abundância de cada um. A documentação do nf-core/mag 5.0.0 não lista a etapa de juntar repetidos.
+- **Nome dos organismos:** No tutorial MOSHPIT o nome pode ser dado às leituras, sem montagem, ou aos genomas. São dois caminhos, não duas etapas seguidas. O das leituras, que também é o do módulo 4 da trilha do Galaxy, está em amplisentinel steps --path profiling.
 - **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
 - **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
+
+## Metagenoma sem montagem (nome direto nas leituras), com nf-core/taxprofiler
+
+### Antes de rodar
+
+Você prepara. As escolhas da pesquisadora nas fases seguintes são escritas em config/runs.yaml antes de rodar, porque o pipeline não para no meio para perguntar.
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |
+|---|---|---|---|---|---|
+| 1 | Planilha das amostras (`planilha`) | Lista as amostras e o que se sabe de cada uma (grupo, paciente, local, data). | uma tabela TSV: uma linha por amostra, primeira coluna com o nome da amostra | quais colunas descrevem o estudo | `qiime metadata tabulate` |
+| 2 | Arquivos FASTQ (`arquivos`) | Reúne as leituras do sequenciador e confere se cada arquivo está inteiro. | FASTQ conferidos, um ou dois por amostra | de onde vêm os arquivos | `qiime tools import`<br>`qiime demux emp-single` |
+
+### O pipeline faz sozinho
+
+Um comando só. Nos tutoriais do QIIME 2, cada etapa desta fase é um comando à parte.
+
+Comando: `amplisentinel run <CORRIDA>`
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
+|---|---|---|---|---|---|---|
+| 3 | Qualidade e limpeza (`limpeza`) | Mostra a qualidade e corta adaptadores e pontas de baixa confiança. Também pode tirar leituras repetitivas, como AAAAAAAA. | gráficos de qualidade e leituras limpas | se corta ou não, com qual ferramenta e com quais limites | `mosh demux summarize`<br>`mosh cutadapt trim-paired` | FASTQE<br>FastQC<br>Cutadapt<br>NanoPlot<br>PycoQC<br>MultiQC<br>[tutorial](https://training.galaxyproject.org/training-material/topics/sequence-analysis/tutorials/quality-control/tutorial.html) |
+| 4 | Retirada do hospedeiro (`hospedeiro`) | Tira as leituras que pertencem à pessoa, planta ou animal de onde veio a amostra. | leituras sem hospedeiro | qual genoma de hospedeiro | `mosh quality-control filter-reads`<br>`mosh annotate filter-reads-pangenome` | Map with minimap2<br>Kraken2<br>Krakentools: Extract Kraken Reads By ID<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/pathogen-detection-from-nanopore-foodborne-data/tutorial.html) |
+| 5 | Nome de cada leitura (`taxonomia`) | Compara cada leitura com um banco de referência e diz de qual organismo ela parece vir, sem montar genomas. | um relatório por amostra, com quanto ficou em cada organismo | quais programas, qual banco e qual versão | `mosh annotate classify-kraken2`<br>`mosh annotate classify-kaiju` | Kraken2<br>MetaPhlAn<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/taxonomic-profiling/tutorial.html) |
+| 6 | Estimativa por espécie (`abundancia`) | O Kraken2 deixa no gênero, ou mais acima, a leitura que serve a várias espécies. O Bracken estima de qual espécie cada uma delas veio. | tabela do Bracken e relatório corrigido, por amostra | o nível da estimativa e o tamanho da leitura, na coluna db_params da lista de bancos | `mosh annotate estimate-bracken` | Bracken<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/taxonomic-profiling/tutorial.html) |
+| 7 | Quem está em cada amostra (`composicao`) | Desenha a proporção de cada organismo em círculos, do domínio até a espécie. | uma página HTML por programa e banco, para abrir no navegador |  |  | Krakentools: Convert kraken report file<br>Krona pie chart<br>Pavian<br>Phinch Visualisation<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/taxonomic-profiling/tutorial.html) |
+| 8 | Tabela única por programa (`padrao`) | Junta os relatórios das amostras da corrida em uma tabela por programa e banco, com o número do organismo (taxid) na primeira coluna. | uma tabela por programa e banco |  |  | Kraken-biom<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/taxonomic-profiling/tutorial.html) |
+
+### Depois de rodar
+
+Cada linha é um comando seu.
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |
+|---|---|---|---|---|---|
+| 9 | Números da corrida (`conferir`) | Lê os números dos relatórios do pipeline (arquivos entregues e MultiQC) e compara com as regras que você escreveu. | métricas da corrida em .amplisentinel/metrics/ | os limites de cada regra |  |
+| 10 | Guardar (`guardar`) | Copia os resultados para fora deste computador e confere a cópia. Depois, clean libera espaço. | cópia conferida no destino configurado | quando apagar os FASTQ locais |  |
+
+### Perguntas do estudo
+
+Trabalha com os relatórios de todas as amostras.
+
+| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
+|---|---|---|---|---|---|---|
+| 11 | Tabela do projeto em um nível (`tabela`) | Junta os relatórios de todas as amostras em uma tabela de um nível só e guarda a linhagem à parte. | contagem (organismos x amostras), taxonomia e leituras por amostra em .amplisentinel/metrics/profile_table/ | qual nível (espécie, gênero, família...) |  | [tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/diversity/tutorial.html) |
+| 12 | Diversidade (`diversidade`) | Alfa: variedade dentro de uma amostra. Beta: diferença entre duas amostras. | índices por amostra, distâncias entre amostras e coordenadas da PCoA | quantas leituras por amostra e quais grupos são comparados | `mosh diversity beta` | Krakentools: Calculate alpha diversity<br>Krakentools: Calculate beta diversity (Bray-Curtis dissimilarity)<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/diversity/tutorial.html) |
+| 13 | Análises do projeto (`analises`) | Compara grupos organismo por organismo e desenha as figuras. | tabelas em .amplisentinel/metrics/ e figuras | a pergunta, os grupos e o método | `mosh taxa barplot`<br>`mosh tools export` |  |
+
+Onde confunde:
+
+- **Planilha das amostras:** O nome da amostra precisa ser idêntico na planilha e nos arquivos, e não pode repetir. Editores de planilha podem trocar datas e números ao salvar.
+- **Arquivos FASTQ:** Um arquivo por amostra é single-end; dois (R1 e R2) é paired-end. Se um arquivo só mistura todas as amostras (multiplexado), a separação (demux) vem antes desta etapa e fica fora do AmpliSentinel.
+- **Qualidade e limpeza:** No nf-core/taxprofiler o corte só roda quando perform_shortread_qc ou perform_longread_qc está declarado. Sem eles saem só os gráficos de qualidade.
+- **Retirada do hospedeiro:** No nf-core/taxprofiler esta etapa só roda quando perform_shortread_hostremoval ou perform_longread_hostremoval está declarado.
+- **Nome de cada leitura:** O Kraken2 compara pedaços da leitura com genomas inteiros e conta leituras. O MetaPhlAn procura só genes marcadores e entrega proporções. Os dois números não são a mesma medida. A lista de bancos é um CSV com as colunas tool, db_name, db_params e db_path, e o parâmetro databases diz onde ele está.
+- **Estimativa por espécie:** No nf-core/taxprofiler o Bracken precisa de run_kraken2 também, e não roda em amostras de Nanopore (OXFORD_NANOPORE). Na coluna db_params, o que vem depois do ponto e vírgula é do Bracken.
+- **Quem está em cada amostra:** No nf-core/taxprofiler esta etapa só roda quando run_krona está declarado.
+- **Tabela única por programa:** No Kraken2 esta tabela mistura níveis: a leitura que parou no gênero conta como gênero, ao lado das espécies dele. A tabela de um nível só vem de profile-table. Com taxpasta_add_name, taxpasta_add_rank ou taxpasta_add_lineage ela ganha colunas de texto, que alpha e beta recusam. No MetaPhlAn o número é a proporção multiplicada por um valor fixo, não uma contagem de leituras.
+- **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
+- **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
+- **Tabela do projeto em um nível:** A leitura que parou acima do nível escolhido fica fora da tabela e é contada por amostra. Relatórios feitos com bancos diferentes são recusados quando o mesmo organismo aparece com duas linhagens.
+- **Diversidade:** Com --depth 0, que não sorteia leituras, Shannon e Bray-Curtis são as mesmas contas do Krakentools. O Simpson é outra: aqui 1 - soma de p², no Krakentools 1 - soma de n(n-1)/N(N-1). beta precisa de pelo menos 3 amostras; o tutorial do Galaxy usa 2.
 
 ## Outro pipeline declarado em config/runs.yaml
 
@@ -155,3 +215,20 @@ Cada linha é um comando seu.
 |---|---|---|---|---|---|
 | 4 | Números da corrida (`conferir`) | Lê os números dos relatórios do pipeline (arquivos entregues e MultiQC) e compara com as regras que você escreveu. | métricas da corrida em .amplisentinel/metrics/ | os limites de cada regra |  |
 | 5 | Guardar (`guardar`) | Copia os resultados para fora deste computador e confere a cópia. Depois, clean libera espaço. | cópia conferida no destino configurado | quando apagar os FASTQ locais |  |
+
+## Trilha de metagenômica do Galaxy
+
+Onde cada módulo da trilha [Metagenomics data processing and analysis for microbiome](https://training.galaxyproject.org/training-material/learning-pathways/metagenomics.html), da Galaxy Training Network (CC BY 4.0), aparece nas etapas acima. No Galaxy as ferramentas rodam pelo navegador; aqui um pipeline roda todas, neste computador, e a execução fica registrada no ledger.
+
+| Módulo | Tutoriais | Etapas aqui |
+|---|---|---|
+| 1. Introdução à metagenômica |  | só leitura, sem etapa |
+| 2. Introdução ao Galaxy | [A short introduction to Galaxy](https://training.galaxyproject.org/training-material/topics/introduction/tutorials/galaxy-intro-short/tutorial.html)<br>[Galaxy Basics for genomics](https://training.galaxyproject.org/training-material/topics/introduction/tutorials/galaxy-intro-101/tutorial.html) | uso do site do Galaxy, sem etapa aqui |
+| 3. Controle de qualidade | [Quality Control](https://training.galaxyproject.org/training-material/topics/sequence-analysis/tutorials/quality-control/tutorial.html) | amplicon: `qualidade`<br>metagenome: `limpeza`<br>profiling: `limpeza` |
+| 4. Quem está na comunidade | [Taxonomic Profiling and Visualization of Metagenomic Data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/taxonomic-profiling/tutorial.html)<br>[Identification of the micro-organisms in a beer using Nanopore sequencing](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/beer-data-analysis/tutorial.html) | profiling: `taxonomia`, `abundancia`, `composicao`, `padrao` |
+| 5. Diversidade | [Calculating α and β diversity from microbiome taxonomic data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/diversity/tutorial.html) | profiling: `tabela`, `diversidade` |
+| 6. Montagem | [Assembly of metagenomic sequencing data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-assembly/tutorial.html) | metagenome: `montagem` |
+| 7. Separação em genomas | [Binning of metagenomic sequencing data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metagenomics-binning/tutorial.html) | metagenome: `genomas`, `mags` |
+| 8. Metatranscriptoma (RNA) | [Metatranscriptomics analysis using microbiome RNA-seq data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) | sem etapas próprias. O tutorial usa SortMeRNA, MetaPhlAn e HUMAnN; `amplisentinel functional` lê as tabelas do HUMAnN |
+| Continuação: plasmídeos | [Query an annotated mobile genetic element database to identify and annotate genetic elements (e.g. plasmids) in metagenomics data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metaplasmidome_query/tutorial.html) | sem etapas próprias |
+| Continuação: patógenos em alimentos | [Pathogen detection from (direct Nanopore) sequencing data using Galaxy - Foodborne Edition](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/pathogen-detection-from-nanopore-foodborne-data/tutorial.html) | metagenome: `hospedeiro`, `funcao`<br>profiling: `hospedeiro` |

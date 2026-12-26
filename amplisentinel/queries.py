@@ -475,6 +475,13 @@ def collapse_taxa_report(ws: Workspace, prefix: str | None = None) -> dict:
     return {"workspace": ws.name, "prefix": pfx, "collapse_taxa": data, "source": _source(path)}
 
 
+def profile_table_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "profile_table_species" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "profile_table": data, "source": _source(path)}
+
+
 def core_microbiome_report(ws: Workspace, prefix: str | None = None) -> dict:
     pfx = "core_microbiome" if prefix is None else _check_safe_token(prefix, "prefix")
     path = _safe_metrics_path(ws, f"{pfx}.json")
@@ -719,6 +726,8 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "decontam_py", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("collapse_taxa"):
         return {"kind": "collapse_taxa", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("profile_table"):
+        return {"kind": "profile_table", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("core_microbiome"):
         return {"kind": "core_microbiome", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("batch_audit"):

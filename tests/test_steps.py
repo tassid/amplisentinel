@@ -13,6 +13,7 @@ import pytest
 from amplisentinel import cli, steps, ui
 from amplisentinel.cli_help import COMMAND_GROUPS
 from amplisentinel.queries import QueryError
+from amplisentinel.run import render_columns
 from amplisentinel.workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +137,35 @@ def test_run_shows_declared_values_records_and_writes_nothing(tmp_path):
     assert _digest(ws.root) == before
 
 
+def test_readme_example_of_taxprofiler_follows_the_profiling_path(tmp_path):
+    ws = _ws(tmp_path)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = [b.split("```")[0] for b in readme.split("```yaml\n")]
+    example = next(b for b in blocks if "name: nf-core/taxprofiler" in b)
+    ws.runs_file.write_text(example, encoding="utf-8")
+    ws.state.register(["SHOT1"])
+    data = steps.steps_report(ws, "SHOT1")
+    assert data["path"] == "profiling"
+    assert _by_id(data)["taxonomia"]["declared"]["pipeline.params.run_kraken2"] is True
+    rows = [{"sample": "S1", "run": "SHOT1", "fastq_1": "/x/S1_1.fastq.gz", "fastq_2": "/x/S1_2.fastq.gz"}]
+    assert render_columns(rows, ws.runs()["SHOT1"].pipeline).splitlines() == [
+        "sample,run_accession,instrument_platform,fastq_1,fastq_2",
+        "S1,SHOT1,ILLUMINA,/x/S1_1.fastq.gz,/x/S1_2.fastq.gz",
+    ]
+
+
+def test_galaxy_tools_come_with_their_tutorial():
+    used = {s.tutorial for route in steps.PATHS.values() for s in route.steps if s.tutorial}
+    listed = [name for _, names, _ in steps.GALAXY_MODULES for name in names]
+    assert used <= set(listed) == set(steps.GALAXY_TUTORIALS)
+    assert len(listed) == len(set(listed))
+    assert all(s.tutorial for route in steps.PATHS.values() for s in route.steps if s.galaxy)
+    for _, names, without in steps.GALAXY_MODULES:
+        assert bool(without) is not bool(used & set(names)), names
+    text = steps.render_step(steps.steps_map("profiling"), steps.find_step(steps.steps_map("profiling"), "abundancia"))
+    assert "no Galaxy:\n  Bracken\n" in text and "tutorials/taxonomic-profiling/tutorial.html" in text
+
+
 def test_merge_does_not_apply_to_a_project_with_one_amplicon_run(tmp_path):
     ws = _ws(tmp_path)
     ws.runs_file.write_text("runs:\n  A1: {}\n", encoding="utf-8")
@@ -225,9 +255,23 @@ MAG_OUTPUTS = {
 }
 
 
-@pytest.mark.parametrize("step", steps.METAGENOME, ids=lambda s: s.id)
-def test_metagenome_steps_find_the_files_of_the_pipeline(tmp_path, step):
-    for rel in MAG_OUTPUTS.get(step.id, ()):
+# Names from the output lists in the tests of nf-core/taxprofiler 2.0.1.
+TAXPROFILER_OUTPUTS = {
+    "limpeza": ("fastqc/raw/2612_ERR5766176_raw_1_fastqc.html", "falco/raw/ERR3201952_ERR3201952_raw_falco_report.html",
+                "fastp/2612_ERR5766176.fastp.json", "nanoq/ERR3201952_ERR3201952_filtered.stats"),
+    "hospedeiro": ("bowtie2/align/2612_ERR5766176.bowtie2.log",),
+    "taxonomia": ("kraken2/db2/2612_ERR5766176_db2.kraken2.kraken2.report.txt",
+                  "metaphlan/metaphlan4/2612_ERR5766176_metaphlan4.metaphlan_profile.txt"),
+    "abundancia": ("bracken/db1/2612_ERR5766176_db1.bracken.tsv",),
+    "composicao": ("krona/kraken2_db2.html",),
+    "padrao": ("taxpasta/bracken_db1.tsv",),
+}
+
+
+@pytest.mark.parametrize(("outputs", "step"), [(MAG_OUTPUTS, s) for s in steps.METAGENOME]
+                         + [(TAXPROFILER_OUTPUTS, s) for s in steps.PROFILING], ids=lambda v: getattr(v, "id", ""))
+def test_steps_find_the_files_of_the_pipeline(tmp_path, outputs, step):
+    for rel in outputs.get(step.id, ()):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")

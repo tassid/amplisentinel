@@ -84,6 +84,7 @@ if TYPE_CHECKING:
         power,
         primers,
         procrustes,
+        profile_table,
         publish,
         qc_profile,
         rarefaction,
@@ -153,6 +154,7 @@ else:
     power = LazyModule("power")
     primers = LazyModule("primers")
     procrustes = LazyModule("procrustes")
+    profile_table = LazyModule("profile_table")
     publish = LazyModule("publish")
     qc_profile = LazyModule("qc_profile")
     rarefaction = LazyModule("rarefaction")
@@ -436,6 +438,7 @@ def cmd_show(args) -> int:
         "longitudinal": lambda: q.longitudinal_report(ws),
         "decontam-py": lambda: q.decontam_py_report(ws, args.arg),
         "collapse-taxa": lambda: q.collapse_taxa_report(ws, args.arg),
+        "profile-table": lambda: q.profile_table_report(ws, args.arg),
         "core-microbiome": lambda: q.core_microbiome_report(ws, args.arg),
         "batch-audit": lambda: q.batch_audit_report(ws, args.arg),
         "community-types": lambda: q.community_types_report(ws, args.arg),
@@ -1950,6 +1953,33 @@ def cmd_collapse_taxa(args) -> int:
     return 0
 
 
+def cmd_profile_table(args) -> int:
+    ws = _ws(args)
+    try:
+        res = profile_table.run_profile_table(
+            ws, [Path(r) for r in args.reports], rank=args.rank, suffix=args.suffix, prefix=args.prefix
+        )
+    except profile_table.ProfileTableRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(f"profile-table (rank={res['rank']}  formato={res['format']}): "
+          f"amostras={res['samples_count']}  táxons={res['taxa_count']}")
+    width = max(len(r["sample"]) for r in res["per_sample"])
+    for r in res["per_sample"]:
+        line = f"  {r['sample'].ljust(width)}  no nível={r['reads_at_rank']}"
+        if r["reads_without_rank"] is not None:
+            line += f"  sem nome nesse nível={r['reads_without_rank']}"
+        if r["unclassified_reads"] is not None:
+            line += f"  não classificadas={r['unclassified_reads']}"
+        if r["reads_without_line"]:
+            line += f"  sem linha no relatório={r['reads_without_line']}"
+        print(line)
+    for artifact in res["artifacts"].values():
+        print(artifact["path"])
+    print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
+    return 0
+
+
 def cmd_core_microbiome(args) -> int:
     ws = _ws(args)
     try:
@@ -3021,7 +3051,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("steps", help="mostra as etapas em ordem, em palavras simples, e quais já têm registro")
     s.add_argument("run", nargs="?", help="corrida de config/runs.yaml; sem ela, mostra só o mapa")
     s.add_argument("--step", help="detalhe de uma etapa: número ou nome (ex.: 5 ou asv)")
-    s.add_argument("--path", choices=["amplicon", "metagenome", "other"],
+    s.add_argument("--path", choices=["amplicon", "metagenome", "profiling", "other"],
                    help="mostra o mapa de um caminho sem ler nenhuma corrida")
     s.add_argument("--format", choices=["text", "json", "md"], default="text",
                    help="formato da saída; md gera docs/etapas.md")
@@ -3608,6 +3638,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_collapse_taxa)
 
+    s = sub.add_parser("profile-table", help="junta os relatórios do Kraken2 ou do Bracken, um por amostra, em uma tabela só, em um nível")
+    s.add_argument("reports", nargs="+", metavar="RELATÓRIO", help="relatórios do Kraken2 ou do Bracken, ou tabelas do Bracken (também .gz)")
+    s.add_argument("--rank", required=True, choices=list(choices.TAXONOMY_RANKS), help="nível da tabela")
+    s.add_argument("--suffix", default=None,
+                   help="fim do nome dos arquivos que não faz parte do nome da amostra (ex.: _db1.kraken2.report.txt)")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_profile_table)
+
     s = sub.add_parser("core-microbiome", help="grade prevalência-detecção do microbioma core, core por grupo e modelo neutro de Sloan")
     s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
     s.add_argument("--prevalences", default="0.5,0.7,0.8,0.9,1.0", help="grade de prevalências (>=) separadas por vírgula")
@@ -3873,6 +3911,7 @@ def build_parser() -> argparse.ArgumentParser:
             "longitudinal",
             "decontam-py",
             "collapse-taxa",
+            "profile-table",
             "core-microbiome",
             "batch-audit",
             "community-types",

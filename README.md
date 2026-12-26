@@ -65,7 +65,7 @@ files of your own laboratory, with nf-core/ampliseq (default) or another pipelin
 | merge (QIIME 2 merge of amplicon runs, taxonomy classifier by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 75 tools, serve-all, launchd) | working |
+| MCP server (read only, 76 tools, serve-all, launchd) | working |
 | Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, publication figures, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
@@ -312,13 +312,49 @@ runs:
   ```
 
   A rule whose metric does not exist in the run is reported by `measure`; it does not block.
-- Primers, region, Deblur, `merge` and the microbiome statistics below are for amplicon data.
+- Primers, region, Deblur and `merge` are for amplicon data. The statistics below read any table of counts.
+
+**Shotgun metagenomes without assembly.** nf-core/taxprofiler gives a name to each read, as module 4 of
+the [Galaxy metagenomics pathway](https://training.galaxyproject.org/training-material/learning-pathways/metagenomics.html)
+does with Kraken2, Bracken and Krona. `amplisentinel steps --path profiling` shows the steps.
+
+```yaml
+runs:
+  SHOT1:
+    samplesheet: data/samplesheets/SHOT1.tsv
+    pipeline:
+      name: nf-core/taxprofiler
+      release: "2.0.1"
+      params:
+        databases: "{workspace}/data/reference/databases.csv"
+        run_kraken2: true
+        run_bracken: true
+        run_krona: true
+      columns:
+        sample: "{sample}"
+        run_accession: "{run}"
+        instrument_platform: ILLUMINA
+        fastq_1: "{fastq_1}"
+        fastq_2: "{fastq_2}"
+      publish: ["kraken2/*", "bracken/*", "krona/*", "multiqc/*"]
+```
+
+`databases.csv` has the columns `tool`, `db_name`, `db_params` and `db_path`: the databases and their
+parameters are yours. `profile-table` then joins the reports, one per sample, in one table at the rank
+that you choose. Reports downloaded from Galaxy work too. In the folder of the project, with a database
+named `mydb` in `databases.csv`:
+
+```bash
+amplisentinel profile-table runs/SHOT1/results/kraken2/mydb/*.report.txt --rank genus --suffix _SHOT1_mydb.kraken2.kraken2.report.txt
+amplisentinel alpha --table .amplisentinel/metrics/profile_table/profile_table_genus_counts.tsv --depth 0
+```
 
 ## Commands
 
 ```bash
 export AMPLISENTINEL_WORKSPACE=workspaces/cervical-cancer   # or: amplisentinel -w <path> ...
 amplisentinel steps           # the steps in order, in plain words, next to the QIIME 2 command of each one
+amplisentinel steps --path profiling   # the steps of one route: amplicon, metagenome, profiling or other
 amplisentinel steps P1        # the same steps, with what is on record for run P1 (--step asv shows one step)
 amplisentinel init            # registers runs from config/runs.yaml
 amplisentinel inventory       # data/accessions/*_runs.txt × ENA → .amplisentinel/inventory/
@@ -348,7 +384,7 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 | Domain | Commands |
 |---|---|
 | Sequence & primer QC | `primers`, `qc-profile`, `seq-qc`, `asv-search`, `region-compat`, `refdb`, `decontam-py`, `outlier-audit` |
-| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `collapse-taxa`, `batch-audit`, `sensitivity` |
+| Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `profile-table` (Kraken2 or Bracken reports to one table), `collapse-taxa`, `batch-audit`, `sensitivity` |
 | Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `richness-extrap` (Chao1/iChao1/ACE, Hill iNEXT, accumulation), `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`), `niche-audit` (Baselga / Levins / Pianka / FRI) |
 | Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `varpart` (2/3-block adjusted R2 partitioning), `procrustes` (symmetric/asymmetric Procrustes + PROTEST), `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
 | Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `aldex` (Monte Carlo Dirichlet-CLR Welch/Wilcoxon/KW), `maaslin` (multivariate GLM/LMM with REML/OLS), `da-consensus`, `indval`, `meta-effect` |
@@ -434,7 +470,7 @@ studies, 1,042 runs in total. Raw FASTQ files are never committed.
 
 ## Open source stack
 
-See [docs/etapas.md](docs/etapas.md) (the steps in order, in Portuguese), [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
+See [docs/etapas.md](docs/etapas.md) (the steps in order, in Portuguese, next to the QIIME 2 commands and the tools of the [Galaxy metagenomics pathway](https://training.galaxyproject.org/training-material/learning-pathways/metagenomics.html)), [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 

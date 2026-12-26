@@ -275,6 +275,10 @@ def build_server(ws: Workspace):
     def collapse_taxa_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.collapse_taxa_report, prefix)
 
+    @server.tool(annotations=ro, description="Table of all samples made from Kraken2 or Bracken reports at one rank (reads at the rank, reads without a name at it, unclassified reads per sample, SHA-256 of each report). Optional prefix.")
+    def profile_table_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.profile_table_report, prefix)
+
     @server.tool(annotations=ro, description="Core microbiome prevalence-detection grid, group-stratified shared/exclusive core and Sloan neutral model fit (m, Nm, R2, 95% PI bands). Optional prefix.")
     def core_microbiome_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.core_microbiome_report, prefix)
