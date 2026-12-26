@@ -683,13 +683,6 @@ def _render_r_phyloseq(
                 "components <- c(components, list(phyloseq::tax_table(tax_mat)))",
             ]
         )
-    if has_tree:
-        body.extend(
-            [
-                "phy <- ape::read.tree(TREE_PATH)",
-                "components <- c(components, list(phyloseq::phy_tree(phy)))",
-            ]
-        )
     body.extend(
         [
             "ps <- do.call(phyloseq::phyloseq, components)",
@@ -702,11 +695,20 @@ def _render_r_phyloseq(
             f"# Declared grouping variable: {group_col}",
             "print(head(alpha_df))",
             "print(ord_bc$values$Relative_eig[seq_len(min(5L, length(ord_bc$values$Relative_eig)))])",
-            "",
-            "sessionInfo()",
-            "",
         ]
     )
+    if has_tree:
+        body.extend(
+            [
+                "",
+                "# phyloseq drops the features that the tree does not have, so what does not need it was done above.",
+                "phy <- ape::read.tree(TREE_PATH)",
+                "cat('features in the tree:', sum(phyloseq::taxa_names(ps) %in% phy$tip.label), 'of', phyloseq::ntaxa(ps), '\\n')",
+                "ps_tree <- phyloseq::merge_phyloseq(ps, phyloseq::phy_tree(phy))",
+                "print(ps_tree)",
+            ]
+        )
+    body.extend(["", "sessionInfo()", ""])
     return "\n".join(body)
 
 
@@ -716,6 +718,7 @@ def _render_r_mia(
     seed: int,
     pinned: dict[str, dict[str, str]],
     group_col: str,
+    permutations: int,
 ) -> str:
     has_tax = "taxonomy" in pinned
     has_meta = "metadata" in pinned
@@ -727,6 +730,10 @@ def _render_r_mia(
         "  library(mia)",
         "  library(scater)",
         "})",
+        "",
+        "# The results go to the folder of this script, or to the current folder when it runs line by line.",
+        "this_file <- gsub('~+~', ' ', sub('^--file=', '', grep('^--file=', commandArgs(), value = TRUE)), fixed = TRUE)",
+        "OUT_DIR <- if (length(this_file)) dirname(this_file[1]) else getwd()",
         "",
         "counts <- as.matrix(read_labeled(TABLE_PATH))",
     ]
@@ -753,25 +760,62 @@ def _render_r_mia(
         )
     else:
         body.append("row_df <- S4Vectors::DataFrame(row.names = rownames(counts))")
-    if has_tree:
-        body.extend(
-            [
-                "row_tree <- ape::read.tree(TREE_PATH)",
-                "tse <- TreeSummarizedExperiment(assays = list(counts = counts), colData = col_df, rowData = row_df, rowTree = row_tree)",
-            ]
-        )
-    else:
-        body.append(
-            "tse <- TreeSummarizedExperiment(assays = list(counts = counts), colData = col_df, rowData = row_df)"
-        )
     body.extend(
         [
+            "tse <- TreeSummarizedExperiment(assays = list(counts = counts), colData = col_df, rowData = row_df)",
+            "",
             "tse <- mia::transformAssay(tse, assay.type = 'counts', method = 'relabundance')",
             "tse <- mia::transformAssay(tse, assay.type = 'counts', method = 'clr', pseudocount = 0.5)",
             "tse <- mia::addAlpha(tse, assay.type = 'counts', index = c('observed', 'shannon'))",
-            "tse <- scater::runMDS(tse, assay.type = 'relabundance', FUN = vegan::vegdist, method = 'bray', name = 'PCoA_Bray')",
-            f"# Declared grouping variable: {group_col}",
+            "# ntop: without it, only the 500 features that vary most enter the distances",
+            "tse <- scater::runMDS(tse, assay.type = 'relabundance', FUN = vegan::vegdist, method = 'bray', ntop = nrow(tse), name = 'PCoA_Bray')",
+        ]
+    )
+    if has_tree:
+        body.extend(
+            [
+                "",
+                "# A tree leaves out the features that it does not have, so what does not need it was done above.",
+                "row_tree <- ape::read.tree(TREE_PATH)",
+                "in_tree <- rownames(tse) %in% row_tree$tip.label",
+                "cat('features in the tree:', sum(in_tree), 'of', nrow(tse), '\\n')",
+                "stopifnot(sum(in_tree) >= 2L)",
+                "tse_tree <- tse[in_tree, ]",
+                "rowTree(tse_tree) <- row_tree",
+                "tse_tree <- mia::addAlpha(tse_tree, assay.type = 'counts', index = 'faith')",
+                "tse_tree <- scater::runMDS(tse_tree, assay.type = 'counts', FUN = mia::getDissimilarity, method = 'unifrac', tree = rowTree(tse_tree), ntop = nrow(tse_tree), name = 'PCoA_UniFrac')",
+                "if (all(in_tree)) {",
+                "  tse <- tse_tree",
+                "} else {",
+                "  cat('tse has all the features and no tree; tse_tree has the features of the tree, Faith and UniFrac\\n')",
+                "  saveRDS(tse_tree, file.path(OUT_DIR, 'tse_tree.rds'))",
+                "}",
+            ]
+        )
+    if has_meta:
+        body.extend(
+            [
+                "",
+                f"GROUP_COL <- {_r_str(group_col)}",
+                f"PERMUTATIONS <- {int(permutations)}L",
+                "if (GROUP_COL %in% colnames(col_df)) {",
+                "  group <- trimws(as.character(col_df[[GROUP_COL]]))",
+                "  has_value <- !(is.na(group) | tolower(group) %in% c('', 'na', 'n/a', 'nan', 'none', 'null'))",
+                "  cat('samples without a value in', GROUP_COL, 'left out of PERMANOVA:', sum(!has_value), '\\n')",
+                "  tse_group <- tse[, has_value]",
+                "  tse_group$group_tested <- factor(group[has_value])",
+                "  set.seed(SEED)",
+                "  print(mia::getPERMANOVA(tse_group, assay.type = 'relabundance', formula = x ~ group_tested, method = 'bray', permutations = PERMUTATIONS))",
+                "} else {",
+                "  cat('PERMANOVA not run: the metadata have no column', GROUP_COL, '\\n')",
+                "}",
+            ]
+        )
+    body.extend(
+        [
+            "",
             "print(tse)",
+            "saveRDS(tse, file.path(OUT_DIR, 'tse.rds'))  # opens in R with readRDS, and in miaDash",
             "",
             "sessionInfo()",
             "",
@@ -963,7 +1007,8 @@ def run_export_r_script(
         if tgt == "phyloseq":
             code = _render_r_phyloseq(ws_name=ws.name, seed=seed, pinned=pinned, group_col=group_col)
         elif tgt == "mia":
-            code = _render_r_mia(ws_name=ws.name, seed=seed, pinned=pinned, group_col=group_col)
+            code = _render_r_mia(
+                ws_name=ws.name, seed=seed, pinned=pinned, group_col=group_col, permutations=permutations)
         elif tgt == "spieceasi":
             code = _render_r_spieceasi(ws_name=ws.name, seed=seed, pinned=pinned)
         else:

@@ -98,6 +98,25 @@ def _maaslin(n: int, covariates: int) -> Callable[[Draw], dict[str, list[float]]
     return scenario
 
 
+def _diff_prevalence(n: int, depth_covariate: str) -> Callable[[Draw], dict[str, list[float]]]:
+    """The taxa are rare, and the second group has three times more reads: only the reads differ."""
+    def scenario(d: Draw) -> dict[str, list[float]]:
+        from amplisentinel.diff_prevalence import run_diff_prevalence
+
+        group = np.repeat(["a", "b"], n // 2)
+        reads = d.rng.lognormal(9, 0.4, n) * np.where(group == "b", 3.0, 1.0)
+        share = np.exp(d.rng.normal(-9.5, 0.8, (30, 1)) + d.rng.normal(0, 0.7, (30, n)))
+        table = pd.DataFrame(d.rng.poisson(share * reads), index=pd.Index([f"f{i}" for i in range(30)], name="id"),
+                             columns=[f"s{i}" for i in range(n)])
+        table.loc["common"] = d.rng.poisson(reads)
+        meta = pd.DataFrame({"sample": table.columns, "diagnosis": group})
+        out = run_diff_prevalence(d.ws, table_path=d.write("t.tsv", table), metadata_path=d.write("m.tsv", meta, index=False),
+                                  fixed_effects=["diagnosis"], depth_covariate=depth_covariate)
+        return {"group": _column(out, "p_value", metadata="diagnosis")}
+
+    return scenario
+
+
 def _permdisp(bias_adjust: bool) -> Callable[[Draw], dict[str, list[float]]]:
     def scenario(d: Draw) -> dict[str, list[float]]:
         from amplisentinel.permdisp import run_permdisp
@@ -285,6 +304,11 @@ SCENARIOS: dict[str, Callable[[Draw], dict[str, list[float]]]] = {
     "`diff-abund` CLR + Welch, 20 samples": _diff_abund(20, 0, "clr_welch"),
     "`maaslin`, 8 samples": _maaslin(8, 0),
     "`maaslin`, 20 samples, 4 covariates": _maaslin(20, 4),
+    "`diff-prevalence`, 40 samples, 3 times more reads in one group": _diff_prevalence(40, "reads"),
+    "`diff-prevalence --depth-covariate log`, same tables": _diff_prevalence(40, "log"),
+    "`diff-prevalence --depth-covariate none`, same tables": _diff_prevalence(40, "none"),
+    "`diff-prevalence`, 200 samples, 3 times more reads in one group": _diff_prevalence(200, "reads"),
+    "`diff-prevalence --depth-covariate log`, same 200 samples": _diff_prevalence(200, "log"),
     "`permdisp`, 5 and 13 samples": _permdisp(False),
     "`permdisp --bias-adjust`, 5 and 13 samples": _permdisp(True),
     "`indval` with strata, 5 and 11 samples": _indval,

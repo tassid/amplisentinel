@@ -179,6 +179,10 @@ def build_server(ws: Workspace):
     def maaslin_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.maaslin_report, prefix)
 
+    @server.tool(annotations=ro, description="Differential prevalence: presence or absence of each taxon between groups (Firth logistic regression with the reads per sample as covariate, penalized likelihood ratio p, BH inside each metadata column). Optional prefix.")
+    def diff_prevalence_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.diff_prevalence_report, prefix)
+
     @server.tool(annotations=ro, description="Multi-method differential abundance consensus counts, sign consistency and pairwise Jaccard overlap.")
     def da_consensus_report() -> dict[str, Any]:
         return q.da_consensus_report(ws)

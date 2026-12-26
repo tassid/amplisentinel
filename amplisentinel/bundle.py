@@ -563,6 +563,51 @@ _BIBTEX_CATALOG: dict[str, str] = {
         "  doi = {10.1371/journal.pone.0061217}\n"
         "}\n"
     ),
+    "huang2021treese": (
+        "@article{huang2021treese,\n"
+        "  author = {Huang, Ruizhu and Soneson, Charlotte and Ernst, Felix G. M. and Rue-Albrecht, Kevin C. and Yu, Guangchuang and Hicks, Stephanie C. and Robinson, Mark D.},\n"
+        "  title = {TreeSummarizedExperiment: a S4 class for data with hierarchical structure},\n"
+        "  journal = {F1000Research},\n"
+        "  year = {2021},\n"
+        "  volume = {9},\n"
+        "  pages = {1246},\n"
+        "  doi = {10.12688/f1000research.26669.2}\n"
+        "}\n"
+    ),
+    "borman2025oma": (
+        "@article{borman2025oma,\n"
+        "  author = {Borman, Tuomas and Benedetti, Giulio and Muluh, Geraldson and others and Lahti, Leo},\n"
+        "  title = {Orchestrating Microbiome Analysis with Bioconductor},\n"
+        "  journal = {bioRxiv},\n"
+        "  year = {2025},\n"
+        "  note = {preprint},\n"
+        "  doi = {10.1101/2025.10.29.685036}\n"
+        "}\n"
+    ),
+    "firth1993bias": (
+        "@article{firth1993bias,\n"
+        "  author = {Firth, David},\n"
+        "  title = {Bias reduction of maximum likelihood estimates},\n"
+        "  journal = {Biometrika},\n"
+        "  year = {1993},\n"
+        "  volume = {80},\n"
+        "  number = {1},\n"
+        "  pages = {27--38},\n"
+        "  doi = {10.2307/2336755}\n"
+        "}\n"
+    ),
+    "heinze2002separation": (
+        "@article{heinze2002separation,\n"
+        "  author = {Heinze, Georg and Schemper, Michael},\n"
+        "  title = {A solution to the problem of separation in logistic regression},\n"
+        "  journal = {Statistics in Medicine},\n"
+        "  year = {2002},\n"
+        "  volume = {21},\n"
+        "  number = {16},\n"
+        "  pages = {2409--2419},\n"
+        "  doi = {10.1002/sim.1047}\n"
+        "}\n"
+    ),
 }
 
 
@@ -728,8 +773,13 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
         keys.add("mcdonald2012biom")
     if "qza_interop_recorded" in event_types:
         keys.add("bolyen2019qiime2")
-    if "r_script_exported" in event_types:
-        keys.add("mcmurdie2013phyloseq")
+    if "diff_prevalence_recorded" in event_types:
+        keys |= {"firth1993bias", "heinze2002separation"}
+    for e in entries:
+        if e.get("event") == "r_script_exported":
+            targets = (e.get("data") or {}).get("targets_generated") or ["phyloseq"]
+            keys |= {"mcmurdie2013phyloseq"} if "phyloseq" in targets else set()
+            keys |= {"huang2021treese", "borman2025oma"} if "mia" in targets else set()
 
     return sorted(keys)
 

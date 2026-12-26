@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         decontam,
         decontam_py,
         diff_abund,
+        diff_prevalence,
         diversity,
         doctor,
         env_gradient,
@@ -136,6 +137,7 @@ else:
     interop = LazyModule("interop")
     listen = LazyModule("listen")
     longitudinal = LazyModule("longitudinal")
+    diff_prevalence = LazyModule("diff_prevalence")
     maaslin = LazyModule("maaslin")
     mags = LazyModule("mags")
     measure = LazyModule("measure")
@@ -416,6 +418,7 @@ def cmd_show(args) -> int:
         "diff-abund": lambda: q.diff_abund_report(ws, args.arg),
         "aldex": lambda: q.aldex_report(ws, args.arg),
         "maaslin": lambda: q.maaslin_report(ws, args.arg),
+        "diff-prevalence": lambda: q.diff_prevalence_report(ws, args.arg),
         "da-consensus": lambda: q.da_consensus_report(ws),
         "indval": lambda: q.indval_report(ws),
         "cooccurrence": lambda: q.cooccurrence_report(ws),
@@ -1282,13 +1285,14 @@ def cmd_beta(args) -> int:
             pseudocount=args.pseudocount,
             seed=args.seed,
             samples_as_rows=args.samples_as_rows,
+            relative=args.relative,
         )
     except diversity.DiversityRefused as exc:
         print(f"recusado: {exc}", file=sys.stderr)
         return 2
     pe = res["pcoa_proportion_explained"][:3]
     print(
-        f"beta ({res['metric']}  depth={res['depth']}  iter={res['iterations']}  seed={res['seed']}): "
+        f"beta ({res['metric']}{'  proporções' if res['relative_abundance'] else ''}  depth={res['depth']}  iter={res['iterations']}  seed={res['seed']}): "
         f"mantidas={res['samples_kept']}  descartadas={res['samples_dropped']}  PCoA_top3={pe}"
     )
     print(f"matriz: {res['distance_matrix']['path']}  sha256={res['distance_matrix']['sha256'][:16]}")
@@ -1544,6 +1548,39 @@ def cmd_maaslin(args) -> int:
         f"associacoes={res['associations_tested']}  abaixo_alpha={res['associations_below_alpha']}  "
         f"lmm={res['models_lmm_reml']}  fallback_ols={res['models_ols_fallback']}"
     )
+    print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
+    print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
+    return 0
+
+
+def cmd_diff_prevalence(args) -> int:
+    ws = _ws(args)
+    try:
+        res = diff_prevalence.run_diff_prevalence(
+            ws,
+            table_path=Path(args.table),
+            metadata_path=Path(args.metadata),
+            fixed_effects=args.fixed_effects.split(","),
+            depth_covariate=args.depth_covariate,
+            detection=args.detection,
+            min_prevalence=args.min_prevalence,
+            alpha=args.alpha,
+            references=args.references,
+            numeric_effects=[c.strip() for c in (args.numeric_effects or "").split(",") if c.strip()],
+            samples_as_rows=args.samples_as_rows,
+            prefix=args.prefix,
+        )
+    except diff_prevalence.DiffPrevalenceRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"diff-prevalence (leituras no modelo={res['depth_covariate']}  presente se contagem > {res['detection']:g}  "
+        f"alpha={res['alpha']}): amostras={res['samples_used']}  testados={res['taxa_tested']}  "
+        f"em_todas={res['taxa_present_in_all']}  associacoes={res['associations_tested']}  "
+        f"abaixo_alpha={res['associations_below_alpha']}  sem_convergencia={res['models_non_converged']}"
+    )
+    for term, below in res["associations_below_alpha_by_term"].items():
+        print(f"  {term}: abaixo_alpha={below}")
     print(f"tabela: {res['results_table']['path']}  sha256={res['results_table']['sha256'][:16]}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
@@ -3431,6 +3468,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--table", required=True)
     s.add_argument("--metric", choices=list(choices.DIVERSITY_BETA_METRICS), default="braycurtis")
     s.add_argument("--depth", type=int, default=0, help="profundidade de rarefação avgdist (0 = sem rarefação)")
+    s.add_argument("--relative", action="store_true",
+                   help="divide cada amostra pelo próprio total antes do Bray-Curtis; só com --metric braycurtis --depth 0. "
+                        "Sem esta opção, com --depth 0 os valores da tabela entram como estão")
     s.add_argument("--iterations", type=int, default=10)
     s.add_argument("--pseudocount", type=float, default=0.5, help="pseudo-contagem para Aitchison")
     s.add_argument("--seed", type=int, default=42)
@@ -3503,6 +3543,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_maaslin)
+
+    s = sub.add_parser("diff-prevalence", help="compara a presença de cada táxon entre os grupos, e não a quantidade (regressão logística de Firth)")
+    s.add_argument("--table", required=True)
+    s.add_argument("--metadata", required=True)
+    s.add_argument("--fixed-effects", required=True)
+    s.add_argument("--depth-covariate", choices=list(choices.DIFF_PREVALENCE_DEPTH_COVARIATES), default="reads",
+                   help="como o total de leituras da amostra entra no modelo: reads (o número), log (o logaritmo) "
+                        "ou none (não entra); padrão: reads")
+    s.add_argument("--detection", type=float, default=0.0,
+                   help="o táxon está presente quando a contagem é maior que este valor; padrão: 0")
+    s.add_argument("--min-prevalence", type=float, default=0.1)
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--references", action="append", default=None)
+    s.add_argument("--numeric-effects", default=None)
+    s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_diff_prevalence)
 
     s = sub.add_parser("da-consensus", help="calcula concordância, direção e sobreposição Jaccard entre métodos de abundância diferencial")
     s.add_argument("--method", action="append", required=True, help="par nome=caminho.tsv (repita >= 2 vezes)")
@@ -3986,6 +4043,7 @@ def build_parser() -> argparse.ArgumentParser:
             "diff-abund",
             "aldex",
             "maaslin",
+            "diff-prevalence",
             "da-consensus",
             "indval",
             "cooccurrence",

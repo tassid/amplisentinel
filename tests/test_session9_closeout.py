@@ -652,7 +652,7 @@ def test_every_mcp_tool_is_documented_in_openbot_docs_and_readme_count_matches(t
         return sorted(t.name for t in tools)
 
     tool_names = asyncio.run(_list())
-    assert len(tool_names) == 77
+    assert len(tool_names) == 78
 
     openbot_doc = (ROOT / "docs" / "openbot.md").read_text(encoding="utf-8")
     missing = [name for name in tool_names if f"`{name}`" not in openbot_doc and f"`{name}(" not in openbot_doc]
@@ -718,6 +718,7 @@ def test_all_ui_bioinfo_actions_build_valid_cli_args(tmp_path: Path) -> None:
         "figure-richness": {"hill_curve": "eff.tsv", "accumulation": "stats.tsv"},
         "aldex": {"table": "counts.tsv", "metadata": "meta.tsv", "group_col": "group", "denom": "iqlr"},
         "maaslin": {"table": "counts.tsv", "metadata": "meta.tsv", "fixed_effects": "group", "random_effect": "study"},
+        "diff-prevalence": {"table": "counts.tsv", "metadata": "meta.tsv", "fixed_effects": "group,study", "depth_covariate": "log"},
         "varpart": {"dist": "dist.tsv", "metadata": "meta.tsv", "block1": "group", "block2": "study"},
         "procrustes": {"input_a": "dist.tsv", "input_b": "dist.tsv"},
         "richness-extrap": {"table": "counts.tsv", "steps": "5"},

@@ -40,6 +40,7 @@ from amplisentinel import (
     cooccurrence,
     core_microbiome,
     diff_abund,
+    diff_prevalence,
     diversity,
     env_gradient,
     indval,
@@ -139,6 +140,10 @@ TABLE_JOBS = {
     "cooccurrence": (
         cooccurrence.CooccurrenceRefused,
         lambda ws, t, m: cooccurrence.run_cooccurrence(ws, table_path=t, min_prevalence=0.0),
+    ),
+    "diff_prevalence": (
+        diff_prevalence.DiffPrevalenceRefused,
+        lambda ws, t, m: diff_prevalence.run_diff_prevalence(ws, table_path=t, metadata_path=m, fixed_effects=["group"], detection=5),
     ),
     "indval": (
         indval.IndValRefused,
@@ -522,6 +527,10 @@ def test_cli_refuses_bad_distance_matrix_with_exit_code(tmp_path: Path, capsys: 
 # ---------------------------------------------------------------------------
 
 META_JOBS = {
+    "diff_prevalence": (
+        diff_prevalence.DiffPrevalenceRefused,
+        lambda ws, t, m: diff_prevalence.run_diff_prevalence(ws, table_path=t, metadata_path=m, fixed_effects=["group"]),
+    ),
     "indval": (indval.IndValRefused, lambda ws, t, m: indval.run_indval(ws, table_path=t, metadata_path=m, group_col="group", permutations=19)),
     "diff_abund": (
         diff_abund.DiffAbundRefused,

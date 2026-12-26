@@ -73,7 +73,7 @@ def test_mcp_tools_are_read_only_and_scoped(tmp_path):
             "taxonomy_check_report", "region_compat_report", "refdb_registry",
             "clr_report", "alpha_diversity", "alpha_lmm_report",
             "rarefaction_curve_report", "beta_diversity",
-            "diff_abund_report", "da_consensus_report", "indval_report",
+            "diff_abund_report", "diff_prevalence_report", "da_consensus_report", "indval_report",
             "cooccurrence_report", "cooccurrence_compare_report", "functional_report", "mags_report",
             "asv_search_report", "ml_audit_report",
             "meta_effect_report", "power_report",

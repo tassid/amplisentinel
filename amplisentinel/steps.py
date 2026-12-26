@@ -19,6 +19,7 @@ the pipeline did it.
 The Galaxy tools of a step are the ones that the tutorial of that step runs, in
 the learning pathway "Metagenomics data processing and analysis for microbiome"
 of the Galaxy Training Network (CC BY 4.0). Only names and links are used here.
+`oma` are pages of the OMA book, which does the same step in R (oma.py).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from . import oma as oma_book
 from .nextflow_log import pipeline_errors, pipeline_warnings
 from .queries import QueryError, _check_run, _source
 from .runs import AMPLISEQ, RunConfig
@@ -106,6 +108,7 @@ class Step:
     """`params` are pipeline parameters and `fields` are keys of runs.yaml.
 
     `galaxy` are the tools of the Galaxy tutorial `tutorial`, a key of GALAXY_TUTORIALS.
+    `oma` are chapters of the OMA book, keys of oma.CHAPTERS.
     """
 
     id: str
@@ -117,6 +120,7 @@ class Step:
     qiime: tuple[str, ...] = ()
     galaxy: tuple[str, ...] = ()
     tutorial: str = ""
+    oma: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     choice: str = ""
     fields: tuple[str, ...] = ()
@@ -253,6 +257,7 @@ AMPLICON: tuple[Step, ...] = (
         "sequências das ASVs e o banco",
         "tabela ASV para linhagem",
         qiime=("qiime feature-classifier classify-sklearn",),
+        oma=("taxonomy",),
         commands=("amplisentinel taxonomy-check --taxonomy <ARQUIVO>",),
         choice="qual banco de referência e qual versão",
         params=("dada_ref_taxonomy", "qiime_ref_taxonomy", "qiime_classifier", "sintax_ref_taxonomy", "kraken2_ref_taxonomy"),
@@ -268,6 +273,7 @@ AMPLICON: tuple[Step, ...] = (
         "tabela de contagem e nomes",
         "tabela filtrada",
         qiime=("qiime taxa filter-table", "qiime feature-table filter-features", "qiime feature-table filter-samples"),
+        oma=("quality_control", "subsetting"),
         commands=("amplisentinel decontam <CORRIDA>",),
         choice="o que sai e quais são os mínimos",
         fields=("negative_controls",),
@@ -284,6 +290,7 @@ AMPLICON: tuple[Step, ...] = (
         "tabela filtrada, nomes e planilha",
         "gráfico de barras e tabelas por nível (filo, família, gênero)",
         qiime=("qiime taxa barplot", "qiime taxa collapse"),
+        oma=("agglomeration", "composition"),
         commands=("amplisentinel collapse-taxa", "amplisentinel figure taxa-bar"),
         choice="qual coluna agrupa as barras",
         params=("metadata_category_barplot",),
@@ -306,6 +313,7 @@ AMPLICON: tuple[Step, ...] = (
         "tabela filtrada",
         "curvas de rarefação e a profundidade usada",
         qiime=("qiime diversity alpha-rarefaction",),
+        oma=("transformation",),
         commands=("amplisentinel rarefaction-curve --table <ARQUIVO>",),
         choice="quantas leituras por amostra",
         params=("diversity_rarefaction_depth",),
@@ -322,6 +330,7 @@ AMPLICON: tuple[Step, ...] = (
         "índices por amostra, distâncias entre amostras, gráfico PCoA e testes por grupo",
         qiime=("qiime diversity core-metrics-phylogenetic", "qiime diversity alpha-group-significance",
                "qiime diversity beta-group-significance"),
+        oma=("alpha_diversity", "community_similarity"),
         commands=("amplisentinel alpha", "amplisentinel beta", "amplisentinel phylo", "amplisentinel permdisp"),
         choice="quais colunas da planilha são comparadas",
         params=("metadata_category", "qiime_adonis_formula"),
@@ -336,12 +345,14 @@ AMPLICON: tuple[Step, ...] = (
         "tabela filtrada (sem o sorteio de profundidade), nomes e planilha",
         "tabela com um resultado por organismo",
         qiime=("qiime composition add-pseudocount", "qiime composition ancom"),
+        oma=("differential_abundance", "differential_prevalence"),
         commands=("amplisentinel diff-abund", "amplisentinel aldex", "amplisentinel maaslin",
-                  "amplisentinel da-consensus"),
+                  "amplisentinel diff-prevalence", "amplisentinel da-consensus"),
         choice="método, grupos e nível (gênero, espécie, ASV)",
         params=("ancom", "ancombc", "ancombc_formula", "ancombc2", "ancombc2_formula"),
         skip=("skip_qiime", "skip_qiime_downstream"),
-        note="No nf-core/ampliseq esta etapa só roda quando um dos parâmetros ancom* está declarado.",
+        note="No nf-core/ampliseq esta etapa só roda quando um dos parâmetros ancom* está declarado. São duas perguntas: "
+        "diff-abund, aldex e maaslin comparam quanto há do organismo; diff-prevalence compara em quantas amostras ele aparece.",
         files=("qiime2/ancom/*/index.html", "qiime2/ancombc*/differentials/*/index.html", "qiime2/ancombc2*/*/*.tsv"),
     ),
     MEASURE,
@@ -352,6 +363,7 @@ AMPLICON: tuple[Step, ...] = (
         "corridas de amplicon em PUBLISHED ou CLEANED",
         "uma tabela, uma lista de sequências e uma taxonomia do projeto",
         qiime=("qiime feature-table merge", "qiime feature-table merge-seqs"),
+        oma=("wrangling",),
         commands=("amplisentinel region-compat", "amplisentinel merge"),
         choice="juntar ou não corridas de regiões diferentes; o classificador",
         note="Só existe com mais de uma corrida de amplicon.",
@@ -364,12 +376,13 @@ AMPLICON: tuple[Step, ...] = (
         "tabela do projeto e planilha",
         "tabelas em .amplisentinel/metrics/ e figuras",
         qiime=("qiime diversity adonis", "qiime longitudinal linear-mixed-effects", "qiime tools export"),
+        oma=("community_similarity", "clustering", "correlation", "global_association"),
         commands=("amplisentinel between", "amplisentinel alpha", "amplisentinel beta", "amplisentinel diff-abund",
                   "amplisentinel figure", "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
         events=("between_metrics", "alpha_diversity_recorded", "alpha_lmm_recorded", "beta_diversity_recorded",
                 "phylo_diversity_recorded", "diff_abund_recorded", "aldex_recorded", "maaslin_recorded",
-                "longitudinal_recorded", "figure_recorded"),
+                "diff_prevalence_recorded", "longitudinal_recorded", "figure_recorded"),
         project=True,
     ),
 )
@@ -505,6 +518,7 @@ METAGENOME: tuple[Step, ...] = (
         "tabela de contagem e planilha",
         "tabelas em .amplisentinel/metrics/ e figuras",
         qiime=("mosh taxa barplot", "mosh diversity beta", "mosh tools export"),
+        oma=("composition", "community_similarity", "differential_abundance"),
         commands=("amplisentinel alpha", "amplisentinel beta", "amplisentinel diff-abund", "amplisentinel figure",
                   "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
@@ -623,6 +637,7 @@ PROFILING: tuple[Step, ...] = (
         "relatórios do Kraken2, do Bracken ou do MetaPhlAn, um por amostra, do pipeline ou baixados do Galaxy",
         "contagem (organismos x amostras), taxonomia e leituras por amostra em .amplisentinel/metrics/profile_table/",
         tutorial="diversity",
+        oma=("agglomeration",),
         commands=("amplisentinel profile-table --run <CORRIDA> --db <BANCO> --rank <NÍVEL>",
                   "amplisentinel profile-table <RELATÓRIOS> --rank <NÍVEL>"),
         choice="qual nível (espécie, gênero, família...)",
@@ -641,6 +656,7 @@ PROFILING: tuple[Step, ...] = (
         galaxy=("Krakentools: Calculate alpha diversity",
                 "Krakentools: Calculate beta diversity (Bray-Curtis dissimilarity)"),
         tutorial="diversity",
+        oma=("alpha_diversity", "community_similarity"),
         commands=("amplisentinel rarefaction-curve", "amplisentinel alpha --extra berger_parker inverse_simpson fisher_alpha",
                   "amplisentinel beta", "amplisentinel permdisp"),
         choice="quantas leituras por amostra e quais grupos são comparados",
@@ -656,10 +672,11 @@ PROFILING: tuple[Step, ...] = (
         "tabela do projeto, taxonomia e planilha",
         "tabelas em .amplisentinel/metrics/ e figuras",
         qiime=("mosh taxa barplot", "mosh tools export"),
+        oma=("composition", "differential_abundance", "differential_prevalence"),
         commands=("amplisentinel collapse-taxa", "amplisentinel between", "amplisentinel diff-abund",
-                  "amplisentinel figure", "amplisentinel report"),
+                  "amplisentinel diff-prevalence", "amplisentinel figure", "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
-        events=("taxa_collapsed", "between_metrics", "diff_abund_recorded", "figure_recorded"),
+        events=("taxa_collapsed", "between_metrics", "diff_abund_recorded", "diff_prevalence_recorded", "figure_recorded"),
         project=True,
     ),
 )
@@ -766,6 +783,7 @@ METATRANSCRIPTOME: tuple[Step, ...] = (
         "Compara amostras e grupos, função por função ou organismo por organismo.",
         "tabela de funções e planilha",
         "tabelas em .amplisentinel/metrics/ e figuras",
+        oma=("community_similarity", "differential_abundance"),
         commands=("amplisentinel beta", "amplisentinel between", "amplisentinel diff-abund", "amplisentinel figure",
                   "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
@@ -963,6 +981,7 @@ def _step_dict(number: int, step: Step) -> dict[str, Any]:
         "qiime2_commands": list(step.qiime),
         "galaxy_tools": list(step.galaxy),
         "galaxy_tutorial": galaxy_tutorial(step.tutorial) if step.tutorial else None,
+        "oma_chapters": [oma_book.chapter(page) for page in step.oma],
         "amplisentinel_commands": list(step.commands),
         "scope": "project" if step.project else "run",
     }
@@ -1129,6 +1148,10 @@ def render_step(data: dict[str, Any], item: dict[str, Any]) -> str:
         out += ["no Galaxy:"] + [f"  {c}" for c in item["galaxy_tools"]]
     if item["galaxy_tutorial"]:
         out += [f"tutorial do Galaxy: {item['galaxy_tutorial']['title']}", f"  {item['galaxy_tutorial']['url']}"]
+    if item["oma_chapters"]:
+        out += ["no R, no livro OMA:"]
+        for c in item["oma_chapters"]:
+            out += [f"  cap. {c['chapter']}, {c['title']}: {', '.join(c['functions'])}", f"    {c['url']}"]
     if run:
         if item["declared"]:
             out += ["em config/runs.yaml:"] + [f"  {k}: {value_text(v)}" for k, v in item["declared"].items()]
@@ -1197,5 +1220,9 @@ def render_markdown() -> str:
             out += ["", "Onde confunde:", ""]
             out += [f"- **{s['title']}:** {s['note']}" for s in notes]
     out += _pathway_markdown()
+    out += oma_book.markdown({
+        page: [f"{key}: {', '.join(ids)}" for key, route in PATHS.items()
+               if (ids := [f"`{s.id}`" for s in route.steps if page in s.oma])]
+        for page in oma_book.CHAPTERS})
     return "\n".join(out) + "\n"
 
