@@ -13,10 +13,11 @@ modifying source files:
   functions of the whole community, one column per sample, for the other commands.
 - Mode `metatdenovo`: the count table of nf-core/metatdenovo has one row per gene
   and sample. It becomes genes x samples or, with `--annotation` (one row per gene)
-  and `--by` (one of its columns, such as `ko`), functions x samples. The reads of
-  genes without a name in that column are left out and reported apart. The tables of
-  KofamScan in that pipeline keep matches below the limit of the KO (`thrshld`):
-  their share is always reported, and `--above-threshold` leaves them out.
+  and `--by` (one of its columns, such as `ko`, or `genus` in the table of taxonomy),
+  functions or organisms x samples. The reads of genes without a name in that column
+  are left out and reported apart. The tables of KofamScan in that pipeline keep
+  matches below the limit of the KO (`thrshld`): their share is always reported, and
+  `--above-threshold` leaves them out.
 - Mode `amr`: parses AMRFinderPlus or Abricate/CARD TSV reports, summarizing
   gene hits by drug class, gene symbol, element type/subtype, and per-sample
   hit counts.
@@ -426,7 +427,7 @@ def run_functional(
     ids = set(num_df.index)
     by_species = [("|" in i and i.split("|", 1)[0] in ids) for i in num_df.index]
     num_df = num_df[[not b for b in by_species]]
-    not_functions: dict[str, dict[str, float]] = {}
+    left_out: dict[str, dict[str, float]] = {}
 
     def share(amount: pd.Series, totals: pd.Series) -> dict[str, float]:
         pct = (100.0 * amount / totals.where(totals > 0)).fillna(0.0)
@@ -435,14 +436,14 @@ def run_functional(
     below_threshold: dict[str, float] | None = None
     if mode == "metatdenovo" and annotation_path is not None:
         totals = num_df.sum(axis=0) + apart["nameless"]
-        not_functions[f"gene sem {annotation_by}"] = share(apart["nameless"], totals)
+        left_out[f"gene sem {annotation_by}"] = share(apart["nameless"], totals)
         if "below_threshold" in apart:
             below_threshold = share(apart["below_threshold"], totals)
     if mode == "humann":
         totals = num_df.sum(axis=0)
         for name in NOT_FUNCTIONS:
             if name in num_df.index:
-                not_functions[name] = share(num_df.loc[[name]].sum(axis=0), totals)
+                left_out[name] = share(num_df.loc[[name]].sum(axis=0), totals)
         num_df = num_df[[i.split("|", 1)[0] not in NOT_FUNCTIONS for i in num_df.index]]
         if num_df.empty:
             raise FunctionalRefused("nenhuma função na tabela do HUMAnN, só leituras sem função")
@@ -510,10 +511,10 @@ def run_functional(
     joined: dict[str, Any] = {}
     if mode in ("humann", "metatdenovo"):
         table_out = ws.metrics_dir / f"{out_pfx}_table.tsv"
-        text = num_df.rename_axis("gene" if mode == "metatdenovo" and not annotation_by else "function").to_csv(sep="\t")
+        text = num_df.rename_axis("function" if mode == "humann" else annotation_by or "gene").to_csv(sep="\t")
         joined = {
             "unit": unit,
-            "not_functions": not_functions,
+            "left_out": left_out,
             **({"reads_below_threshold": below_threshold} if below_threshold else {}),
             "function_table": {"path": str(table_out), "sha256": write_text_atomic(table_out, text)},
         }

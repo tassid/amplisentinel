@@ -225,11 +225,11 @@ def test_humann_tables_of_one_sample_each_become_one(tmp_path, capsys):
     two.write_text(_humann("humann", [("UNMAPPED", 10.0), ("UniRef90_A", 10.0), ("UNGROUPED", 0.0)]), encoding="utf-8")
     assert main(["-w", str(ws.root), "functional", "--mode", "humann", "--table", str(two), str(one),
                  "--suffix", "_genes.tabular"]) == 0
-    assert "UNMAPPED (não é função): mediana=50.0%" in capsys.readouterr().out
+    assert "UNMAPPED, fora da tabela: mediana=50.0%" in capsys.readouterr().out
     data = json.loads((ws.metrics_dir / "functional_humann.json").read_text(encoding="utf-8"))
     assert (data["features_total"], data["samples_count"], data["unit"]) == (2, 2, "RPKs")
     assert data["sample_sum_max"] == 50.0, "the reads without a function are not in the sum"
-    assert data["not_functions"]["UNGROUPED"]["pct_max"] == 0.0 and len(data["sources"]["tables"]) == 2
+    assert data["left_out"]["UNGROUPED"]["pct_max"] == 0.0 and len(data["sources"]["tables"]) == 2
     assert Path(data["function_table"]["path"]).read_text(encoding="utf-8") == (
         "function\tT1A\tT1B\nUniRef90_A\t30.0\t10.0\nUniRef90_B: name\t20.0\t0.0\n")
     assert main(["-w", str(ws.root), "alpha", "--table", data["function_table"]["path"], "--depth", "0"]) == 0
@@ -268,8 +268,8 @@ def test_gene_counts_of_metatdenovo_become_functions_by_sample(tmp_path, capsys)
     table = ws.metrics_dir / "functional_metatdenovo_table.tsv"
     assert table.read_text(encoding="utf-8").splitlines()[:2] == ["gene\tR1\tR2", "g1\t10.0\t1.0"]
     assert main([*base, "--annotation", str(ko), "--by", "ko", "--panel", "nitrogen_cycle"]) == 0
-    assert "gene sem ko (não é função): mediana=50.0%  de 25.0% a 75.0%" in capsys.readouterr().out
-    assert table.read_text(encoding="utf-8") == "function\tR1\tR2\nK10944\t15.0\t1.0\n"
+    assert "gene sem ko, fora da tabela: mediana=50.0%  de 25.0% a 75.0%" in capsys.readouterr().out
+    assert table.read_text(encoding="utf-8") == "ko\tR1\tR2\nK10944\t15.0\t1.0\n"
     data = json.loads((ws.metrics_dir / "functional_metatdenovo.json").read_text(encoding="utf-8"))
     assert data["panel_features_detected"] == 1 and data["sources"]["annotation"]["column"] == "ko"
 
@@ -279,6 +279,10 @@ def test_gene_counts_of_metatdenovo_become_functions_by_sample(tmp_path, capsys)
     found = {r["feature_id"]: r["total_abundance"] for r in data["panel_results"] if r["detected"]}
     assert found["K10944"] == 16.0
 
+    ko.write_bytes(gzip.compress(b"orf\ttaxid\tgenus\ng1\t5\tEscherichia\ng2\t5\tNA\ng4\t7\tBacteroides\n"))
+    assert main([*base, "--annotation", str(ko), "--by", "genus"]) == 0
+    assert table.read_text(encoding="utf-8") == "genus\tR1\tR2\nBacteroides\t0.0\t3.0\nEscherichia\t10.0\t1.0\n"
+
     # KofamScan: g1 reaches the limit of its KO, g2 does not, g3 has a KO without a limit
     ko.write_bytes(gzip.compress(b"orf\tko\tthrshld\tscore\ng1\tK1\t100\t100\ng2\tK2\t100\t99.9\ng3\tK3\t\t500\n"))
     data = functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=ko, annotation_by="ko")
@@ -286,7 +290,7 @@ def test_gene_counts_of_metatdenovo_become_functions_by_sample(tmp_path, capsys)
     options = ["--annotation", str(ko), "--by", "ko", "--above-threshold"]
     capsys.readouterr()
     assert main([*base, *options]) == 0
-    assert table.read_text(encoding="utf-8") == "function\tR1\tR2\nK1\t10.0\t1.0\n"
+    assert table.read_text(encoding="utf-8") == "ko\tR1\tR2\nK1\t10.0\t1.0\n"
     assert "ou KO sem limite (fora da tabela): mediana=25.0%  de 0.0% a 50.0%" in capsys.readouterr().out
 
     ko.write_bytes(gzip.compress(b"orf\tko\ng1\tK1\n"))

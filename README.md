@@ -356,7 +356,7 @@ MetaPhlAn gives percentages, not reads. The table keeps them and its JSON says s
 **Metatranscriptomes.** nf-core/metatdenovo covers the preprocessing of module 8, assembles the RNA of all
 samples together and counts the reads of each gene. `amplisentinel steps --path metatranscriptome` shows the
 steps. Its count table has one row per gene and sample; `functional` turns it into one column per sample,
-by gene or by function:
+by gene, by function or, with the taxonomy table and `--by genus`, by organism:
 
 ```bash
 amplisentinel functional --mode metatdenovo \

@@ -2476,8 +2476,8 @@ def cmd_functional(args) -> int:
             f"functional ({res['mode']}): features={res['features_total']}  "
             f"amostras={res['samples_count']}  painel_detectados={res['panel_features_detected']}/{res['panel_features_queried']}"
         )
-        for name, share in (res.get("not_functions") or {}).items():
-            print(f"  {name} (não é função): mediana={share['pct_median']}%  de {share['pct_min']}% a {share['pct_max']}%")
+        for name, share in (res.get("left_out") or {}).items():
+            print(f"  {name}, fora da tabela: mediana={share['pct_median']}%  de {share['pct_min']}% a {share['pct_max']}%")
         if res.get("reads_below_threshold"):
             share = res["reads_below_threshold"]
             print(f"  leituras de genes com score abaixo do limite do KO, ou KO sem limite "
@@ -3516,7 +3516,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="tabela de funções; com --mode humann pode ser mais de uma, uma por amostra")
     s.add_argument("--annotation", default=None,
                    help="com --mode metatdenovo, tabela com uma linha por gene (ex.: *.kofamscan-uniq.tsv.gz)")
-    s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da função, como está escrito nela (ex.: ko)")
+    s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da linha, como está escrito nela (ex.: ko, ou genus na tabela de taxonomia)")
     s.add_argument("--above-threshold", action="store_true",
                    help="só os genes com score no limite do KO ou acima dele (colunas score e thrshld do KofamScan)")
     s.add_argument("--suffix", default=None, help="com mais de uma tabela, fim do nome dos arquivos que não é nome da amostra")
