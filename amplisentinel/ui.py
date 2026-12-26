@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__, listen, report, steps, watch
 from . import queries as q
-from .choices import TAXONOMY_RANKS
+from .choices import DIVERSITY_ALPHA_EXTRA, TAXONOMY_RANKS
 from .common import utc_iso
 from .ext import INTERRUPT_WAIT_S
 from .nextflow_log import pipeline_errors, pipeline_warnings
@@ -413,7 +413,9 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         depth = _safe_int(form.get("depth", ""), "depth", lo=0, hi=10_000_000, default=0)
         iters = _safe_int(form.get("iterations", ""), "iterations", lo=1, hi=500, default=10)
         seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
-        return ["alpha", "--table", tbl_p, "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed)]
+        extra = [m for m in DIVERSITY_ALPHA_EXTRA if form.get(m) == "yes"]
+        return ["alpha", "--table", tbl_p, "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed),
+                *(["--extra", *extra] if extra else [])]
     if action == "alpha-lmm":
         meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
         preds = _safe_col_list(form.get("predictors", ""), "predictors", default="")
@@ -1446,7 +1448,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>depth <input name="depth" value="0" size="6"></label> '
                 '<label>iter <input name="iterations" value="10" size="4"></label> '
-                '<label>seed <input name="seed" value="42" size="5"></label> ',
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                + "".join(f'<label><input type="checkbox" name="{m}" value="yes"> {m}</label> ' for m in DIVERSITY_ALPHA_EXTRA),
             ),
             _form(
                 token,
@@ -1950,7 +1953,7 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
         (f'<p class="msg">{_esc(msg)}</p>' if msg else "")
         + _running_note(jobs)
         + f"<fieldset><legend>comandos de bioinformática do workspace</legend>{ws_btns}</fieldset>"
-        + f"<fieldset><legend>inspeção FASTQ por corrida</legend>{run_forms}</fieldset>"
+        + f"<fieldset><legend>por corrida: FASTQ e relatórios de espécies</legend>{run_forms}</fieldset>"
         + f"<fieldset><legend>análises sobre arquivos do workspace (caminhos relativos ao workspace)</legend>{file_forms}</fieldset>"
         + f"<fieldset><legend>figuras de publicação (SVG + PNG determinísticos)</legend>{figure_forms}</fieldset>"
         + f"<fieldset><legend>estatística avançada, submissão local e ponte QIIME 2 / BIOM / R</legend>{v2_forms}</fieldset>"

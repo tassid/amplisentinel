@@ -79,6 +79,7 @@ def test_bioinfo_build_args_allowlist_and_security_refusals(tmp_path):
     assert ui.build_args(ws, "taxonomy-check", {"taxonomy": "taxonomy.tsv", "target_scheme": "silva"})[0] == "taxonomy-check"
     assert ui.build_args(ws, "clr", {"table": "counts.tsv", "min_prevalence": "0.2", "zero_method": "multi_replace"})[0] == "clr"
     assert ui.build_args(ws, "alpha", {"table": "counts.tsv", "depth": "50", "iterations": "5", "seed": "42"})[0] == "alpha"
+    assert ui.build_args(ws, "alpha", {"table": "counts.tsv", "fisher_alpha": "yes"})[-2:] == ["--extra", "fisher_alpha"]
     assert ui.build_args(ws, "beta", {"table": "counts.tsv", "metric": "aitchison", "depth": "0", "seed": "42"})[0] == "beta"
     assert ui.build_args(ws, "meta-effect", {"effects_table": "effects.tsv", "min_studies": "2"})[0] == "meta-effect"
     assert "--prune-missing" in ui.build_args(ws, "phylo", {"table": "counts.tsv", "tree": "tree.nwk", "prune_missing": "yes"})
