@@ -88,6 +88,12 @@ def test_bioinfo_build_args_allowlist_and_security_refusals(tmp_path):
     assert ui.build_args(ws, "cooccurrence-compare", {"table": "counts.tsv", "metadata": "metadata.tsv", "group_col": "diagnosis"})[0] == "cooccurrence-compare"
     assert ui.build_args(ws, "decontam-py", {"table": "counts.tsv", "metadata": "metadata.tsv", "method": "prevalence", "neg_col": "diagnosis"})[0] == "decontam-py"
     assert ui.build_args(ws, "collapse-taxa", {"table": "counts.tsv", "taxonomy": "taxonomy.tsv", "rank": "genus"})[0] == "collapse-taxa"
+    assert ui.build_args(ws, "profile-table", {"run": "P1", "db": "kraken2/db1", "rank": "genus"}) == [
+        "profile-table", "--run", "P1", "--rank", "genus", "--db=kraken2/db1"]
+    assert ui.build_args(ws, "profile-table", {"run": "P1", "db": "", "rank": "species"})[-1] == "species"
+    for wrong in ({"run": "outra"}, {"rank": ""}, {"db": "../fora"}, {"db": "--run"}, {"db": "a/b/c"}):
+        with pytest.raises(ui.UiRefused):
+            ui.build_args(ws, "profile-table", {"run": "P1", "db": "db1", "rank": "genus", **wrong})
     assert ui.build_args(ws, "core-microbiome", {"table": "counts.tsv", "core_prevalence": "0.8", "core_detection": "0.001"})[0] == "core-microbiome"
     assert ui.build_args(ws, "batch-audit", {"table": "counts.tsv", "metadata": "metadata.tsv", "batch_col": "study", "adjust": "clr_center"})[0] == "batch-audit"
     assert ui.build_args(ws, "community-types", {"table": "counts.tsv", "metric": "jsd", "method": "pam", "k_range": "2..3"})[0] == "community-types"
@@ -171,6 +177,7 @@ def test_bioinfo_dashboard_end_to_end_csrf_and_charts(bio_server):
     assert 'action="/action/longitudinal"' in body
     assert 'action="/action/decontam-py"' in body
     assert 'action="/action/collapse-taxa"' in body
+    assert 'action="/action/profile-table"' in body
     assert 'action="/action/core-microbiome"' in body
     assert 'action="/action/batch-audit"' in body
     assert 'action="/action/community-types"' in body

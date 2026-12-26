@@ -45,6 +45,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__, listen, report, steps, watch
 from . import queries as q
+from .choices import TAXONOMY_RANKS
 from .common import utc_iso
 from .ext import INTERRUPT_WAIT_S
 from .nextflow_log import pipeline_errors, pipeline_warnings
@@ -98,6 +99,7 @@ BIOINFO_BETA_METRICS = ("braycurtis", "jaccard", "sorensen", "aitchison")
 BIOINFO_ZERO_METHODS = ("pseudocount", "multi_replace")
 BIOINFO_TAX_SCHEMES = ("none", "silva", "gtdb", "ncbi")
 BIOINFO_PERMDISP_CENTERS = ("median", "centroid")
+_PIPELINE_DB_RE = re.compile(r"[A-Za-z0-9_][\w.-]*(/[A-Za-z0-9_][\w.-]*)?", re.ASCII)
 SUBMISSION_TEXT_FIELDS = (
     "study_accession", "organism", "platform", "instrument", "library_strategy", "library_source", "library_selection",
 )
@@ -604,6 +606,15 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
             "collapse-taxa", "--table", tbl_p, "--taxonomy", tax_p,
             "--rank", rank, "--unclassified-mode", umode,
         ]
+    if action == "profile-table":
+        run, rank, db = form.get("run") or "", form.get("rank") or "", (form.get("db") or "").strip()
+        if run not in known:
+            raise UiRefused(f"corrida desconhecida: {run}")
+        if rank not in TAXONOMY_RANKS:
+            raise UiRefused(f"rank inválido: {rank}")
+        if db and not _PIPELINE_DB_RE.fullmatch(db):
+            raise UiRefused(f"banco inválido: {db!r}")
+        return ["profile-table", "--run", run, "--rank", rank, *([f"--db={db}"] if db else [])]
     if action == "core-microbiome":
         tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
         cprev = _safe_float(form.get("core_prevalence", ""), "core_prevalence", lo=0.0, hi=1.0, default=0.8)
@@ -1375,6 +1386,15 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra=f'<select name="run">{run_opts}</select> '
                 '<label>max_reads <input name="max_reads" value="5000" size="6"></label> '
                 '<label>amplicon_length <input name="amplicon_length" value="" size="5" placeholder="opcional"></label> ',
+            )
+            + _form(
+                token,
+                "profile-table",
+                "profile-table (nf-core/taxprofiler)",
+                extra=f'<select name="run">{run_opts}</select> '
+                '<label>banco <input name="db" size="14" placeholder="opcional"></label> '
+                '<label>nível <select name="rank" required><option value=""></option>'
+                + "".join(f'<option value="{r}">{r}</option>' for r in TAXONOMY_RANKS) + "</select></label> ",
             )
         )
     else:
