@@ -37,6 +37,7 @@ DECONTAM_PY_PREV_TEST_MODES = ("decontam_auto", "fisher", "chi2")
 DIFF_ABUND_DA_METHODS = ("ancombc", "clr_mw", "clr_welch")
 
 # diversity
+DIVERSITY_ALPHA_EXTRA = ("berger_parker", "inverse_simpson", "fisher_alpha")
 DIVERSITY_BETA_METRICS = ("braycurtis", "jaccard", "sorensen", "aitchison")
 
 # env_gradient

@@ -154,6 +154,101 @@ def test_table_and_taxonomy_go_into_collapse_taxa_report_and_ledger(ws, reports,
     assert "Read classification table (species: profile_table_species)" in html
 
 
+MPA = "#mpa_vJan21_CHOCOPhlAnSGB_202103"
+
+
+def _metaphlan(rows, database=MPA, columns="#clade_name\tNCBI_tax_id\trelative_abundance\tadditional_species"):
+    head = [database, "#metaphlan --nproc 2", "#1000 reads processed", "#SampleID\tMetaphlan_Analysis", columns]
+    return "\n".join([*head, *("\t".join(r) for r in rows)]) + "\n"
+
+
+def test_metaphlan_profiles_are_percentages_named_by_lineage(ws, tmp_path):
+    family = "k__Bacteria|p__Bacteroidetes|c__CFGB45935|o__OFGB45935|f__FGB45935"
+    one, two, empty = (tmp_path / f"{n}_profile.txt" for n in ("S1", "S2", "S3"))
+    one.write_text(_metaphlan([
+        ("UNCLASSIFIED", "-1", "20.0", ""), ("k__Bacteria", "2", "80.0", ""), (family, "2|976|||", "50.5", ""),
+        (f"{family}|g__GGB56609", "2|976||||", "50.5", ""),
+        ("k__Bacteria|p__Proteobacteria|c__A|o__B|f__C|g__Phycocomes", "2|1224||||2873978", "29.5", ""),
+        (f"{family}|g__GGB56609|s__GGB56609_SGB78025|t__SGB78025", "2|976||||||", "50.5", "")]))
+    two.write_text(_metaphlan([(f"{family}|g__GGB56609", "2|976||||", "100.0", "")]))
+    empty.write_text(_metaphlan([("UNCLASSIFIED", "-1", "100.0", "")]))
+    res = run_profile_table(ws, [one, two, empty], rank="genus", suffix="_profile.txt")
+    assert (res["format"], res["unit"], res["database"]) == ("metaphlan_profile", "percent", MPA[1:])
+    known = "d__Bacteria;p__Bacteroidetes;c__CFGB45935;o__OFGB45935;f__FGB45935;g__GGB56609"
+    assert _rows(res["artifacts"]["counts_tsv"]) == [
+        ["taxonomy_id", "S1", "S2", "S3"], [known, "50.5", "100.0", "0"],
+        ["d__Bacteria;p__Proteobacteria;c__A;o__B;f__C;g__Phycocomes", "29.5", "0", "0"]]
+    assert _rows(res["artifacts"]["taxonomy_tsv"])[1] == [
+        known, "Bacteria", "Bacteroidetes", "CFGB45935", "OFGB45935", "FGB45935", "GGB56609"]
+    first, second, third = res["per_sample"]
+    assert (first["unclassified_pct"], first["reads_at_rank_pct"], first["total_reads"]) == (20.0, 80.0, None)
+    assert second["unclassified_pct"] is None and (third["taxa_present"], third["unclassified_pct"]) == (0, 100.0)
+
+
+def test_metaphlan_with_gtdb_names(ws, tmp_path):
+    path = tmp_path / "S1.tsv"
+    path.write_text(_metaphlan([("UNCLASSIFIED", "0.0"), ("d__Bacteria;p__Bacillota;c__Bacilli;o__L;f__M;g__", "3.0"),
+                                ("d__Bacteria;p__Bacillota;c__Bacilli;o__L;f__M;g__N", "97.0")],
+                               columns="#clade_name\trelative_abundance"))
+    rows = _rows(run_profile_table(ws, [path], rank="genus")["artifacts"]["counts_tsv"])
+    assert rows[1:] == [["d__Bacteria;p__Bacillota;c__Bacilli;o__L;f__M;g__N", "97.0"]]
+
+
+def _taxprofiler_run(ws, rows, files):
+    """The folders that a run of nf-core/taxprofiler 2.0.1 leaves in the project."""
+    folder = ws.root / "runs" / "SHOT1" / "pipeline"
+    folder.mkdir(parents=True)
+    lines = ["sample,run_accession,instrument_platform,fastq_1", *(f"{s},{r},ILLUMINA,x.fastq.gz" for s, r in rows)]
+    (folder / "samplesheet.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for name, text in files.items():
+        path = ws.root / "runs" / "SHOT1" / "results" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    ws.runs_file.write_text('runs:\n  SHOT1:\n    pipeline: {name: nf-core/taxprofiler, release: "2.0.1"}\n', encoding="utf-8")
+    ws.state.register(["SHOT1"])
+
+
+def test_reports_of_a_run_are_found_and_the_missing_sample_is_told(ws, capsys):
+    text = _report(6, 2, 1, 1, 0, 9)
+    _taxprofiler_run(ws, [("S1", "SHOT1"), ("S2", "SHOT1"), ("S_3", "SHOT1")], {
+        "kraken2/mydb/S1_SHOT1_mydb.kraken2.kraken2.report.txt": text,
+        "kraken2/mydb/S2_SHOT1_mydb.kraken2.kraken2.report.txt": text,
+        "kraken2/mydb/S_3_SHOT1_mydb.kraken2.kraken2.report.txt": text,
+        "kraken2/kraken2_mydb_combined_reports.txt": "not a report",
+        "bracken/brk/S1_SHOT1_brk.bracken.kraken2.report_bracken.txt": text,
+        "bracken/brk/S1_SHOT1_brk.bracken.tsv": "not used",
+        "bracken/brk/S_3_SHOT1_brk.bracken.kraken2.report_bracken.txt": text,
+    })
+    base = ["-w", str(ws.root), "profile-table", "--run", "SHOT1", "--rank", "species"]
+    assert cli.main(base) == 2
+    assert "bracken/brk, kraken2/mydb" in capsys.readouterr().err
+    assert cli.main([*base, "--db", "mydb"]) == 0
+    data = q.profile_table_report(ws)["profile_table"]
+    assert [r["sample"] for r in data["per_sample"]] == ["S1", "S2", "S_3"] and data["samples_without_report"] == []
+    capsys.readouterr()
+    assert cli.main([*base, "--db", "bracken/brk"]) == 0
+    assert "sem relatório de bracken/brk: S2" in capsys.readouterr().out
+    assert ws.ledger.entries()[-1]["data"]["samples_without_report"] == ["S2"]
+    assert cli.main([*base, "--db", "other"]) == 2
+    assert cli.main([*base, "--db", "mydb", "--suffix", ".txt"]) == 2
+    assert cli.main([*base[:-2], "a.txt", "--rank", "species"]) == 2
+    assert cli.main(["-w", str(ws.root), "profile-table", "--run", "NOPE", "--rank", "species"]) == 2
+
+
+def test_two_sequencing_runs_of_one_sample(ws):
+    text = _report(6, 2, 1, 1, 0, 9)
+    rows = [("S1", "L1"), ("S1", "L2"), ("S2", "L1")]
+    _taxprofiler_run(ws, rows, {f"kraken2/db/{s}_{r}_db.kraken2.kraken2.report.txt": text for s, r in rows})
+    apart = run_profile_table(ws, runs=["SHOT1"], rank="genus")
+    assert [r["sample"] for r in apart["per_sample"]] == ["S1_L1", "S1_L2", "S2"]
+    folder = ws.root / "runs" / "SHOT1" / "results" / "kraken2" / "db"
+    for path in folder.iterdir():
+        path.unlink()
+    (folder / "S1_db.kraken2.kraken2.report.txt").write_text(text, encoding="utf-8")  # perform_runmerging
+    merged = run_profile_table(ws, runs=["SHOT1"], rank="genus")
+    assert [r["sample"] for r in merged["per_sample"]] == ["S1"] and merged["samples_without_report"] == ["S2"]
+
+
 def test_refusals(ws, tmp_path):
     def refused(message, files, **options):
         paths = []
@@ -180,6 +275,12 @@ def test_refusals(ws, tmp_path):
     refused("repetido", {"a.txt": bracken + "Bacillus subtilis\t1423\tS\t5\t0\t5\t0.1\n"})
     refused("não termina em", {"a.txt": good}, suffix=".report")
     refused("não sobra nome", {"a.txt": good}, suffix="a.txt")
+    known = [("k__Bacteria|p__X", "2|1", "5.0", "")]
+    refused("bancos diferentes do MetaPhlAn", {"a.txt": _metaphlan(known), "b.txt": _metaphlan(known, "#mpa_v31")}, rank="phylum")
+    refused("fora de 0 a 100", {"a.txt": _metaphlan([("k__Bacteria|p__X", "2|1", "nan", "")])}, rank="phylum")
+    refused("esperado uma porcentagem", {"a.txt": _metaphlan([("k__Bacteria|p__X", "2|1", "x", "")])}, rank="phylum")
+    refused("já juntas", {"a.txt": "#mpa_v31\nclade_name\tS1\tS2\nk__Bacteria\t1\t2\n"})
+    refused("um dos dois", {})
     refused("nenhum táxon", {"a.txt": _line(5, 5, "U", 0, 0, "unclassified")})
     refused("prefix inválido", {"a.txt": good}, prefix="../x")
     with pytest.raises(ProfileTableRefused, match="não encontrado"):

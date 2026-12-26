@@ -5,6 +5,9 @@
   multivariate hypergeometric rarefaction (without replacement) repeated
   `iterations` times at a researcher-declared `--depth` (or `--depth 0` for
   unrarefied counts). Reports per-sample mean, SD, and CV% across iterations.
+  `--extra` adds Berger-Parker (share of the most abundant taxon), inverse
+  Simpson (1 / sum of p squared) and Fisher's alpha. Chao1 and Fisher's alpha
+  count reads, so they are empty for a table of percentages or proportions.
 - `amplisentinel beta`: computes Bray-Curtis, Jaccard, Sørensen-Dice (with
   optional `avgdist`-style repeated rarefaction averaging) or Aitchison
   (Euclidean on CLR) distance matrices plus PCoA coordinates and variance
@@ -25,12 +28,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .choices import DIVERSITY_ALPHA_EXTRA as ALPHA_EXTRA
 from .choices import DIVERSITY_BETA_METRICS as BETA_METRICS
 from .common import sha256_file, utc_iso, write_json_atomic, write_text_atomic
 from .compositional import CompositionalRefused, load_feature_table
 from .workspace import Workspace
 
 ALPHA_METRICS = ("observed_features", "shannon", "simpson", "pielou_evenness", "chao1")
+COUNT_METRICS = ("chao1", "fisher_alpha")
 
 
 class DiversityRefused(Exception):
@@ -48,6 +53,38 @@ def _rarefy_matrix(counts: np.ndarray, depth: int, rng: np.random.Generator) -> 
             out[:, j] = col
         else:
             out[:, j] = rng.multivariate_hypergeometric(col, depth)
+    return out
+
+
+def fisher_alpha(taxa: int, reads: float) -> float:
+    """Solve S = a * ln(1 + N / a) for a. Without a solution (every taxon with one read) it is NaN."""
+    from scipy.optimize import brentq
+
+    if taxa == 0:
+        return 0.0
+    if taxa >= reads:
+        return float("nan")
+
+    def gap(log_a: float) -> float:
+        a = np.exp(log_a)
+        return float(a * np.log1p(reads / a) - taxa)
+
+    return float(np.exp(brentq(gap, -30.0, 60.0, xtol=1e-12)))
+
+
+def _alpha_extra_once(mat: np.ndarray, metrics: tuple[str, ...]) -> dict[str, np.ndarray]:
+    out = {m: np.zeros(mat.shape[1], dtype=float) for m in metrics}
+    for j in range(mat.shape[1]):
+        nz = mat[:, j][mat[:, j] > 0]
+        if not nz.size:
+            continue
+        p = nz / nz.sum()
+        if "berger_parker" in out:
+            out["berger_parker"][j] = float(p.max())
+        if "inverse_simpson" in out:
+            out["inverse_simpson"][j] = float(1.0 / np.sum(p ** 2))
+        if "fisher_alpha" in out:
+            out["fisher_alpha"][j] = fisher_alpha(int(nz.size), float(nz.sum()))
     return out
 
 
@@ -100,8 +137,14 @@ def run_alpha(
     iterations: int = 10,
     seed: int = 42,
     samples_as_rows: bool = False,
+    extra: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Compute alpha diversity with optional deterministic repeated rarefaction."""
+    unknown = [m for m in extra if m not in ALPHA_EXTRA]
+    if unknown:
+        raise DiversityRefused(f"índice desconhecido em --extra: {', '.join(unknown)}; aceitos: {', '.join(ALPHA_EXTRA)}")
+    extra = tuple(m for m in ALPHA_EXTRA if m in extra)
+    metrics = ALPHA_METRICS + extra
     if depth < 0:
         raise DiversityRefused("depth precisa ser >= 0 (use 0 para sem rarefação)")
     if iterations < 1:
@@ -127,44 +170,52 @@ def run_alpha(
         kept_raw_depths = [int(round(raw_depths[j])) for j in keep_idx]  # noqa: RUF046
 
         rng = np.random.default_rng(seed)
-        stacks: dict[str, list[np.ndarray]] = {m: [] for m in ALPHA_METRICS}
+        stacks: dict[str, list[np.ndarray]] = {m: [] for m in metrics}
         for _ in range(iterations):
             rare = _rarefy_matrix(sub_int, depth, rng)
-            vals = _alpha_metrics_once(rare)
-            for m in ALPHA_METRICS:
+            vals = {**_alpha_metrics_once(rare), **_alpha_extra_once(rare, extra)}
+            for m in metrics:
                 stacks[m].append(vals[m])
         eff_iterations = iterations
     else:
         kept_names = sample_names
         dropped = []
         kept_raw_depths = [int(round(d)) for d in raw_depths]  # noqa: RUF046
-        vals = _alpha_metrics_once(raw_mat)
-        stacks = {m: [vals[m]] for m in ALPHA_METRICS}
+        vals = {**_alpha_metrics_once(raw_mat), **_alpha_extra_once(raw_mat, extra)}
+        if np.any(np.abs(raw_mat - np.round(raw_mat)) > 1e-6):
+            for m in COUNT_METRICS:
+                if m in vals:
+                    vals[m] = np.full(raw_mat.shape[1], np.nan)
+        stacks = {m: [vals[m]] for m in metrics}
         eff_iterations = 1
 
-    per_metric_arrays = {m: np.vstack(stacks[m]) for m in ALPHA_METRICS}
+    per_metric_arrays = {m: np.vstack(stacks[m]) for m in metrics}
 
     # Build per-sample TSV and global summary
     header = ["sample", "raw_depth", "rarefied_depth"]
-    for m in ALPHA_METRICS:
+    for m in metrics:
         header.extend([f"{m}_mean", f"{m}_sd", f"{m}_cv_pct"])
     tsv_lines = ["\t".join(header)]
 
     sample_means: dict[str, np.ndarray] = {}
     sample_cvs: dict[str, np.ndarray] = {}
-    for m in ALPHA_METRICS:
+    for m in metrics:
         arr = per_metric_arrays[m]
         means = arr.mean(axis=0)
         sds = arr.std(axis=0, ddof=1) if arr.shape[0] > 1 else np.zeros(arr.shape[1], dtype=float)
         cvs = np.where(means > 1e-12, 100.0 * sds / np.where(means > 1e-12, means, 1.0), 0.0)
+        cvs[np.isnan(means)] = np.nan
         sample_means[m] = means
         sample_cvs[m] = cvs
 
     for i, sname in enumerate(kept_names):
         row = [sname, str(kept_raw_depths[i]), str(depth if depth > 0 else kept_raw_depths[i])]
-        for m in ALPHA_METRICS:
+        for m in metrics:
             arr = per_metric_arrays[m]
             mean_v = float(sample_means[m][i])
+            if np.isnan(mean_v):
+                row.extend(["", "", ""])
+                continue
             sd_v = float(arr[:, i].std(ddof=1)) if arr.shape[0] > 1 else 0.0
             cv_v = float(sample_cvs[m][i])
             row.extend([f"{mean_v:.6f}", f"{sd_v:.6f}", f"{cv_v:.4f}"])
@@ -173,16 +224,24 @@ def run_alpha(
     samples_tsv_path = ws.metrics_dir / "alpha_samples.tsv"
     samples_tsv_sha = write_text_atomic(samples_tsv_path, "\n".join(tsv_lines) + "\n")
 
-    metric_summary: dict[str, dict[str, float]] = {}
-    for m in ALPHA_METRICS:
-        vals_m = sample_means[m]
+    metric_summary: dict[str, dict[str, float | None]] = {}
+    undefined: dict[str, list[str]] = {}
+    for m in metrics:
+        defined = ~np.isnan(sample_means[m])
+        if not defined.all():
+            undefined[m] = [name for name, ok in zip(kept_names, defined, strict=True) if not ok]
+        if not defined.any():
+            metric_summary[m] = dict.fromkeys(
+                ("min", "median", "mean", "max", "iteration_cv_pct_median", "iteration_cv_pct_max"))
+            continue
+        vals_m, cvs_m = sample_means[m][defined], sample_cvs[m][defined]
         metric_summary[m] = {
             "min": round(float(np.min(vals_m)), 6),
             "median": round(float(np.median(vals_m)), 6),
             "mean": round(float(np.mean(vals_m)), 6),
             "max": round(float(np.max(vals_m)), 6),
-            "iteration_cv_pct_median": round(float(np.median(sample_cvs[m])), 4),
-            "iteration_cv_pct_max": round(float(np.max(sample_cvs[m])), 4),
+            "iteration_cv_pct_median": round(float(np.median(cvs_m)), 4),
+            "iteration_cv_pct_max": round(float(np.max(cvs_m)), 4),
         }
 
     source = {"path": str(table_path), "sha256": sha256_file(table_path)}
@@ -202,6 +261,7 @@ def run_alpha(
         "source": source,
         "samples_table": {"path": str(samples_tsv_path), "sha256": samples_tsv_sha},
         "metrics_summary": metric_summary,
+        "samples_without_value": undefined,
     }
     out_sha = write_json_atomic(out_path, payload)
 

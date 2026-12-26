@@ -1072,6 +1072,7 @@ def cmd_alpha(args) -> int:
             iterations=args.iterations,
             seed=args.seed,
             samples_as_rows=args.samples_as_rows,
+            extra=tuple(args.extra),
         )
     except diversity.DiversityRefused as exc:
         print(f"recusado: {exc}", file=sys.stderr)
@@ -1081,7 +1082,12 @@ def cmd_alpha(args) -> int:
         f"mantidas={res['samples_kept']}  descartadas={res['samples_dropped']}"
     )
     for m, st in res["metrics_summary"].items():
-        print(f"  {m}: median={st['median']}  mean={st['mean']}  cv_med={st['iteration_cv_pct_median']}%")
+        empty = len(res["samples_without_value"].get(m, []))
+        if st["median"] is not None:
+            print(f"  {m}: median={st['median']}  mean={st['mean']}  cv_med={st['iteration_cv_pct_median']}%"
+                  + (f"  amostras sem valor={empty}" if empty else ""))
+        else:
+            print(f"  {m}: sem valor nas {empty} amostras (precisa de contagens de leituras)")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -1957,7 +1963,8 @@ def cmd_profile_table(args) -> int:
     ws = _ws(args)
     try:
         res = profile_table.run_profile_table(
-            ws, [Path(r) for r in args.reports], rank=args.rank, suffix=args.suffix, prefix=args.prefix
+            ws, [Path(r) for r in args.reports], rank=args.rank, suffix=args.suffix, runs=args.run, db=args.db,
+            prefix=args.prefix,
         )
     except profile_table.ProfileTableRefused as exc:
         print(f"recusado: {exc}", file=sys.stderr)
@@ -1966,14 +1973,19 @@ def cmd_profile_table(args) -> int:
           f"amostras={res['samples_count']}  táxons={res['taxa_count']}")
     width = max(len(r["sample"]) for r in res["per_sample"])
     for r in res["per_sample"]:
-        line = f"  {r['sample'].ljust(width)}  no nível={r['reads_at_rank']}"
+        at_rank = f"{r['reads_at_rank_pct']}%" if r["reads_at_rank"] is None else r["reads_at_rank"]
+        line = f"  {r['sample'].ljust(width)}  no nível={at_rank}  táxons={r['taxa_present']}"
         if r["reads_without_rank"] is not None:
             line += f"  sem nome nesse nível={r['reads_without_rank']}"
         if r["unclassified_reads"] is not None:
             line += f"  não classificadas={r['unclassified_reads']}"
+        elif r["unclassified_pct"] is not None:
+            line += f"  não classificadas={r['unclassified_pct']}%"
         if r["reads_without_line"]:
             line += f"  sem linha no relatório={r['reads_without_line']}"
         print(line)
+    if res["samples_without_report"]:
+        print(f"na samplesheet e sem relatório de {res['pipeline_db']}: {', '.join(res['samples_without_report'])}")
     for artifact in res["artifacts"].values():
         print(artifact["path"])
     print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
@@ -3250,6 +3262,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--iterations", type=int, default=10)
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--extra", nargs="+", default=[], choices=list(choices.DIVERSITY_ALPHA_EXTRA),
+                   help="índices a mais, além dos cinco de sempre")
     s.set_defaults(func=cmd_alpha)
 
     s = sub.add_parser("alpha-lmm", help="teste LRT em modelo linear misto para diversidade alfa com intercepto aleatório por estudo/projeto (ML)")
@@ -3638,8 +3652,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_collapse_taxa)
 
-    s = sub.add_parser("profile-table", help="junta os relatórios do Kraken2 ou do Bracken, um por amostra, em uma tabela só, em um nível")
-    s.add_argument("reports", nargs="+", metavar="RELATÓRIO", help="relatórios do Kraken2 ou do Bracken, ou tabelas do Bracken (também .gz)")
+    s = sub.add_parser("profile-table", help="junta os relatórios do Kraken2, do Bracken ou do MetaPhlAn, um por amostra, em uma tabela de um nível só")
+    s.add_argument("--run", action="append", default=None, metavar="CORRIDA",
+                   help="usa os relatórios de uma corrida do nf-core/taxprofiler, sem informar arquivos; pode repetir")
+    s.add_argument("--db", default=None, help="com --run, nome do banco em databases.csv, ou programa/banco (ex.: kraken2/meubanco)")
+    s.add_argument("reports", nargs="*", metavar="RELATÓRIO", help="relatórios do Kraken2 ou do Bracken, tabelas do Bracken ou perfis do MetaPhlAn (também .gz)")
     s.add_argument("--rank", required=True, choices=list(choices.TAXONOMY_RANKS), help="nível da tabela")
     s.add_argument("--suffix", default=None,
                    help="fim do nome dos arquivos que não faz parte do nome da amostra (ex.: _db1.kraken2.report.txt)")
