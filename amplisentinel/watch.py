@@ -412,8 +412,8 @@ def watch_report(ws: Workspace) -> dict[str, Any]:
     }
 
 
-KIND_NAMES = {"fastq": "FASTQ", "qiime2": "do QIIME 2", "table": "de tabela", "sequences": "de sequências",
-              "tree": "de árvore", "alignment": "de alinhamento"}
+KIND_NAMES = {"fastq": "FASTQ", "qiime2": "do QIIME 2", "table": "de tabela", "profile": "de perfil de espécies",
+              "sequences": "de sequências", "tree": "de árvore", "alignment": "de alinhamento"}
 RUN_FROM = {"samplesheet": "pela samplesheet", "runs.yaml": "por config/runs.yaml",
             "accessions": "pelo código de acesso", "watch": "pela pasta indicada", "folder name": "pelo nome da pasta"}
 

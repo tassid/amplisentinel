@@ -199,7 +199,7 @@ def build_server(ws: Workspace):
     def functional_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.functional_report, prefix)
 
-    @server.tool(annotations=ro, description="MAG quality audit counts under Bowers et al. (2017) MIMAG tiers from CheckM2, GTDB-Tk, QUAST and RNA tables.")
+    @server.tool(annotations=ro, description="MAG quality audit counts under Bowers et al. (2017) MIMAG tiers from CheckM2 (or CheckM, or Binette), GTDB-Tk, QUAST and RNA tables.")
     def mags_report() -> dict[str, Any]:
         return q.mags_report(ws)
 
@@ -274,6 +274,14 @@ def build_server(ws: Workspace):
     @server.tool(annotations=ro, description="Taxonomic rank collapse audit (collapsed taxon counts, tracked unclassified read mass, homonym collisions and SHA-256 outputs). Optional prefix.")
     def collapse_taxa_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.collapse_taxa_report, prefix)
+
+    @server.tool(annotations=ro, description="Table of all samples made from Kraken2, Bracken or MetaPhlAn reports at one rank (reads or percentage at the rank, reads without a name at it, unclassified reads per sample, SHA-256 of each report). Optional prefix.")
+    def profile_table_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.profile_table_report, prefix)
+
+    @server.tool(annotations=ro, description="Plasmid contigs of each sample (one plasmid in pieces has more than one contig), from geNomad (nf-core/mag) or from contigs aligned to a plasmid database with minimap2: how many, length, topology, resistance and conjugation genes, limits used, SHA-256 of each table. Optional prefix.")
+    def plasmids_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.plasmids_report, prefix)
 
     @server.tool(annotations=ro, description="Core microbiome prevalence-detection grid, group-stratified shared/exclusive core and Sloan neutral model fit (m, Nm, R2, 95% PI bands). Optional prefix.")
     def core_microbiome_report(prefix: str | None = None) -> dict[str, Any]:

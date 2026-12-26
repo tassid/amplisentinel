@@ -178,6 +178,72 @@ _BIBTEX_CATALOG: dict[str, str] = {
         "  doi = {10.7554/eLife.65088}\n"
         "}\n"
     ),
+    "wood2019kraken2": (
+        "@article{wood2019kraken2,\n"
+        "  author = {Wood, Derrick E. and Lu, Jennifer and Langmead, Ben},\n"
+        "  title = {Improved metagenomic analysis with Kraken 2},\n"
+        "  journal = {Genome Biology},\n"
+        "  year = {2019},\n"
+        "  volume = {20},\n"
+        "  pages = {257},\n"
+        "  doi = {10.1186/s13059-019-1891-0}\n"
+        "}\n"
+    ),
+    "lu2017bracken": (
+        "@article{lu2017bracken,\n"
+        "  author = {Lu, Jennifer and Breitwieser, Florian P. and Thielen, Peter and Salzberg, Steven L.},\n"
+        "  title = {Bracken: estimating species abundance in metagenomics data},\n"
+        "  journal = {PeerJ Computer Science},\n"
+        "  year = {2017},\n"
+        "  volume = {3},\n"
+        "  pages = {e104},\n"
+        "  doi = {10.7717/peerj-cs.104}\n"
+        "}\n"
+    ),
+    "blancomiguez2023metaphlan4": (
+        "@article{blancomiguez2023metaphlan4,\n"
+        "  author = {Blanco-M{\\'i}guez, Aitor and others},\n"
+        "  title = {Extending and improving metagenomic taxonomic profiling with uncharacterized species using MetaPhlAn 4},\n"
+        "  journal = {Nature Biotechnology},\n"
+        "  year = {2023},\n"
+        "  volume = {41},\n"
+        "  pages = {1633--1644},\n"
+        "  doi = {10.1038/s41587-023-01688-w}\n"
+        "}\n"
+    ),
+    "camargo2024genomad": (
+        "@article{camargo2024genomad,\n"
+        "  author = {Camargo, Antonio Pedro and others},\n"
+        "  title = {Identification of mobile genetic elements with geNomad},\n"
+        "  journal = {Nature Biotechnology},\n"
+        "  year = {2024},\n"
+        "  volume = {42},\n"
+        "  pages = {1303--1312},\n"
+        "  doi = {10.1038/s41587-023-01953-y}\n"
+        "}\n"
+    ),
+    "li2018minimap2": (
+        "@article{li2018minimap2,\n"
+        "  author = {Li, Heng},\n"
+        "  title = {Minimap2: pairwise alignment for nucleotide sequences},\n"
+        "  journal = {Bioinformatics},\n"
+        "  year = {2018},\n"
+        "  volume = {34},\n"
+        "  pages = {3094--3100},\n"
+        "  doi = {10.1093/bioinformatics/bty191}\n"
+        "}\n"
+    ),
+    "aramaki2020kofamkoala": (
+        "@article{aramaki2020kofamkoala,\n"
+        "  author = {Aramaki, Takuya and others},\n"
+        "  title = {KofamKOALA: KEGG Ortholog assignment based on profile HMM and adaptive score threshold},\n"
+        "  journal = {Bioinformatics},\n"
+        "  year = {2020},\n"
+        "  volume = {36},\n"
+        "  pages = {2251--2252},\n"
+        "  doi = {10.1093/bioinformatics/btz859}\n"
+        "}\n"
+    ),
     "yilmaz2011mixs": (
         "@article{yilmaz2011mixs,\n"
         "  author = {Yilmaz, Pelin and others},\n"
@@ -577,6 +643,20 @@ def _detect_citations(entries: list[dict[str, Any]]) -> list[str]:
         keys.add("douglas2020picrust2")
     if "humann" in functional_modes:
         keys.add("beghini2021humann3")
+    for e in entries:
+        data = e.get("data") or {}
+        if e.get("event") == "functional_recorded" and data.get("reads_below_threshold"):
+            keys.add("aramaki2020kofamkoala")
+        elif e.get("event") == "plasmids_recorded":
+            keys.add("camargo2024genomad" if data.get("format") == "genomad_plasmid_summary" else "li2018minimap2")
+        elif e.get("event") == "profile_table_recorded" and data.get("format") == "metaphlan_profile":
+            # the databases of MetaPhlAn 3 are mpa_v30 and mpa_v31
+            old = str(data.get("database") or "").startswith("mpa_v3")
+            keys.add("beghini2021humann3" if old else "blancomiguez2023metaphlan4")
+        elif e.get("event") == "profile_table_recorded":
+            keys.add("wood2019kraken2")
+            if data.get("format") == "bracken_table" or str(data.get("pipeline_db") or "").startswith("bracken/"):
+                keys.add("lu2017bracken")
     if {"metadata_validated", "mixs_exported"} & event_types:
         keys.add("yilmaz2011mixs")
     if "bio_exported" in event_types:

@@ -234,6 +234,19 @@ def test_runs_are_found_by_sheet_accession_folder_and_name(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_reports_of_species_profiles_are_a_kind_of_their_own(tmp_path):
+    ws, seq = simple_ws(tmp_path)
+    for name in ("S1_db1.kraken2.report.txt", "S1.kreport", "S1_db1.metaphlan_profile.txt", "notes.txt", "t.tsv"):
+        (seq / name).write_text("x\n", encoding="utf-8")
+    watch_files.add_folder(ws, str(seq))
+    look(ws)
+    look(ws)
+    assert {n: f["kind"] for n, f in listed(ws).items()} == {
+        "S1_db1.kraken2.report.txt": "profile", "S1.kreport": "profile", "S1_db1.metaphlan_profile.txt": "profile",
+        "t.tsv": "table"}
+    assert set(watch.KIND_NAMES) == {kind for kind, _ in watch_files.KINDS}
+
+
 def test_links_to_folders_are_not_followed(tmp_path):
     ws, seq = simple_ws(tmp_path)
     outside = tmp_path / "private"

@@ -42,6 +42,7 @@ CLOUD_ONLY = 0x40000000  # macOS SF_DATALESS: the content is only in iCloud or a
 KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fastq", (".fastq.gz", ".fq.gz", ".fastq", ".fq")),
     ("qiime2", (".qza", ".qzv")),
+    ("profile", (".kraken2.report.txt", ".kraken2.report_bracken.txt", ".kreport", ".kreport.txt", ".metaphlan_profile.txt")),
     ("table", (".tsv", ".csv", ".biom", ".xlsx", ".xls")),
     ("sequences", (".fasta.gz", ".fa.gz", ".fna.gz", ".fasta", ".fa", ".fna", ".faa", ".faa.gz")),
     ("tree", (".nwk", ".tree", ".tre")),

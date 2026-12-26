@@ -127,3 +127,48 @@ def test_diversity_refusals(tmp_path):
         diversity.run_alpha(ws, table_path=table, depth=10000)
     with pytest.raises(diversity.DiversityRefused):
         diversity.run_beta(ws, table_path=table, metric="unknown_dist")
+
+
+def test_alpha_extra_indices_match_scikit_bio(tmp_path):
+    from skbio.diversity.alpha import berger_parker_d, fisher_alpha
+
+    table = _write_diversity_table(tmp_path)
+    counts = pd.read_csv(table, sep="\t", index_col=0)
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    assert main(["-w", str(ws.root), "alpha", "--table", str(table), "--depth", "0",
+                 "--extra", "fisher_alpha", "berger_parker", "inverse_simpson"]) == 0
+    got = pd.read_csv(ws.metrics_dir / "alpha_samples.tsv", sep="\t", index_col=0)
+    for s in counts:
+        c = counts[s].to_numpy()
+        c = c[c > 0]
+        assert got.loc[s, "berger_parker_mean"] == pytest.approx(berger_parker_d(c), abs=1e-6)
+        assert got.loc[s, "fisher_alpha_mean"] == pytest.approx(fisher_alpha(c), abs=1e-5)
+        assert got.loc[s, "inverse_simpson_mean"] == pytest.approx(1 / np.sum((c / c.sum()) ** 2), abs=1e-6)
+    assert np.isnan(diversity.fisher_alpha(3, 3.0)) and diversity.fisher_alpha(0, 0.0) == 0.0
+    plain = diversity.run_alpha(ws, table_path=table, depth=0)
+    assert list(plain["metrics_summary"]) == list(diversity.ALPHA_METRICS), "the five usual indices do not change"
+    with pytest.raises(diversity.DiversityRefused):
+        diversity.run_alpha(ws, table_path=table, depth=0, extra=("other",))
+
+
+def test_alpha_of_percentages_has_no_chao1(tmp_path, capsys):
+    table = tmp_path / "pct.tsv"
+    table.write_text("taxon\tS1\tS2\nA\t60.5\t100.0\nB\t39.5\t0\n", encoding="utf-8")
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    assert main(["-w", str(ws.root), "alpha", "--table", str(table), "--depth", "0", "--extra", "fisher_alpha"]) == 0
+    assert "chao1: sem valor nas 2 amostras" in capsys.readouterr().out
+    data = json.loads((ws.metrics_dir / "alpha.json").read_text(encoding="utf-8"))
+    assert data["samples_without_value"] == {"chao1": ["S1", "S2"], "fisher_alpha": ["S1", "S2"]}
+    assert data["metrics_summary"]["chao1"]["median"] is None and data["metrics_summary"]["shannon"]["max"] > 0
+    got = pd.read_csv(ws.metrics_dir / "alpha_samples.tsv", sep="\t", index_col=0)
+    assert got["chao1_mean"].isna().all() and got["shannon_mean"].notna().all()
+
+
+def test_rule_of_observed_taxa_reads_what_alpha_writes(tmp_path):
+    from amplisentinel.measure import evaluate_bioinfo_rules
+
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    diversity.run_alpha(ws, table_path=_write_diversity_table(tmp_path), depth=0)
+    ws.rules_file.write_text("alpha:\n  observed_median_min: 10\n", encoding="utf-8")
+    res = evaluate_bioinfo_rules(ws)
+    assert [(v["metric"], v["value"]) for v in res["violations"]] == [("alpha.observed_median", 4.0)]

@@ -11,7 +11,7 @@ v1 + v2 CLI commands end-to-end, verifying:
 - RO-Crate 1.1 bundle verifies every MANIFEST.sha256 entry, includes v1 + v2
   BibTeX citations, and excludes raw FASTQ files
 - `measure --bioinfo-dry-run` evaluates v1 + v2 rule groups cleanly
-- all 75 read-only MCP tools return valid JSON with zero opinion words
+- all 76 read-only MCP tools return valid JSON with zero opinion words
 """
 
 from __future__ import annotations
@@ -404,7 +404,7 @@ def test_multistudy_v1_plus_v2_full_cli_report_bundle_rules_and_mcp(
     ):
         assert key in ev["values"], f"Missing bioinfo-dry-run metric: {key}"
 
-    # 5. All 75 read-only MCP tools return valid JSON on the populated workspace
+    # 5. All 76 read-only MCP tools return valid JSON on the populated workspace
     srv = build_server(ws)
 
     async def _call_all_noarg_tools() -> tuple[int, dict[str, dict]]:
@@ -423,7 +423,7 @@ def test_multistudy_v1_plus_v2_full_cli_report_bundle_rules_and_mcp(
         return len(tools), results
 
     total_tools, tool_outputs = asyncio.run(_call_all_noarg_tools())
-    assert total_tools == 75
+    assert total_tools == 77
     for v2_tool in (
         "aldex_report",
         "maaslin_report",

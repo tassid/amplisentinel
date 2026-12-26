@@ -685,7 +685,8 @@ def evaluate_bioinfo_rules(
     if a_data:
         ms = a_data.get("metrics_summary") or {}
         for m_name in ("observed", "shannon", "simpson"):
-            med = (ms.get(m_name) or {}).get("median")
+            # `alpha` calls it observed_features; config/rules.yaml, observed
+            med = (ms.get(m_name) or ms.get(f"{m_name}_features") or {}).get("median")
             if med is not None:
                 _add_metric(values, rules, f"alpha.{m_name}_median", float(med), "index", a_src)
         if a_data.get("samples_dropped") is not None:

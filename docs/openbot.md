@@ -24,7 +24,7 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (75 total, all read only, all return the source file and its sha256):
+Tools (77 total, all read only, all return the source file and its sha256):
 
 ### Core pipeline, ledger, and workspace (14 tools)
 
@@ -46,7 +46,7 @@ Tools (75 total, all read only, all return the source file and its sha256):
 | `between_metrics` | between-project PERMANOVA metrics |
 | `folds` | deterministic LOPO ML folds |
 
-### Bioinformatics catalog, QC, decontamination, metadata, and taxonomy (15 tools)
+### Bioinformatics catalog, QC, decontamination, metadata, and taxonomy (16 tools)
 
 | Tool | Returns |
 |---|---|
@@ -64,6 +64,8 @@ Tools (75 total, all read only, all return the source file and its sha256):
 | `mixs_export_report` | local BioSample/SRA submission draft checklist (never transmitted) |
 | `metadata_reconcile_report` | workspace metadata vs ENA inventory discrepancies and mixed markers |
 | `taxonomy_check_report(run?)` | taxonomy completeness, homonyms, organelle counts, and harmonized names |
+| `profile_table_report(prefix?)` | table made from Kraken2, Bracken or MetaPhlAn reports at one rank, reads per sample, report hashes |
+| `plasmids_report(prefix?)` | plasmid contigs of each sample, from geNomad or minimap2: how many, length, topology, resistance and conjugation genes, limits used |
 | `collapse_taxa_report(prefix?)` | rank-collapsed taxon counts, unclassified read mass, and homonym collisions |
 
 ### Diversity, ordination, ecology, gradients, and time series (23 tools)
@@ -106,9 +108,9 @@ Tools (75 total, all read only, all return the source file and its sha256):
 | `meta_effect_report` | DerSimonian-Laird RE / IVW FE meta-analysis (pooled effect, I2, Q, tau2, LOSO) |
 | `cooccurrence_report` | CLR co-occurrence network counts, centrality, and bootstrap stability |
 | `cooccurrence_compare_report` | two-group network comparison (edge/hub Jaccard, permutation & Fisher-z tests) |
-| `functional_report(prefix?)` | PICRUSt2, weighted NSTI, gene panels, HUMAnN3, and AMR resistome summaries |
+| `functional_report(prefix?)` | PICRUSt2, weighted NSTI, gene panels, HUMAnN3 and nf-core/metatdenovo tables, and AMR resistome summaries |
 | `pathway_enrich_report(prefix?)` | ORA hypergeometric and rank-biserial Mann-Whitney U over KEGG/GMT/TSV sets |
-| `mags_report` | MIMAG tier counts from CheckM2, GTDB-Tk, QUAST, and rRNA/tRNA tables |
+| `mags_report` | MIMAG tier counts from CheckM2 (or CheckM, or Binette), GTDB-Tk, QUAST, and rRNA/tRNA tables |
 | `ml_audit_report` | LOPO leakage counts, class balance, provenance hashes, SHAP rank stability |
 | `biomarker_eval_report(prefix?)` | out-of-fold ROC-AUC DeLong/bootstrap CI, PR-AUC, Brier, ECE, per-study audit |
 | `bio_export_report(prefix?)` | BIOM v1, phyloseq, and AnnData export alignment counts, UUIDs, and hashes |

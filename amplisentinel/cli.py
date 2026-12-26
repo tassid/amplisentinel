@@ -81,9 +81,11 @@ if TYPE_CHECKING:
         pathway_enrich,
         permdisp,
         phylo,
+        plasmids,
         power,
         primers,
         procrustes,
+        profile_table,
         publish,
         qc_profile,
         rarefaction,
@@ -150,9 +152,11 @@ else:
     pathway_enrich = LazyModule("pathway_enrich")
     permdisp = LazyModule("permdisp")
     phylo = LazyModule("phylo")
+    plasmids = LazyModule("plasmids")
     power = LazyModule("power")
     primers = LazyModule("primers")
     procrustes = LazyModule("procrustes")
+    profile_table = LazyModule("profile_table")
     publish = LazyModule("publish")
     qc_profile = LazyModule("qc_profile")
     rarefaction = LazyModule("rarefaction")
@@ -436,6 +440,8 @@ def cmd_show(args) -> int:
         "longitudinal": lambda: q.longitudinal_report(ws),
         "decontam-py": lambda: q.decontam_py_report(ws, args.arg),
         "collapse-taxa": lambda: q.collapse_taxa_report(ws, args.arg),
+        "profile-table": lambda: q.profile_table_report(ws, args.arg),
+        "plasmids": lambda: q.plasmids_report(ws, args.arg),
         "core-microbiome": lambda: q.core_microbiome_report(ws, args.arg),
         "batch-audit": lambda: q.batch_audit_report(ws, args.arg),
         "community-types": lambda: q.community_types_report(ws, args.arg),
@@ -1069,6 +1075,7 @@ def cmd_alpha(args) -> int:
             iterations=args.iterations,
             seed=args.seed,
             samples_as_rows=args.samples_as_rows,
+            extra=tuple(args.extra),
         )
     except diversity.DiversityRefused as exc:
         print(f"recusado: {exc}", file=sys.stderr)
@@ -1078,7 +1085,12 @@ def cmd_alpha(args) -> int:
         f"mantidas={res['samples_kept']}  descartadas={res['samples_dropped']}"
     )
     for m, st in res["metrics_summary"].items():
-        print(f"  {m}: median={st['median']}  mean={st['mean']}  cv_med={st['iteration_cv_pct_median']}%")
+        empty = len(res["samples_without_value"].get(m, []))
+        if st["median"] is not None:
+            print(f"  {m}: median={st['median']}  mean={st['mean']}  cv_med={st['iteration_cv_pct_median']}%"
+                  + (f"  amostras sem valor={empty}" if empty else ""))
+        else:
+            print(f"  {m}: sem valor nas {empty} amostras (precisa de contagens de leituras)")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
     return 0
 
@@ -1950,6 +1962,75 @@ def cmd_collapse_taxa(args) -> int:
     return 0
 
 
+def cmd_plasmids(args) -> int:
+    ws = _ws(args)
+    try:
+        res = plasmids.run_plasmids(
+            ws, [Path(t) for t in args.tables], run=args.run, assembler=args.assembler, suffix=args.suffix,
+            min_coverage=args.min_coverage, min_mapq=args.min_mapq, gff=Path(args.gff) if args.gff else None,
+            prefix=args.prefix,
+        )
+    except plasmids.PlasmidsRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(f"plasmids ({res['format']}): amostras={res['samples_count']}")
+    width = max(len(r["sample"]) for r in res["per_sample"])
+    for r in res["per_sample"]:
+        line = f"  {r['sample'].ljust(width)}  "
+        if res["format"] == plasmids.PAF:
+            line += (f"contigs mantidos={r['contigs_kept']} de {r['contigs_aligned']} alinhados  "
+                     f"plasmídeos do banco={r['database_plasmids']}")
+        else:
+            line += (f"contigs de plasmídeo={r['plasmid_contigs']}  bases={r['total_length']}  com gene de resistência={r['with_amr_genes']}  "
+                     f"com gene de conjugação={r['with_conjugation_genes']}")
+            if r["plasmid_contigs"]:
+                line += f"  score={r['score_min']} a {r['score_max']}"
+        print(line)
+    if res["samples_without_table"]:
+        print(f"na samplesheet e sem tabela do geNomad: {', '.join(res['samples_without_table'])}")
+    if "features" in res:
+        print("anotações dos plasmídeos do banco: " + (", ".join(f"{k}={n}" for k, n in res["features"].items()) or "nenhuma"))
+        if res["database_plasmids_without_features"]:
+            print(f"plasmídeos do banco sem anotação no GFF: {len(res['database_plasmids_without_features'])}")
+    for artifact in res["artifacts"].values():
+        print(artifact["path"])
+    print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
+    return 0
+
+
+def cmd_profile_table(args) -> int:
+    ws = _ws(args)
+    try:
+        res = profile_table.run_profile_table(
+            ws, [Path(r) for r in args.reports], rank=args.rank, suffix=args.suffix, runs=args.run, db=args.db,
+            prefix=args.prefix,
+        )
+    except profile_table.ProfileTableRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(f"profile-table (rank={res['rank']}  formato={res['format']}): "
+          f"amostras={res['samples_count']}  táxons={res['taxa_count']}")
+    width = max(len(r["sample"]) for r in res["per_sample"])
+    for r in res["per_sample"]:
+        at_rank = f"{r['reads_at_rank_pct']}%" if r["reads_at_rank"] is None else r["reads_at_rank"]
+        line = f"  {r['sample'].ljust(width)}  no nível={at_rank}  táxons={r['taxa_present']}"
+        if r["reads_without_rank"] is not None:
+            line += f"  sem nome nesse nível={r['reads_without_rank']}"
+        if r["unclassified_reads"] is not None:
+            line += f"  não classificadas={r['unclassified_reads']}"
+        elif r["unclassified_pct"] is not None:
+            line += f"  não classificadas={r['unclassified_pct']}%"
+        if r["reads_without_line"]:
+            line += f"  sem linha no relatório={r['reads_without_line']}"
+        print(line)
+    if res["samples_without_report"]:
+        print(f"na samplesheet e sem relatório de {res['pipeline_db']}: {', '.join(res['samples_without_report'])}")
+    for artifact in res["artifacts"].values():
+        print(artifact["path"])
+    print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
+    return 0
+
+
 def cmd_core_microbiome(args) -> int:
     ws = _ws(args)
     try:
@@ -2410,8 +2491,14 @@ def cmd_functional(args) -> int:
     try:
         res = functional.run_functional(
             ws,
-            table_path=Path(args.table),
+            table_path=[Path(t) for t in args.table],
             mode=args.mode,
+            suffix=args.suffix,
+            annotation_path=Path(args.annotation) if args.annotation else None,
+            annotation_by=args.by,
+            above_threshold=args.above_threshold,
+            each_name=args.each_name,
+            separator=args.separator,
             nsti_path=Path(args.nsti) if args.nsti else None,
             metadata_path=Path(args.metadata) if args.metadata else None,
             group_col=args.group_col,
@@ -2430,6 +2517,19 @@ def cmd_functional(args) -> int:
             f"functional ({res['mode']}): features={res['features_total']}  "
             f"amostras={res['samples_count']}  painel_detectados={res['panel_features_detected']}/{res['panel_features_queried']}"
         )
+        for name, share in (res.get("left_out") or {}).items():
+            print(f"  {name}, fora da tabela: mediana={share['pct_median']}%  de {share['pct_min']}% a {share['pct_max']}%")
+        if res.get("reads_below_threshold"):
+            share = res["reads_below_threshold"]
+            print(f"  leituras de genes com score abaixo do limite do KO, ou KO sem limite "
+                  f"({'fora' if args.above_threshold else 'dentro'} da tabela): mediana={share['pct_median']}%  "
+                  f"de {share['pct_min']}% a {share['pct_max']}%")
+        if res.get("reads_with_more_than_one_name"):
+            share = res["reads_with_more_than_one_name"]
+            print(f"  leituras de genes com mais de um nome, contadas em cada nome: mediana={share['pct_median']}%  "
+                  f"de {share['pct_min']}% a {share['pct_max']}%")
+        if res.get("function_table"):
+            print(res["function_table"]["path"])
         if res.get("weighted_nsti"):
             nsti = res["weighted_nsti"]
             print(f"  weighted_nsti: median={nsti['median']}  max={nsti['max']}")
@@ -2452,12 +2552,12 @@ def cmd_mags(args) -> int:
         return 2
     t = res["counts_by_tier"]
     print(
-        f"mags: total={res['mags_total']}  high={t['high']}  high_comp_only={t['high_completeness_only']}  "
+        f"mags ({res['quality_program'] or 'programa não identificado'}): total={res['mags_total']}  high={t['high']}  high_comp_only={t['high_completeness_only']}  "
         f"medium={t['medium']}  low={t['low']}  contaminated={t['contaminated']}"
     )
     for table, missing in res["genomes_not_in_table"].items():
         if missing:
-            print(f"genomas do CheckM2 ausentes em {table}: {len(missing)} ({', '.join(missing[:5])})")
+            print(f"genomas da tabela de qualidade ausentes em {table}: {len(missing)} ({', '.join(missing[:5])})")
     if res["genomes_without_gtdb_name"]:
         print(f"genomas sem classificação na tabela do GTDB-Tk: {res['genomes_without_gtdb_name']}")
     print(f"{res['output']['path']}  sha256={res['output']['sha256'][:16]}")
@@ -3021,7 +3121,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("steps", help="mostra as etapas em ordem, em palavras simples, e quais já têm registro")
     s.add_argument("run", nargs="?", help="corrida de config/runs.yaml; sem ela, mostra só o mapa")
     s.add_argument("--step", help="detalhe de uma etapa: número ou nome (ex.: 5 ou asv)")
-    s.add_argument("--path", choices=["amplicon", "metagenome", "other"],
+    s.add_argument("--path", choices=["amplicon", "metagenome", "profiling", "metatranscriptome", "other"],
                    help="mostra o mapa de um caminho sem ler nenhuma corrida")
     s.add_argument("--format", choices=["text", "json", "md"], default="text",
                    help="formato da saída; md gera docs/etapas.md")
@@ -3220,6 +3320,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--iterations", type=int, default=10)
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--samples-as-rows", action="store_true")
+    s.add_argument("--extra", nargs="+", default=[], choices=list(choices.DIVERSITY_ALPHA_EXTRA),
+                   help="índices a mais, além dos cinco de sempre")
     s.set_defaults(func=cmd_alpha)
 
     s = sub.add_parser("alpha-lmm", help="teste LRT em modelo linear misto para diversidade alfa com intercepto aleatório por estudo/projeto (ML)")
@@ -3454,8 +3556,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--samples-as-rows", action="store_true")
     s.set_defaults(func=cmd_cooccurrence_compare)
 
-    s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3) ou resistoma (AMRFinderPlus/CARD)")
-    s.add_argument("--table", required=True)
+    s = sub.add_parser("functional", help="resume saídas funcionais (PICRUSt2 + NSTI, HUMAnN3, nf-core/metatdenovo) ou resistoma (AMRFinderPlus/CARD)")
+    s.add_argument("--table", required=True, nargs="+",
+                   help="tabela de funções; com --mode humann pode ser mais de uma, uma por amostra")
+    s.add_argument("--annotation", default=None,
+                   help="com --mode metatdenovo, tabela com uma linha por gene (ex.: *.kofamscan-uniq.tsv.gz)")
+    s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da linha, como está escrito nela (ex.: ko, ou genus na tabela de taxonomia)")
+    s.add_argument("--above-threshold", action="store_true",
+                   help="só os genes com score no limite do KO ou acima dele (colunas score e thrshld do KofamScan)")
+    s.add_argument("--each-name", action="store_true",
+                   help="um gene com mais de um nome (várias linhas, ou uma lista como ko:K00001,ko:K00002) conta uma vez em cada nome")
+    s.add_argument("--separator", default=None, help="com --each-name, o que separa os nomes na coluna; padrão: vírgula")
+    s.add_argument("--suffix", default=None, help="com mais de uma tabela, fim do nome dos arquivos que não é nome da amostra")
     s.add_argument("--mode", choices=list(choices.FUNCTIONAL_FUNC_MODES), default="picrust2")
     s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")
     s.add_argument("--metadata", default=None)
@@ -3466,7 +3578,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_functional)
 
-    s = sub.add_parser("mags", help="audita genomas montados (MAGs) pelos critérios MIMAG usando CheckM2, GTDB-Tk, QUAST e rRNA/tRNA")
+    s = sub.add_parser("mags", help="audita genomas montados (MAGs) pelos critérios MIMAG usando CheckM2 (ou CheckM, ou Binette), GTDB-Tk, QUAST e rRNA/tRNA")
     s.add_argument("--checkm2", required=True)
     s.add_argument("--gtdbtk", default=None)
     s.add_argument("--quast", default=None)
@@ -3607,6 +3719,31 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--samples-as-rows", action="store_true")
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_collapse_taxa)
+
+    s = sub.add_parser("profile-table", help="junta os relatórios do Kraken2, do Bracken ou do MetaPhlAn, um por amostra, em uma tabela de um nível só")
+    s.add_argument("--run", action="append", default=None, metavar="CORRIDA",
+                   help="usa os relatórios de uma corrida do nf-core/taxprofiler, sem informar arquivos; pode repetir")
+    s.add_argument("--db", default=None, help="com --run, nome do banco em databases.csv, ou programa/banco (ex.: kraken2/meubanco)")
+    s.add_argument("reports", nargs="*", metavar="RELATÓRIO", help="relatórios do Kraken2 ou do Bracken, tabelas do Bracken ou perfis do MetaPhlAn (também .gz)")
+    s.add_argument("--rank", required=True, choices=list(choices.TAXONOMY_RANKS), help="nível da tabela")
+    s.add_argument("--suffix", default=None,
+                   help="fim do nome dos arquivos que não faz parte do nome da amostra (ex.: _db1.kraken2.report.txt)")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_profile_table)
+
+    s = sub.add_parser("plasmids", help="junta os contigs de plasmídeo de cada amostra em uma tabela (geNomad do nf-core/mag, ou minimap2 contra um banco)")
+    s.add_argument("--run", default=None, metavar="CORRIDA",
+                   help="usa as tabelas do geNomad de uma corrida do nf-core/mag, sem informar arquivos")
+    s.add_argument("--assembler", default=None, help="com --run, montador dos contigs, quando há mais de um (ex.: MEGAHIT)")
+    s.add_argument("tables", nargs="*", metavar="TABELA",
+                   help="tabelas *_plasmid_summary.tsv do geNomad, ou arquivos .paf do minimap2, um por amostra (também .gz)")
+    s.add_argument("--suffix", default=None, help="fim do nome dos arquivos que não faz parte do nome da amostra")
+    s.add_argument("--min-coverage", type=float, default=None,
+                   help="com .paf: menor parte do plasmídeo do banco com bases iguais às do contig, de 0 a 1")
+    s.add_argument("--min-mapq", type=int, default=None, help="com .paf: menor qualidade do alinhamento (coluna 12)")
+    s.add_argument("--gff", default=None, help="com .paf: anotação do banco de plasmídeos, para listar os genes dos plasmídeos achados")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_plasmids)
 
     s = sub.add_parser("core-microbiome", help="grade prevalência-detecção do microbioma core, core por grupo e modelo neutro de Sloan")
     s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
@@ -3873,6 +4010,8 @@ def build_parser() -> argparse.ArgumentParser:
             "longitudinal",
             "decontam-py",
             "collapse-taxa",
+            "profile-table",
+            "plasmids",
             "core-microbiome",
             "batch-audit",
             "community-types",
@@ -4132,7 +4271,12 @@ def main(argv: list[str] | None = None) -> int:
         code = args.func(args)
         for line in report_match(args, _ws if code == 0 else None):
             print(line, file=sys.stdout if code == 0 else sys.stderr)
+        sys.stdout.flush()
         return code
+    except BrokenPipeError:
+        # the reader stopped reading, as in `amplisentinel steps | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # what a shell shows for SIGPIPE
     except (WorkspaceError, ConfigError, ToolError) as exc:
         print(f"erro: {exc}", file=sys.stderr)
         return 2

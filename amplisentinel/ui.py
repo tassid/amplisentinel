@@ -45,6 +45,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__, listen, report, steps, watch
 from . import queries as q
+from .choices import DIVERSITY_ALPHA_EXTRA, TAXONOMY_RANKS
 from .common import utc_iso
 from .ext import INTERRUPT_WAIT_S
 from .nextflow_log import pipeline_errors, pipeline_warnings
@@ -98,6 +99,7 @@ BIOINFO_BETA_METRICS = ("braycurtis", "jaccard", "sorensen", "aitchison")
 BIOINFO_ZERO_METHODS = ("pseudocount", "multi_replace")
 BIOINFO_TAX_SCHEMES = ("none", "silva", "gtdb", "ncbi")
 BIOINFO_PERMDISP_CENTERS = ("median", "centroid")
+_PIPELINE_DB_RE = re.compile(r"[A-Za-z0-9_][\w.-]*(/[A-Za-z0-9_][\w.-]*)?", re.ASCII)
 SUBMISSION_TEXT_FIELDS = (
     "study_accession", "organism", "platform", "instrument", "library_strategy", "library_source", "library_selection",
 )
@@ -411,7 +413,9 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         depth = _safe_int(form.get("depth", ""), "depth", lo=0, hi=10_000_000, default=0)
         iters = _safe_int(form.get("iterations", ""), "iterations", lo=1, hi=500, default=10)
         seed = _safe_int(form.get("seed", ""), "seed", lo=0, hi=2_147_483_647, default=42)
-        return ["alpha", "--table", tbl_p, "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed)]
+        extra = [m for m in DIVERSITY_ALPHA_EXTRA if form.get(m) == "yes"]
+        return ["alpha", "--table", tbl_p, "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed),
+                *(["--extra", *extra] if extra else [])]
     if action == "alpha-lmm":
         meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
         preds = _safe_col_list(form.get("predictors", ""), "predictors", default="")
@@ -604,6 +608,22 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
             "collapse-taxa", "--table", tbl_p, "--taxonomy", tax_p,
             "--rank", rank, "--unclassified-mode", umode,
         ]
+    if action == "profile-table":
+        run, rank, db = form.get("run") or "", form.get("rank") or "", (form.get("db") or "").strip()
+        if run not in known:
+            raise UiRefused(f"corrida desconhecida: {run}")
+        if rank not in TAXONOMY_RANKS:
+            raise UiRefused(f"rank inválido: {rank}")
+        if db and not _PIPELINE_DB_RE.fullmatch(db):
+            raise UiRefused(f"banco inválido: {db!r}")
+        return ["profile-table", "--run", run, "--rank", rank, *([f"--db={db}"] if db else [])]
+    if action == "plasmids":
+        run, assembler = form.get("run") or "", (form.get("assembler") or "").strip()
+        if run not in known:
+            raise UiRefused(f"corrida desconhecida: {run}")
+        if assembler and not re.fullmatch(r"[A-Za-z0-9]+", assembler):
+            raise UiRefused(f"montador inválido: {assembler!r}")
+        return ["plasmids", "--run", run, *([f"--assembler={assembler}"] if assembler else [])]
     if action == "core-microbiome":
         tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
         cprev = _safe_float(form.get("core_prevalence", ""), "core_prevalence", lo=0.0, hi=1.0, default=0.8)
@@ -1199,6 +1219,15 @@ def page_run(ws: Workspace, token: str, jobs: JobManager, run: str) -> str:
     return _page(ws, f"Corrida {run}", body, refresh=jobs.running() is not None)
 
 
+def _galaxy_text(item: dict) -> str:
+    """Tools of the Galaxy tutorial of this step, and the link to it."""
+    tutorial = item["galaxy_tutorial"]
+    lines = [_esc(name) for name in item["galaxy_tools"]]
+    if tutorial:
+        lines.append(f'tutorial: <a href="{_esc(tutorial["url"])}" rel="noreferrer">{_esc(tutorial["title"])}</a>')
+    return "<br>".join(lines)
+
+
 def _step_details(item: dict, run: str | None) -> str:
     def codes(values: list[str]) -> str:
         return "<br>".join(f"<code>{_esc(v.replace('<CORRIDA>', run) if run else v)}</code>" for v in values)
@@ -1211,6 +1240,7 @@ def _step_details(item: dict, run: str | None) -> str:
         ("onde confunde", _esc(item["note"])),
         ("comandos avulsos" if item["phase"] == "pipeline" else "comandos", codes(item["amplisentinel_commands"])),
         ("no QIIME 2", codes(item["qiime2_commands"])),
+        ("no Galaxy", _galaxy_text(item)),
     ]
     tag = ""
     if run:
@@ -1366,6 +1396,22 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>max_reads <input name="max_reads" value="5000" size="6"></label> '
                 '<label>amplicon_length <input name="amplicon_length" value="" size="5" placeholder="opcional"></label> ',
             )
+            + _form(
+                token,
+                "profile-table",
+                "profile-table (nf-core/taxprofiler)",
+                extra=f'<select name="run">{run_opts}</select> '
+                '<label>banco <input name="db" size="14" placeholder="opcional"></label> '
+                '<label>nível <select name="rank" required><option value=""></option>'
+                + "".join(f'<option value="{r}">{r}</option>' for r in TAXONOMY_RANKS) + "</select></label> ",
+            )
+            + _form(
+                token,
+                "plasmids",
+                "plasmids (nf-core/mag)",
+                extra=f'<select name="run">{run_opts}</select> '
+                '<label>montador <input name="assembler" size="10" placeholder="opcional"></label> ',
+            )
         )
     else:
         run_forms = "<p>nenhuma corrida configurada neste workspace</p>"
@@ -1416,7 +1462,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
                 '<label>depth <input name="depth" value="0" size="6"></label> '
                 '<label>iter <input name="iterations" value="10" size="4"></label> '
-                '<label>seed <input name="seed" value="42" size="5"></label> ',
+                '<label>seed <input name="seed" value="42" size="5"></label> '
+                + "".join(f'<label><input type="checkbox" name="{m}" value="yes"> {m}</label> ' for m in DIVERSITY_ALPHA_EXTRA),
             ),
             _form(
                 token,
@@ -1920,7 +1967,7 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
         (f'<p class="msg">{_esc(msg)}</p>' if msg else "")
         + _running_note(jobs)
         + f"<fieldset><legend>comandos de bioinformática do workspace</legend>{ws_btns}</fieldset>"
-        + f"<fieldset><legend>inspeção FASTQ por corrida</legend>{run_forms}</fieldset>"
+        + f"<fieldset><legend>por corrida: FASTQ, espécies e plasmídeos</legend>{run_forms}</fieldset>"
         + f"<fieldset><legend>análises sobre arquivos do workspace (caminhos relativos ao workspace)</legend>{file_forms}</fieldset>"
         + f"<fieldset><legend>figuras de publicação (SVG + PNG determinísticos)</legend>{figure_forms}</fieldset>"
         + f"<fieldset><legend>estatística avançada, submissão local e ponte QIIME 2 / BIOM / R</legend>{v2_forms}</fieldset>"

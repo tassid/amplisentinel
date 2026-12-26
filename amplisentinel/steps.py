@@ -9,10 +9,16 @@ Texts say what a step does, receives and produces, and which choice belongs to
 the researcher. They never give a value for a choice, never judge a result and
 never say what to do next (CLAUDE.md: data, not opinions).
 
-Output file names come from the documentation of nf-core/ampliseq 3.1.0 and
-nf-core/mag 5.0.0, checked against the output lists in the tests of nf-core/mag
-5.0.0 and 5.5.0. Another release can use other names; then the step shows
-"sem registro" although the pipeline did it.
+Output file names come from the documentation of nf-core/ampliseq 3.1.0,
+nf-core/mag 5.0.0, nf-core/taxprofiler 2.0.1 and nf-core/metatdenovo 2.1.0,
+checked against the output lists in the tests of nf-core/mag 5.0.0 and 5.5.0, of
+nf-core/taxprofiler 2.0.1 and of nf-core/metatdenovo 2.1.0.
+Another release can use other names; then the step shows "sem registro" although
+the pipeline did it.
+
+The Galaxy tools of a step are the ones that the tutorial of that step runs, in
+the learning pathway "Metagenomics data processing and analysis for microbiome"
+of the Galaxy Training Network (CC BY 4.0). Only names and links are used here.
 """
 
 from __future__ import annotations
@@ -28,6 +34,8 @@ from .watch_files import inventory_path, load_inventory
 from .workspace import Workspace
 
 MAG = "nf-core/mag"
+TAXPROFILER = "nf-core/taxprofiler"
+METATDENOVO = "nf-core/metatdenovo"
 
 RECORDED = "com registro"
 NOT_RECORDED = "sem registro"
@@ -51,6 +59,39 @@ STATE_MEANING = {
     "BLOCKED": "parada; só sai com uma justificativa escrita pela pesquisadora",
 }
 
+GALAXY = "https://training.galaxyproject.org/training-material/"
+GALAXY_PATHWAY = f"{GALAXY}learning-pathways/metagenomics.html"
+# {name of the tutorial: (title, topic)}
+GALAXY_TUTORIALS: dict[str, tuple[str, str]] = {
+    "galaxy-intro-short": ("A short introduction to Galaxy", "introduction"),
+    "galaxy-intro-101": ("Galaxy Basics for genomics", "introduction"),
+    "quality-control": ("Quality Control", "sequence-analysis"),
+    "taxonomic-profiling": ("Taxonomic Profiling and Visualization of Metagenomic Data", "microbiome"),
+    "beer-data-analysis": ("Identification of the micro-organisms in a beer using Nanopore sequencing", "microbiome"),
+    "diversity": ("Calculating α and β diversity from microbiome taxonomic data", "microbiome"),
+    "metagenomics-assembly": ("Assembly of metagenomic sequencing data", "microbiome"),
+    "metagenomics-binning": ("Binning of metagenomic sequencing data", "microbiome"),
+    "metatranscriptomics": ("Metatranscriptomics analysis using microbiome RNA-seq data", "microbiome"),
+    "metaplasmidome_query": (
+        ("Query an annotated mobile genetic element database to identify and annotate genetic elements (e.g. plasmids) "
+         "in metagenomics data"), "microbiome"),
+    "pathogen-detection-from-nanopore-foodborne-data": (
+        "Pathogen detection from (direct Nanopore) sequencing data using Galaxy - Foodborne Edition", "microbiome"),
+}
+# (module of the pathway, its tutorials, text for a module without a step here)
+GALAXY_MODULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("1. Introdução à metagenômica", (), "só leitura, sem etapa"),
+    ("2. Introdução ao Galaxy", ("galaxy-intro-short", "galaxy-intro-101"), "uso do site do Galaxy, sem etapa aqui"),
+    ("3. Controle de qualidade", ("quality-control",), ""),
+    ("4. Quem está na comunidade", ("taxonomic-profiling", "beer-data-analysis"), ""),
+    ("5. Diversidade", ("diversity",), ""),
+    ("6. Montagem", ("metagenomics-assembly",), ""),
+    ("7. Separação em genomas", ("metagenomics-binning",), ""),
+    ("8. Metatranscriptoma (RNA)", ("metatranscriptomics",), ""),
+    ("Continuação: plasmídeos", ("metaplasmidome_query",), ""),
+    ("Continuação: patógenos em alimentos", ("pathogen-detection-from-nanopore-foodborne-data",), ""),
+)
+
 
 @dataclass(frozen=True)
 class Phase:
@@ -62,7 +103,10 @@ class Phase:
 
 @dataclass(frozen=True)
 class Step:
-    """`params` are pipeline parameters and `fields` are keys of runs.yaml."""
+    """`params` are pipeline parameters and `fields` are keys of runs.yaml.
+
+    `galaxy` are the tools of the Galaxy tutorial `tutorial`, a key of GALAXY_TUTORIALS.
+    """
 
     id: str
     phase: str
@@ -71,6 +115,8 @@ class Step:
     receives: str
     produces: str
     qiime: tuple[str, ...] = ()
+    galaxy: tuple[str, ...] = ()
+    tutorial: str = ""
     commands: tuple[str, ...] = ()
     choice: str = ""
     fields: tuple[str, ...] = ()
@@ -147,6 +193,9 @@ STORE = Step(
     events=("published", "cleaned"),
 )
 
+QUALITY_TOOLS = ("FASTQE", "FastQC", "Cutadapt", "NanoPlot", "PycoQC", "MultiQC")
+HOST_TOOLS = ("Map with minimap2", "Kraken2", "Krakentools: Extract Kraken Reads By ID")
+
 AMPLICON_PHASES = (
     BEFORE, DURING, AFTER,
     Phase("estudo", "Perguntas do estudo", "Trabalha com o projeto inteiro, não com uma corrida só."),
@@ -160,6 +209,8 @@ AMPLICON: tuple[Step, ...] = (
         "FASTQ",
         "gráficos de qualidade",
         qiime=("qiime demux summarize",),
+        galaxy=("FASTQE", "FastQC", "MultiQC"),
+        tutorial="quality-control",
         commands=("amplisentinel qc-profile <CORRIDA>",),
         skip=("skip_fastqc",),
         note="Nos tutoriais, você olha este gráfico e só então escolhe onde cortar as leituras. "
@@ -336,6 +387,8 @@ METAGENOME: tuple[Step, ...] = (
         "FASTQ",
         "leituras limpas",
         qiime=("mosh demux summarize", "mosh cutadapt trim-paired"),
+        galaxy=QUALITY_TOOLS,
+        tutorial="quality-control",
         choice="ferramenta e limites do corte",
         params=("clip_tool", "reads_minlength"),
         skip=("skip_shortread_qc",),
@@ -350,6 +403,8 @@ METAGENOME: tuple[Step, ...] = (
         "leituras limpas e o genoma do hospedeiro",
         "leituras sem hospedeiro",
         qiime=("mosh quality-control filter-reads", "mosh annotate filter-reads-pangenome"),
+        galaxy=HOST_TOOLS,
+        tutorial="pathogen-detection-from-nanopore-foodborne-data",
         choice="qual genoma de hospedeiro",
         params=("host_genome", "host_fasta"),
         note="No nf-core/mag esta etapa só roda quando host_genome ou host_fasta está declarado.",
@@ -361,9 +416,28 @@ METAGENOME: tuple[Step, ...] = (
         "leituras sem hospedeiro",
         "contigs e relatório QUAST",
         qiime=("mosh assembly assemble-megahit", "mosh assembly evaluate-quast"),
+        galaxy=("MEGAHIT", "metaSPAdes", "QUAST", "Bowtie2", "CoverM contig", "Bandage"),
+        tutorial="metagenomics-assembly",
         choice="montador; cada amostra sozinha ou grupos juntos",
         params=("coassemble_group", "skip_megahit", "skip_spades"),
         files=("Assembly/*/*.gz", "Assembly/*/QC/*/QUAST/*"),
+    ),
+    Step(
+        "plasmideos", "pipeline", "Plasmídeos e vírus",
+        "Procura nos contigs os plasmídeos (pedaços de DNA fora do cromossomo, que as bactérias podem passar umas às outras) e os vírus.",
+        "contigs e o banco do geNomad",
+        "por amostra, uma tabela de plasmídeos e uma de vírus, com score e genes de resistência",
+        galaxy=("Map with minimap2", "Filter data on any column", "Join two Datasets"),
+        tutorial="metaplasmidome_query",
+        commands=("amplisentinel plasmids --run <CORRIDA>",
+                  "amplisentinel plasmids <ARQUIVOS .paf> --min-coverage <PARTE> --min-mapq <QUALIDADE>"),
+        choice="se a etapa roda, o score mínimo do geNomad, ou os dois limites do alinhamento",
+        params=("run_virus_identification", "genomad_db", "genomad_min_score"),
+        note="No nf-core/mag esta etapa só roda com run_virus_identification: true. O geNomad reconhece plasmídeos pelos genes e "
+        "por uma rede neural. O tutorial do Galaxy faz diferente: alinha os contigs a um banco de plasmídeos já conhecidos e usa "
+        "dois limites. plasmids lê os dois casos; com --gff, lista os genes que o banco registra em cada plasmídeo. Cada linha "
+        "é um contig, não um plasmídeo inteiro: o que a montagem deixou em pedaços aparece em mais de uma linha.",
+        files=("VirusIdentification/geNomad/*/*_summary/*_summary.tsv",),
     ),
     Step(
         "genomas", "pipeline", "Separação em genomas",
@@ -371,6 +445,8 @@ METAGENOME: tuple[Step, ...] = (
         "contigs e as leituras alinhadas a eles",
         "um FASTA por genoma",
         qiime=("mosh assembly index-contigs", "mosh assembly map-reads", "mosh annotate bin-contigs-metabat"),
+        galaxy=("Bowtie2", "MetaBAT2", "MaxBin2", "SemiBin", "CONCOCT", "COMEBin", "Binette", "DAS Tool"),
+        tutorial="metagenomics-binning",
         choice="ferramentas e tamanho mínimo do contig",
         params=("binning_map_mode", "min_contig_size"),
         skip=("skip_binning",),
@@ -384,12 +460,14 @@ METAGENOME: tuple[Step, ...] = (
         "genomas",
         "completude e contaminação por genoma",
         qiime=("mosh annotate evaluate-busco", "mosh annotate filter-mags"),
+        galaxy=("CheckM", "dRep"),
+        tutorial="metagenomics-binning",
         commands=("amplisentinel mags",),
         choice="ferramenta, e os limites para manter um genoma",
         params=("binqc_tool",),
         skip=("skip_binqc",),
-        note="O tutorial MOSHPIT também junta genomas repetidos (mosh annotate dereplicate-mags) e estima a abundância "
-        "de cada um. A documentação do nf-core/mag 5.0.0 não lista a etapa de juntar repetidos.",
+        note="Os tutoriais MOSHPIT (mosh annotate dereplicate-mags) e do Galaxy (dRep) também juntam genomas repetidos, e o "
+        "MOSHPIT estima a abundância de cada um. A documentação do nf-core/mag 5.0.0 não lista a etapa de juntar repetidos.",
         files=("GenomeBinning/bin_summary.tsv", "GenomeBinning/QC/*"),
     ),
     Step(
@@ -401,7 +479,8 @@ METAGENOME: tuple[Step, ...] = (
         choice="qual banco e qual versão",
         params=("gtdb_db", "cat_db"),
         note="No tutorial MOSHPIT o nome pode ser dado às leituras, sem montagem, ou aos genomas. "
-        "São dois caminhos, não duas etapas seguidas.",
+        "São dois caminhos, não duas etapas seguidas. O das leituras, que também é o do módulo 4 da trilha do Galaxy, está em "
+        "amplisentinel steps --path profiling.",
         files=("Taxonomy/GTDB-Tk/gtdbtk_summary.tsv", "Taxonomy/CAT/*"),
     ),
     Step(
@@ -410,6 +489,8 @@ METAGENOME: tuple[Step, ...] = (
         "genomas ou contigs e o banco de funções",
         "lista de genes e funções",
         qiime=("mosh annotate search-orthologs-diamond", "mosh annotate map-eggnog", "mosh annotate extract-annotations"),
+        galaxy=("ABRicate",),
+        tutorial="pathogen-detection-from-nanopore-foodborne-data",
         commands=("amplisentinel functional", "amplisentinel pathway-enrich"),
         choice="qual banco de funções",
         params=("metaeuk_db", "metaeuk_mmseqs_db"),
@@ -427,8 +508,270 @@ METAGENOME: tuple[Step, ...] = (
         commands=("amplisentinel alpha", "amplisentinel beta", "amplisentinel diff-abund", "amplisentinel figure",
                   "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
-        events=("mags_audited", "functional_recorded", "alpha_diversity_recorded", "beta_diversity_recorded",
+        events=("mags_audited", "plasmids_recorded", "functional_recorded", "alpha_diversity_recorded", "beta_diversity_recorded",
                 "diff_abund_recorded", "figure_recorded"),
+        project=True,
+    ),
+)
+
+# Programs of nf-core/taxprofiler that give a name to each read. Each one has a `run_<name>` parameter and a folder.
+PROFILERS = ("kraken2", "metaphlan", "kaiju", "centrifuge", "krakenuniq", "motus", "ganon", "kmcp", "sylph", "melon",
+             "metacache", "diamond", "malt")
+
+PROFILING_PHASES = (
+    BEFORE, DURING, AFTER,
+    Phase("estudo", "Perguntas do estudo", "Trabalha com os relatórios de todas as amostras."),
+)
+PROFILING: tuple[Step, ...] = (
+    SHEET,
+    FILES,
+    Step(
+        "limpeza", "pipeline", "Qualidade e limpeza",
+        "Mostra a qualidade e corta adaptadores e pontas de baixa confiança. Também pode tirar leituras repetitivas, como AAAAAAAA.",
+        "FASTQ",
+        "gráficos de qualidade e leituras limpas",
+        qiime=("mosh demux summarize", "mosh cutadapt trim-paired"),
+        galaxy=QUALITY_TOOLS,
+        tutorial="quality-control",
+        choice="se corta ou não, com qual ferramenta e com quais limites",
+        params=("perform_shortread_qc", "shortread_qc_tool", "shortread_qc_minlength",
+                "perform_shortread_complexityfilter", "perform_longread_qc"),
+        skip=("skip_preprocessing_qc",),
+        note="No nf-core/taxprofiler o corte só roda quando perform_shortread_qc ou perform_longread_qc está declarado. "
+        "Sem eles saem só os gráficos de qualidade.",
+        files=("fastqc/*/*", "falco/*/*", "fastp/*", "adapterremoval/*", "bbduk/*", "prinseqplusplus/*",
+               "porechop/*", "porechop_abi/*", "filtlong/*", "nanoq/*"),
+    ),
+    Step(
+        "hospedeiro", "pipeline", "Retirada do hospedeiro",
+        "Tira as leituras que pertencem à pessoa, planta ou animal de onde veio a amostra.",
+        "leituras limpas e o genoma do hospedeiro",
+        "leituras sem hospedeiro",
+        qiime=("mosh quality-control filter-reads", "mosh annotate filter-reads-pangenome"),
+        galaxy=HOST_TOOLS,
+        tutorial="pathogen-detection-from-nanopore-foodborne-data",
+        choice="qual genoma de hospedeiro",
+        params=("perform_shortread_hostremoval", "perform_longread_hostremoval", "hostremoval_reference"),
+        note="No nf-core/taxprofiler esta etapa só roda quando perform_shortread_hostremoval ou "
+        "perform_longread_hostremoval está declarado.",
+        files=("bowtie2/align/*", "minimap2/align/*", "samtools/stats/*"),
+    ),
+    Step(
+        "taxonomia", "pipeline", "Nome de cada leitura",
+        "Compara cada leitura com um banco de referência e diz de qual organismo ela parece vir, sem montar genomas.",
+        "leituras limpas e a lista de bancos",
+        "um relatório por amostra, com quanto ficou em cada organismo",
+        qiime=("mosh annotate classify-kraken2", "mosh annotate classify-kaiju"),
+        galaxy=("Kraken2", "MetaPhlAn"),
+        tutorial="taxonomic-profiling",
+        choice="quais programas, qual banco e qual versão",
+        params=("databases", *(f"run_{name}" for name in PROFILERS)),
+        note="O Kraken2 compara pedaços da leitura com genomas inteiros e conta leituras. O MetaPhlAn procura só genes "
+        "marcadores e entrega proporções. Os dois números não são a mesma medida. A lista de bancos é um CSV com as "
+        "colunas tool, db_name, db_params e db_path, e o parâmetro databases diz onde ele está.",
+        files=tuple(f"{name}/**/*" for name in PROFILERS),
+    ),
+    Step(
+        "abundancia", "pipeline", "Estimativa por espécie",
+        "O Kraken2 deixa no gênero, ou mais acima, a leitura que serve a várias espécies. O Bracken estima de qual "
+        "espécie cada uma delas veio.",
+        "relatórios do Kraken2",
+        "tabela do Bracken e relatório corrigido, por amostra",
+        qiime=("mosh annotate estimate-bracken",),
+        galaxy=("Bracken",),
+        tutorial="taxonomic-profiling",
+        choice="o nível da estimativa e o tamanho da leitura, na coluna db_params da lista de bancos",
+        params=("run_bracken", "bracken_save_intermediatekraken2"),
+        note="No nf-core/taxprofiler o Bracken precisa de run_kraken2 também, e não roda em amostras de Nanopore "
+        "(OXFORD_NANOPORE). Na coluna db_params, o que vem depois do ponto e vírgula é do Bracken. Com poucas leituras "
+        "classificadas o Bracken para; o pipeline ignora esse erro e segue, e a amostra falta na tabela. O aviso aparece nesta "
+        "página, e profile-table --run diz quais amostras ficaram sem relatório.",
+        files=("bracken/**/*",),
+    ),
+    Step(
+        "composicao", "pipeline", "Quem está em cada amostra",
+        "Desenha a proporção de cada organismo em círculos, do domínio até a espécie.",
+        "relatórios dos programas",
+        "uma página HTML por programa e banco, para abrir no navegador",
+        galaxy=("Krakentools: Convert kraken report file", "Krona pie chart", "Pavian", "Phinch Visualisation"),
+        tutorial="taxonomic-profiling",
+        params=("run_krona",),
+        note="No nf-core/taxprofiler esta etapa só roda quando run_krona está declarado.",
+        files=("krona/*.html",),
+    ),
+    Step(
+        "padrao", "pipeline", "Tabela única por programa",
+        "Junta os relatórios das amostras da corrida em uma tabela por programa e banco, com o número do organismo (taxid) na primeira coluna.",
+        "relatórios dos programas",
+        "uma tabela por programa e banco",
+        galaxy=("Kraken-biom",),
+        tutorial="taxonomic-profiling",
+        params=("run_profile_standardisation", "standardisation_taxpasta_format", "taxpasta_taxonomy_dir",
+                "taxpasta_add_name", "taxpasta_add_rank", "taxpasta_add_lineage"),
+        note="No Kraken2 a linha 0 desta tabela são as leituras não classificadas: em alpha e beta ela conta como se fosse "
+        "um organismo. A tabela também mistura níveis: a leitura que parou no gênero conta como gênero, ao lado das espécies "
+        "dele. A tabela de um nível só vem de profile-table. Com taxpasta_add_name, taxpasta_add_rank ou "
+        "taxpasta_add_lineage ela ganha colunas de texto, que alpha e beta recusam. No MetaPhlAn o número é a proporção "
+        "multiplicada por um valor fixo, não uma contagem de leituras.",
+        files=("taxpasta/*",),
+    ),
+    MEASURE_OTHER,
+    STORE,
+    Step(
+        "tabela", "estudo", "Tabela do projeto em um nível",
+        "Junta os relatórios de todas as amostras em uma tabela de um nível só e guarda a linhagem à parte.",
+        "relatórios do Kraken2, do Bracken ou do MetaPhlAn, um por amostra, do pipeline ou baixados do Galaxy",
+        "contagem (organismos x amostras), taxonomia e leituras por amostra em .amplisentinel/metrics/profile_table/",
+        tutorial="diversity",
+        commands=("amplisentinel profile-table --run <CORRIDA> --db <BANCO> --rank <NÍVEL>",
+                  "amplisentinel profile-table <RELATÓRIOS> --rank <NÍVEL>"),
+        choice="qual nível (espécie, gênero, família...)",
+        note="A leitura que parou acima do nível escolhido fica fora da tabela e é contada por amostra. Relatórios feitos "
+        "com bancos diferentes são recusados quando o mesmo organismo aparece com duas linhagens. No MetaPhlAn a tabela é de "
+        "porcentagens, então Chao1 e Fisher ficam vazios em alpha.",
+        events=("profile_table_recorded",),
+        project=True,
+    ),
+    Step(
+        "diversidade", "estudo", "Diversidade",
+        "Alfa: variedade dentro de uma amostra. Beta: diferença entre duas amostras.",
+        "tabela do projeto em um nível",
+        "índices por amostra, distâncias entre amostras e coordenadas da PCoA",
+        qiime=("mosh diversity beta",),
+        galaxy=("Krakentools: Calculate alpha diversity",
+                "Krakentools: Calculate beta diversity (Bray-Curtis dissimilarity)"),
+        tutorial="diversity",
+        commands=("amplisentinel rarefaction-curve", "amplisentinel alpha --extra berger_parker inverse_simpson fisher_alpha",
+                  "amplisentinel beta", "amplisentinel permdisp"),
+        choice="quantas leituras por amostra e quais grupos são comparados",
+        note="Com --depth 0, que não sorteia leituras, Shannon, Berger-Parker, Fisher e Bray-Curtis são as mesmas contas do "
+        "Krakentools. O Simpson é outra: aqui 1 - soma de p², no Krakentools 1 - soma de n(n-1)/N(N-1). beta precisa de pelo menos 3 amostras; o "
+        "tutorial do Galaxy usa 2.",
+        events=("rarefaction_curve_recorded", "alpha_diversity_recorded", "beta_diversity_recorded", "permdisp_metrics"),
+        project=True,
+    ),
+    Step(
+        "analises", "estudo", "Análises do projeto",
+        "Compara grupos organismo por organismo e desenha as figuras.",
+        "tabela do projeto, taxonomia e planilha",
+        "tabelas em .amplisentinel/metrics/ e figuras",
+        qiime=("mosh taxa barplot", "mosh tools export"),
+        commands=("amplisentinel collapse-taxa", "amplisentinel between", "amplisentinel diff-abund",
+                  "amplisentinel figure", "amplisentinel report"),
+        choice="a pergunta, os grupos e o método",
+        events=("taxa_collapsed", "between_metrics", "diff_abund_recorded", "figure_recorded"),
+        project=True,
+    ),
+)
+
+METATRANSCRIPTOME_PHASES = (
+    BEFORE, DURING, AFTER,
+    Phase("estudo", "Perguntas do estudo", "Trabalha com as tabelas de genes ou de funções de todas as amostras."),
+)
+METATRANSCRIPTOME: tuple[Step, ...] = (
+    SHEET,
+    FILES,
+    Step(
+        "limpeza", "pipeline", "Qualidade e limpeza",
+        "Mostra a qualidade e corta adaptadores e pontas de baixa confiança.",
+        "FASTQ",
+        "gráficos de qualidade e leituras limpas",
+        galaxy=("FastQC", "Cutadapt", "MultiQC"),
+        tutorial="metatranscriptomics",
+        choice="se corta ou não",
+        params=("skip_trimming", "trim_nextseq"),
+        skip=("skip_fastqc",),
+        files=("trimgalore/**/*",),
+    ),
+    Step(
+        "ribossomo", "pipeline", "Retirada do RNA ribossômico",
+        "Tira as leituras de RNA ribossômico (rRNA). Ele é a maior parte do RNA de uma célula e não mostra quais genes estavam em uso.",
+        "leituras limpas e um FASTA com as sequências a retirar",
+        "leituras sem as sequências desse FASTA",
+        galaxy=("Filter with SortMeRNA",),
+        tutorial="metatranscriptomics",
+        choice="qual FASTA de sequências a retirar",
+        params=("sequence_filter",),
+        note="No nf-core/metatdenovo esta etapa só roda quando sequence_filter está declarado, com o programa BBDuk.",
+        files=("bbmap/bbduk/*",),
+    ),
+    Step(
+        "montagem", "pipeline", "Montagem",
+        "Emenda leituras curtas de todas as amostras juntas em trechos longos, chamados contigs, e mede os contigs.",
+        "leituras sem rRNA",
+        "contigs e relatório QUAST",
+        choice="montador",
+        params=("assembler", "min_contig_length", "bbnorm", "user_assembly"),
+        note="É a maior diferença para o tutorial do Galaxy, que não monta: lá o MetaPhlAn e o HUMAnN leem as leituras "
+        "direto e comparam com bancos de genes conhecidos. Aqui os genes saem das próprias amostras.",
+        files=("megahit/*", "spades/*", "quast/*.tsv"),
+    ),
+    Step(
+        "genes", "pipeline", "Genes e contagem",
+        "Procura genes nos contigs e conta quantas leituras de cada amostra caem em cada gene.",
+        "contigs e leituras sem rRNA",
+        "tabela de contagem: uma linha por gene e amostra",
+        choice="programa que procura os genes",
+        params=("orf_caller", "bbmap_minid", "skip_protein_consolidation"),
+        files=("summary_tables/*.counts.tsv.gz", "featurecounts/*"),
+    ),
+    Step(
+        "funcao", "pipeline", "Funções",
+        "Compara cada gene com bancos de funções e diz a função conhecida de cada um.",
+        "genes e os bancos",
+        "tabelas gene para função",
+        galaxy=("HUMAnN", "Regroup HUMAnN table features", "Rename features of a HUMAnN generated table"),
+        tutorial="metatranscriptomics",
+        choice="quais bancos",
+        params=("skip_eggnog", "skip_kofamscan", "skip_dbcan", "skip_interproscan"),
+        note="No nf-core/metatdenovo os quatro bancos já vêm ligados e são baixados na primeira vez.",
+        files=("summary_tables/*.emapper.tsv.gz", "summary_tables/*.kofamscan*.tsv.gz", "summary_tables/*.dbcan.tsv.gz",
+               "summary_tables/*.interproscan.tsv.gz", "summary_tables/*.prokka-annotations.tsv.gz"),
+    ),
+    Step(
+        "taxonomia", "pipeline", "De quem são os genes",
+        "Compara cada gene com um banco de referência e diz de qual organismo ele parece vir.",
+        "genes e o banco",
+        "tabela gene para linhagem",
+        galaxy=("MetaPhlAn", "Krona pie chart", "GraPhlAn"),
+        tutorial="metatranscriptomics",
+        choice="qual banco e qual versão",
+        params=("diamond_dbs", "eukulele_db", "skip_eukulele"),
+        files=("summary_tables/*.taxonomy.tsv.gz", "summary_tables/*.taxonomy-taxdump.tsv.gz"),
+    ),
+    MEASURE_OTHER,
+    STORE,
+    Step(
+        "tabela", "estudo", "Tabela de funções do projeto",
+        "Soma as leituras dos genes que têm a mesma função, em uma tabela com todas as amostras, e procura nela os genes de interesse.",
+        "contagem e função de cada gene (nf-core/metatdenovo), ou tabelas do HUMAnN rodado no Galaxy",
+        "funções x amostras em .amplisentinel/metrics/",
+        galaxy=("Split a HUMAnN table", "Renormalize a HUMAnN generated table"),
+        tutorial="metatranscriptomics",
+        commands=("amplisentinel functional --mode metatdenovo --table <CONTAGEM> --annotation <FUNÇÕES> --by <COLUNA>",
+                  "amplisentinel functional --mode humann --table <TABELAS>", "amplisentinel pathway-enrich"),
+        choice="qual banco de funções dá o nome, se entram genes abaixo do limite do KO, como contar um gene com várias funções, e a lista de genes de interesse",
+        note="No nf-core/metatdenovo a contagem está em summary_tables/*.counts.tsv.gz e a função em outra tabela, como "
+        "*.kofamscan-uniq.tsv.gz (coluna ko). Com a tabela de taxonomia e a coluna genus, o mesmo comando soma por "
+        "organismo. No HUMAnN, UNMAPPED, UNGROUPED e UNINTEGRATED não são funções. Nos dois casos, "
+        "o que não tem função conhecida fica fora da tabela e a parte dele é mostrada. A tabela do KofamScan guarda também "
+        "genes com score abaixo do limite do próprio KO (thrshld). O comando mostra a parte deles; --above-threshold os deixa fora. "
+        "Um gene pode ter mais de uma função, como no eggNOG e no InterProScan: com --each-name ele conta em cada uma, e a soma da "
+        "tabela passa do número de leituras.",
+        events=("functional_recorded",),
+        project=True,
+    ),
+    Step(
+        "analises", "estudo", "Análises do projeto",
+        "Compara amostras e grupos, função por função ou organismo por organismo.",
+        "tabela de funções e planilha",
+        "tabelas em .amplisentinel/metrics/ e figuras",
+        commands=("amplisentinel beta", "amplisentinel between", "amplisentinel diff-abund", "amplisentinel figure",
+                  "amplisentinel report"),
+        choice="a pergunta, os grupos e o método",
+        note="Muito RNA de um gene pode vir de um gene mais usado ou de um organismo mais numeroso. O RNA sozinho não separa "
+        "os dois; o DNA das mesmas amostras separa.",
+        events=("beta_diversity_recorded", "between_metrics", "diff_abund_recorded", "figure_recorded"),
         project=True,
     ),
 )
@@ -465,6 +808,10 @@ class Route:
 PATHS: dict[str, Route] = {
     "amplicon": Route("amplicon", "Amplicon (16S, ITS, 18S), com nf-core/ampliseq", AMPLICON_PHASES, AMPLICON),
     "metagenome": Route("metagenome", "Metagenoma (DNA inteiro), com nf-core/mag", METAGENOME_PHASES, METAGENOME),
+    "profiling": Route("profiling", "Metagenoma sem montagem (nome direto nas leituras), com nf-core/taxprofiler",
+                       PROFILING_PHASES, PROFILING),
+    "metatranscriptome": Route("metatranscriptome", "Metatranscriptoma (RNA da comunidade), com nf-core/metatdenovo",
+                               METATRANSCRIPTOME_PHASES, METATRANSCRIPTOME),
     "other": Route("other", "Outro pipeline declarado em config/runs.yaml", OTHER_PHASES, OTHER),
 }
 
@@ -472,7 +819,7 @@ PATHS: dict[str, Route] = {
 def path_of(rc: RunConfig | None) -> str:
     if rc is None or rc.pipeline.name == AMPLISEQ:
         return "amplicon"
-    return "metagenome" if rc.pipeline.name == MAG else "other"
+    return {MAG: "metagenome", TAXPROFILER: "profiling", METATDENOVO: "metatranscriptome"}.get(rc.pipeline.name, "other")
 
 
 def _declared(rc: RunConfig, step: Step) -> dict[str, Any]:
@@ -597,6 +944,11 @@ def _last_events(entries: list[dict], run: str) -> tuple[dict[str, dict], dict[s
     return own, project
 
 
+def galaxy_tutorial(name: str) -> dict[str, str]:
+    title, topic = GALAXY_TUTORIALS[name]
+    return {"title": title, "url": f"{GALAXY}topics/{topic}/tutorials/{name}/tutorial.html"}
+
+
 def _step_dict(number: int, step: Step) -> dict[str, Any]:
     return {
         "number": number,
@@ -609,6 +961,8 @@ def _step_dict(number: int, step: Step) -> dict[str, Any]:
         "researcher_choice": step.choice or None,
         "note": step.note or None,
         "qiime2_commands": list(step.qiime),
+        "galaxy_tools": list(step.galaxy),
+        "galaxy_tutorial": galaxy_tutorial(step.tutorial) if step.tutorial else None,
         "amplisentinel_commands": list(step.commands),
         "scope": "project" if step.project else "run",
     }
@@ -744,7 +1098,7 @@ def render_map(data: dict[str, Any]) -> str:
                 if data.get(key):
                     out.append(f"  {title}:")
                     out += warning_lines(data[key], "    ")
-    out += ["", f"* = tem uma escolha sua. Detalhe de uma etapa: amplisentinel steps {run + ' ' if run else ''}--step <número ou nome>"]
+    out += ["", f"* = tem uma escolha sua. Detalhe de uma etapa: amplisentinel steps {run or '--path ' + data['path']} --step <número ou nome>"]
     if run:
         out.append(RECORDED_MEANING)
         out += [f"fonte: {s['path']}" + (f" (sha256 {s['sha256'][:12]})" if s.get("sha256") else "")
@@ -771,12 +1125,43 @@ def render_step(data: dict[str, Any], item: dict[str, Any]) -> str:
         out += [f"{label}:"] + [f"  {_with_run(c, run)}" for c in item["amplisentinel_commands"]]
     if item["qiime2_commands"]:
         out += ["no QIIME 2:"] + [f"  {c}" for c in item["qiime2_commands"]]
+    if item["galaxy_tools"]:
+        out += ["no Galaxy:"] + [f"  {c}" for c in item["galaxy_tools"]]
+    if item["galaxy_tutorial"]:
+        out += [f"tutorial do Galaxy: {item['galaxy_tutorial']['title']}", f"  {item['galaxy_tutorial']['url']}"]
     if run:
         if item["declared"]:
             out += ["em config/runs.yaml:"] + [f"  {k}: {value_text(v)}" for k, v in item["declared"].items()]
         out.append(f"registro: {item['status']}")
         out += [f"  {record_text(r)}" for r in item["records"]]
     return "\n".join(out)
+
+
+def _galaxy_cell(item: dict[str, Any]) -> str:
+    tutorial = item["galaxy_tutorial"]
+    link = [f"[tutorial]({tutorial['url']})"] if tutorial else []
+    return "<br>".join(item["galaxy_tools"] + link)
+
+
+def _pathway_markdown() -> list[str]:
+    """The modules of the Galaxy pathway, and the steps here that use the tutorials of each one."""
+    out = [
+        "", "## Trilha de metagenômica do Galaxy", "",
+        (f"Onde cada módulo da trilha [Metagenomics data processing and analysis for microbiome]({GALAXY_PATHWAY}), da "
+         "Galaxy Training Network (CC BY 4.0), aparece nas etapas acima. No Galaxy as ferramentas rodam pelo navegador; "
+         "aqui um pipeline roda todas, neste computador, e a execução fica registrada no ledger."),
+        "", "| Módulo | Tutoriais | Etapas aqui |", "|---|---|---|",
+    ]
+    for module, names, without in GALAXY_MODULES:
+        links = [galaxy_tutorial(n) for n in names]
+        here = []
+        for key, route in PATHS.items():
+            ids = [f"`{s.id}`" for s in route.steps if s.tutorial in names]
+            if ids:
+                here.append(f"{key}: {', '.join(ids)}")
+        out.append(f"| {module} | " + "<br>".join(f"[{x['title']}]({x['url']})" for x in links)
+                   + f" | {'<br>'.join(here) or without} |")
+    return out
 
 
 def render_markdown() -> str:
@@ -799,15 +1184,18 @@ def render_markdown() -> str:
             out += ["", f"### {phase['title']}", "", text]
             if phase["command"]:
                 out += ["", f"Comando: `{phase['command']}`"]
-            out += ["", "| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |",
-                    "|---|---|---|---|---|---|"]
-            for s in (x for x in data["steps"] if x["phase"] == phase["id"]):
+            steps = [x for x in data["steps"] if x["phase"] == phase["id"]]
+            galaxy = any(s["galaxy_tutorial"] for s in steps)  # no empty column where the pathway has no step
+            out += ["", "| Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 |" + " No Galaxy |" * galaxy,
+                    "|---|---|---|---|---|---|" + "---|" * galaxy]
+            for s in steps:
                 qiime = "<br>".join(f"`{c}`" for c in s["qiime2_commands"])
                 out.append(f"| {s['number']} | {s['title']} (`{s['id']}`) | {s['does']} | {s['produces']} | "
-                           f"{s['researcher_choice'] or ''} | {qiime} |")
+                           f"{s['researcher_choice'] or ''} | {qiime} |" + f" {_galaxy_cell(s)} |" * galaxy)
         notes = [s for s in data["steps"] if s["note"]]
         if notes and key != "other":
             out += ["", "Onde confunde:", ""]
             out += [f"- **{s['title']}:** {s['note']}" for s in notes]
+    out += _pathway_markdown()
     return "\n".join(out) + "\n"
 
