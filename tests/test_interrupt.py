@@ -179,3 +179,12 @@ def test_command_has_its_own_session(tmp_path):
     finally:
         proc.wait(timeout=60)
     assert ui.__version__ in (tmp_path / "log").read_text(encoding="utf-8")
+
+
+def test_a_reader_that_stops_reading_gets_no_traceback():
+    code = "import sys; from amplisentinel.cli import main; sys.exit(main(['steps', '--path', 'other', '--format', 'json']))"
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc.stdout.close()  # before the first line is written
+    assert proc.stderr.read() == ""
+    proc.stderr.close()
+    assert proc.wait(timeout=60) == 141

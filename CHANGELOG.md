@@ -61,6 +61,7 @@ running the command again writes the new values.
 
 ### Fixed
 - Dashboard: every button was refused with "origem não permitida" in a real browser, because the page told the browser to hide its own address.
+- `amplisentinel ... | head`: a command whose reader stopped reading ended with a Python traceback.
 - Two commands that changed the state of different runs at the same moment could lose one of the changes.
 - `amplisentinel run`: current Nextflow versions refuse `-with-weblog`, so every run stopped before it started. Process events now use the nf-weblog plugin (Nextflow 25.10 or later), and carry the run name.
 - The Nextflow version in the ledger was only its name, without the number.

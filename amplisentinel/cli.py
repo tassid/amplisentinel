@@ -4208,7 +4208,12 @@ def main(argv: list[str] | None = None) -> int:
         code = args.func(args)
         for line in report_match(args, _ws if code == 0 else None):
             print(line, file=sys.stdout if code == 0 else sys.stderr)
+        sys.stdout.flush()
         return code
+    except BrokenPipeError:
+        # the reader stopped reading, as in `amplisentinel steps | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # what a shell shows for SIGPIPE
     except (WorkspaceError, ConfigError, ToolError) as exc:
         print(f"erro: {exc}", file=sys.stderr)
         return 2
