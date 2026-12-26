@@ -1314,6 +1314,7 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<h3>Beta diversity and PCoA ({_esc(metric)})</h3>\n"
             f"{_source_line(ws, bpath, sha)}\n"
             f"<p>Depth: {_esc(d.get('depth'))} | Iterations: {_esc(d.get('iterations'))} | "
+            f"{'Proportions of each sample | ' if d.get('relative_abundance') else ''}"
             f"Seed: {_esc(d.get('seed'))} | Samples kept: {_esc(d.get('samples_kept'))} | "
             f"Negative eigenvalues: {_esc(d.get('pcoa_negative_eigenvalues_count'))}</p>\n"
             f"{pcoa_svg}\n"
@@ -2422,6 +2423,27 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"Associations tested: {_esc(d.get('associations_tested'))} | "
             f"q&lt;={_esc(d.get('alpha'))}: {_esc(d.get('associations_below_alpha'))} | "
             f"Converged: {_esc(d.get('models_converged'))} (fallback OLS={_esc(d.get('models_ols_fallback'))})</p>"
+        )
+
+    for dpath in by_kind.get("diff_prevalence", []):
+        artifact_count += 1
+        d = json.loads(dpath.read_text(encoding="utf-8"))
+        sha = sha256_file(dpath)
+        term_rows = "".join(
+            f"<tr><td>{_code(term)}</td><td>{_esc(below)}</td></tr>"
+            for term, below in (d.get("associations_below_alpha_by_term") or {}).items()
+        )
+        sections.append(
+            f"<h3>Differential prevalence ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, dpath, sha)}\n"
+            f"<p>Presence of each taxon (count &gt; {_esc(d.get('detection'))}), Firth logistic regression | "
+            f"Fixed: {_code(', '.join(d.get('fixed_effects') or []))} | "
+            f"Reads per sample in the model: {_code(d.get('depth_covariate'))} | "
+            f"Samples: {_esc(d.get('samples_used'))} | Taxa tested: {_esc(d.get('taxa_tested'))} "
+            f"(present in all samples, not tested: {_esc(d.get('taxa_present_in_all'))}) | "
+            f"Not converged: {_esc(d.get('models_non_converged'))}</p>\n"
+            f"<table><thead><tr><th>Term</th><th>q&lt;={_esc(d.get('alpha'))}</th></tr></thead>"
+            f"<tbody>{term_rows}</tbody></table>"
         )
 
     for vpath in by_kind.get("varpart", []):

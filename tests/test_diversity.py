@@ -129,6 +129,25 @@ def test_diversity_refusals(tmp_path):
         diversity.run_beta(ws, table_path=table, metric="unknown_dist")
 
 
+def test_beta_relative_is_bray_curtis_of_proportions(tmp_path, capsys):
+    """The same table with one sample sequenced ten times deeper gives the same distances."""
+    counts = pd.DataFrame({"S1": [10, 30, 60], "S2": [50, 50, 0], "S3": [5, 5, 90]}, index=pd.Index(["a", "b", "c"], name="id"))
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    found = []
+    for name, table in (("t1.tsv", counts), ("t2.tsv", counts.assign(S1=counts["S1"] * 10))):
+        table.to_csv(tmp_path / name, sep="\t")
+        res = diversity.run_beta(ws, table_path=tmp_path / name, relative=True)
+        found.append(pd.read_csv(res["distance_matrix"]["path"], sep="\t", index_col=0))
+        assert res["relative_abundance"] is True
+    assert found[0].equals(found[1])
+    assert found[0].loc["S1", "S2"] == pytest.approx(1 - (0.1 + 0.3))
+    assert diversity.run_beta(ws, table_path=tmp_path / "t2.tsv")["relative_abundance"] is False
+    assert pd.read_csv(ws.metrics_dir / "beta_braycurtis_matrix.tsv", sep="\t", index_col=0).loc["S1", "S2"] > 0.7
+    for args in (["--metric", "jaccard"], ["--depth", "50"]):
+        assert main(["-w", str(ws.root), "beta", "--table", str(tmp_path / "t1.tsv"), "--relative", *args]) == 2
+        assert "--relative" in capsys.readouterr().err
+
+
 def test_alpha_extra_indices_match_scikit_bio(tmp_path):
     from skbio.diversity.alpha import berger_parker_d, fisher_alpha
 

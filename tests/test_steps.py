@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from amplisentinel import cli, steps, ui
+from amplisentinel import cli, oma, steps, ui
 from amplisentinel.cli_help import COMMAND_GROUPS
 from amplisentinel.queries import QueryError
 from amplisentinel.run import render_columns
@@ -164,6 +164,22 @@ def test_galaxy_tools_come_with_their_tutorial():
         assert bool(without) is not bool(used & set(names)), names
     text = steps.render_step(steps.steps_map("profiling"), steps.find_step(steps.steps_map("profiling"), "abundancia"))
     assert "no Galaxy:\n  Bracken\n" in text and "tutorials/taxonomic-profiling/tutorial.html" in text
+
+
+def test_oma_chapters_name_real_commands():
+    known = _subcommands()
+    for page, c in oma.CHAPTERS.items():
+        assert c.functions and (c.commands or c.missing), page
+        for command in c.commands:
+            words = command.split()
+            options = {o for a in known[words[0]]._actions for o in a.option_strings}
+            assert all(w in options for w in words if w.startswith("--")), command
+    assert [c.number for c in oma.CHAPTERS.values()] == list(range(3, 23))
+    assert {page for route in steps.PATHS.values() for s in route.steps for page in s.oma} <= set(oma.CHAPTERS)
+    data = steps.steps_map("amplicon")
+    text = steps.render_step(data, steps.find_step(data, "diferencas"))
+    assert "cap. 16, Differential prevalence: maaslin3, dipper" in text
+    assert f"{oma.BOOK}pages/differential_prevalence.html" in text
 
 
 @pytest.mark.parametrize(("pipeline", "path"), [

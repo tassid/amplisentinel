@@ -24,7 +24,7 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (77 total, all read only, all return the source file and its sha256):
+Tools (78 total, all read only, all return the source file and its sha256):
 
 ### Core pipeline, ledger, and workspace (14 tools)
 
@@ -104,6 +104,7 @@ Tools (77 total, all read only, all return the source file and its sha256):
 | `aldex_report(prefix?)` | ALDEx2-style Monte Carlo Dirichlet-CLR DA (Welch/Wilcoxon, effect, overlap, KW) |
 | `maaslin_report(prefix?)` | MaAsLin2-style multivariate GLM/LMM (TSS/CLR, LOG/AST, REML/OLS, BH FDR) |
 | `da_consensus_report` | multi-method DA agreement, sign consistency, and pairwise Jaccard overlap |
+| `diff_prevalence_report(prefix?)` | presence or absence of each taxon between groups (Firth logistic regression, reads per sample as covariate, BH inside each metadata column) |
 | `indval_report` | stratified IndVal.g statistics, specificity, fidelity, block-permuted p/q |
 | `meta_effect_report` | DerSimonian-Laird RE / IVW FE meta-analysis (pooled effect, I2, Q, tau2, LOSO) |
 | `cooccurrence_report` | CLR co-occurrence network counts, centrality, and bootstrap stability |

@@ -15,7 +15,8 @@
   `permdisp`.
   With `--depth 0`, Bray-Curtis reads the table values as given (no rarefaction
   and no conversion to proportions); `sample_total_min` and `sample_total_max`
-  record the range of sample totals in the table.
+  record the range of sample totals in the table. With `--relative`, each sample
+  is divided by its total first, as in the OMA book and in `bray` of mia.
 
 Numbers and hashes only; never chooses rarefaction depth for the researcher.
 """
@@ -356,12 +357,17 @@ def run_beta(
     pseudocount: float = 0.5,
     seed: int = 42,
     samples_as_rows: bool = False,
+    relative: bool = False,
 ) -> dict[str, Any]:
     """Compute beta diversity distance matrix (with optional avgdist rarefaction) and PCoA."""
     if metric not in BETA_METRICS:
         raise DiversityRefused(f"métrica beta desconhecida: {metric}; aceitas: {', '.join(BETA_METRICS)}")
     if depth < 0:
         raise DiversityRefused("depth precisa ser >= 0")
+    if relative and (metric != "braycurtis" or depth > 0):
+        raise DiversityRefused(
+            "--relative só muda o Bray-Curtis sem rarefação (--metric braycurtis --depth 0): com rarefação todas as "
+            "amostras já têm o mesmo total, Jaccard e Sørensen só veem presença, e Aitchison compara razões entre os táxons")
     if iterations < 1:
         raise DiversityRefused("iterations precisa ser >= 1")
     if metric == "aitchison" and not (0.0 < pseudocount < float("inf")):
@@ -404,7 +410,7 @@ def run_beta(
                 )
         kept_names = sample_names
         dropped = []
-        D = _pairwise_distance(raw_mat, metric, pseudocount=pseudocount)
+        D = _pairwise_distance(raw_mat / raw_depths if relative else raw_mat, metric, pseudocount=pseudocount)
         eff_iterations = 1
 
     coords, prop_explained, neg_eigs = _pcoa_from_distance(D)
@@ -435,6 +441,7 @@ def run_beta(
         "metric": metric,
         "depth": int(depth) if metric != "aitchison" else 0,
         "rarefied": bool(depth > 0 and metric != "aitchison"),
+        "relative_abundance": bool(relative),
         "iterations": int(eff_iterations),
         "pseudocount": float(pseudocount) if metric == "aitchison" else None,
         "seed": int(seed),
@@ -461,6 +468,7 @@ def run_beta(
             "metric": metric,
             "depth": payload["depth"],
             "rarefied": payload["rarefied"],
+            "relative_abundance": payload["relative_abundance"],
             "iterations": int(eff_iterations),
             "seed": int(seed),
             "samples_kept": len(kept_names),

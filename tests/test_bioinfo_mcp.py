@@ -61,6 +61,7 @@ BIOINFO_TOOL_NAMES = {
     "longitudinal_report",
     "decontam_py_report",
     "collapse_taxa_report",
+    "diff_prevalence_report",
     "profile_table_report",
     "plasmids_report",
     "core_microbiome_report",
@@ -107,6 +108,7 @@ def _populate_bioinfo_ws(tmp_path, name: str, run: str) -> Workspace:
         "diff_abund_ancombc.json": {"workspace_tag": name, "method": "ancombc", "n_taxa": 10},
         "diff_abund_clr_mw.json": {"workspace_tag": name, "method": "clr_mw", "n_taxa": 10},
         "da_consensus.json": {"workspace_tag": name, "methods": ["ancombc", "clr_mw"], "consensus_count": 3},
+        "diff_prevalence.json": {"workspace_tag": name, "method": "firth_logistic", "taxa_tested": 10},
         "indval.json": {"workspace_tag": name, "seed": 42, "n_taxa": 10},
         "cooccurrence.json": {"workspace_tag": name, "seed": 42, "n_nodes": 8, "n_edges": 12},
         "cooccurrence_compare.json": {"workspace_tag": name, "seed": 42, "shared_taxa_count": 8},
@@ -181,7 +183,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         tools = await srv_a.list_tools()
         names = {t.name for t in tools}
         assert BIOINFO_TOOL_NAMES.issubset(names)
-        assert len(tools) == 77
+        assert len(tools) == 78
 
         forbidden_param_names = ("path", "file", "dir", "folder")
         opinion_words = ("recommend", "suspicious", "should ", "optimal", "best choice")
@@ -225,6 +227,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
             ("diff_abund_report", {}, "diff_abund", "cervical"),
             ("diff_abund_report", {"prefix": "diff_abund_clr_mw"}, "diff_abund", "cervical"),
             ("da_consensus_report", {}, "da_consensus", "cervical"),
+            ("diff_prevalence_report", {}, "diff_prevalence", "cervical"),
             ("indval_report", {}, "indval", "cervical"),
             ("cooccurrence_report", {}, "cooccurrence", "cervical"),
             ("cooccurrence_compare_report", {}, "cooccurrence_compare", "cervical"),
@@ -278,7 +281,7 @@ def test_bioinfo_mcp_all_tools_populated_isolated_and_immutable(tmp_path):
         # bioinfo_catalog lists all recorded bioinformatics artifacts and excludes run_metrics (P1.json)
         cat_a = await call_json(srv_a, "bioinfo_catalog", {})
         assert cat_a["workspace"] == "cervical"
-        assert cat_a["total_artifacts"] == 59  # 57 metrics + refdb + folds
+        assert cat_a["total_artifacts"] == 60  # 58 metrics + refdb + folds
         stems = {a["stem"] for a in cat_a["artifacts"]}
         assert "P1" not in stems
         assert {"permdisp", "alpha", "beta_aitchison", "clr_v4", "functional_amr", "refdb", "folds"}.issubset(stems)
@@ -339,6 +342,7 @@ def test_bioinfo_mcp_empty_workspace_returns_missing_sources(tmp_path):
             ("beta_diversity", {}, "beta"),
             ("diff_abund_report", {}, "diff_abund"),
             ("da_consensus_report", {}, "da_consensus"),
+            ("diff_prevalence_report", {}, "diff_prevalence"),
             ("indval_report", {}, "indval"),
             ("cooccurrence_report", {}, "cooccurrence"),
             ("cooccurrence_compare_report", {}, "cooccurrence_compare"),
@@ -445,6 +449,7 @@ def test_bioinfo_mcp_and_queries_refuse_path_traversal_tokens(tmp_path, bad_toke
             ("bio_export_report", "prefix"),
             ("decontam_py_report", "prefix"),
             ("collapse_taxa_report", "prefix"),
+            ("diff_prevalence_report", "prefix"),
             ("profile_table_report", "prefix"),
             ("plasmids_report", "prefix"),
             ("core_microbiome_report", "prefix"),

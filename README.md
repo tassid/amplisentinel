@@ -65,7 +65,7 @@ files of your own laboratory, with nf-core/ampliseq (default) or another pipelin
 | merge (QIIME 2 merge of amplicon runs, taxonomy classifier by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 77 tools, serve-all, launchd) | working |
+| MCP server (read only, 78 tools, serve-all, launchd) | working |
 | Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, publication figures, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
@@ -353,6 +353,17 @@ amplisentinel alpha --table .amplisentinel/metrics/profile_table/profile_table_g
 
 MetaPhlAn gives percentages, not reads. The table keeps them and its JSON says so.
 
+**In R, with the OMA book.** The book [Orchestrating Microbiome Analysis with Bioconductor](https://bioconductor.org/books/release/OMA/)
+analyses a finished table in R, with the package mia. `docs/etapas.md` lists its chapters next to the commands here.
+The first command below writes an R script that checks the files, builds the object of the book (TreeSE) and saves it as
+`tse.rds`, which R and miaDash open. The others answer here, without R, the questions of chapters 13 and 16:
+
+```bash
+amplisentinel export-r-script --target mia --table counts.tsv --metadata meta.tsv --taxonomy tax.tsv --tree tree.nwk --group-col diagnosis
+amplisentinel beta --table counts.tsv --relative
+amplisentinel diff-prevalence --table counts.tsv --metadata meta.tsv --fixed-effects diagnosis,study
+```
+
 **Plasmids.** nf-core/mag runs geNomad on the contigs with `run_virus_identification: true`. `plasmids` joins
 its tables, one per sample, and lists the samples without a table. It also reads contigs aligned to a plasmid
 database with minimap2, as in the plasmid tutorial of the same pathway; its two limits are yours to choose:
@@ -419,7 +430,7 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 | Metadata & study design | `validate-metadata`, `confounders`, `mixs-export`, `metadata-reconcile`, `taxonomy-check`, `profile-table` (Kraken2, Bracken or MetaPhlAn reports to one table), `collapse-taxa`, `batch-audit`, `sensitivity` |
 | Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `richness-extrap` (Chao1/iChao1/ACE, Hill iNEXT, accumulation), `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`), `niche-audit` (Baselga / Levins / Pianka / FRI) |
 | Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `varpart` (2/3-block adjusted R2 partitioning), `procrustes` (symmetric/asymmetric Procrustes + PROTEST), `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
-| Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `aldex` (Monte Carlo Dirichlet-CLR Welch/Wilcoxon/KW), `maaslin` (multivariate GLM/LMM with REML/OLS), `da-consensus`, `indval`, `meta-effect` |
+| Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `aldex` (Monte Carlo Dirichlet-CLR Welch/Wilcoxon/KW), `maaslin` (multivariate GLM/LMM with REML/OLS), `diff-prevalence` (presence or absence of each taxon, Firth logistic regression), `da-consensus`, `indval`, `meta-effect` |
 | Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/metatdenovo/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `plasmids` (geNomad or minimap2), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
 | Publication figures | `figure pcoa` (ellipses/centroids), `figure rarefaction` (CI ribbons + depth markers), `figure taxa-bar` (stacked top-N + Other), `figure volcano` (Volcano + MA), `figure heatmap` (clustered CLR + metadata strips), `figure network` (signed co-occurrence), `figure richness` (Hill iNEXT + accumulation) |
 | Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `biom-convert` (TSV/BIOM JSON/HDF5), `qza-export` (bidirectional QIIME 2 `.qza`), `export-r-script` (`phyloseq`, `mia`, `SpiecEasi`/`NetCoMi`, `vegan`), `submission-prep` / `submission-verify` (ENA Webin / NCBI SRA local kit + checksums), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
@@ -502,7 +513,7 @@ studies, 1,042 runs in total. Raw FASTQ files are never committed.
 
 ## Open source stack
 
-See [docs/etapas.md](docs/etapas.md) (the steps in order, in Portuguese, next to the QIIME 2 commands and the tools of the [Galaxy metagenomics pathway](https://training.galaxyproject.org/training-material/learning-pathways/metagenomics.html)), [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
+See [docs/etapas.md](docs/etapas.md) (the steps in order, in Portuguese, next to the QIIME 2 commands and the tools of the [Galaxy metagenomics pathway](https://training.galaxyproject.org/training-material/learning-pathways/metagenomics.html), and the chapters of the [OMA book](https://bioconductor.org/books/release/OMA/) with the command here for each one), [docs/tools.md](docs/tools.md) and [docs/release.md](docs/release.md). Runtime benchmarks on a synthetic 500 x 2000 table (Phase 3, core, and Suite v2 modules): [docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 

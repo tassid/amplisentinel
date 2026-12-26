@@ -69,6 +69,9 @@ INTEROP_QZA_TYPES = (
 )
 INTEROP_R_TARGETS = ("phyloseq", "mia", "spieceasi", "vegan", "all")
 
+# diff_prevalence
+DIFF_PREVALENCE_DEPTH_COVARIATES = ("reads", "log", "none")
+
 # maaslin
 MAASLIN_LOG_ZERO_FLOORS = ("table", "feature")
 MAASLIN_NORMALIZATIONS = ("tss", "clr", "none")

@@ -322,6 +322,13 @@ def maaslin_report(ws: Workspace, prefix: str | None = None) -> dict:
     return {"workspace": ws.name, "prefix": pfx, "maaslin": data, "source": _source(path)}
 
 
+def diff_prevalence_report(ws: Workspace, prefix: str | None = None) -> dict:
+    pfx = "diff_prevalence" if prefix is None else _check_safe_token(prefix, "prefix")
+    path = _safe_metrics_path(ws, f"{pfx}.json")
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"workspace": ws.name, "prefix": pfx, "diff_prevalence": data, "source": _source(path)}
+
+
 def da_consensus_report(ws: Workspace) -> dict:
     path = ws.metrics_dir / "da_consensus.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
@@ -715,6 +722,8 @@ def classify_metric_stem(stem: str, known_runs: set[str]) -> dict[str, str | Non
         return {"kind": "beta", "run": None, "prefix": None, "metric": stem[len("beta_"):]}
     if stem.startswith("diff_abund"):
         return {"kind": "diff_abund", "run": None, "prefix": stem, "metric": None}
+    if stem.startswith("diff_prevalence"):
+        return {"kind": "diff_prevalence", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("aldex"):
         return {"kind": "aldex", "run": None, "prefix": stem, "metric": None}
     if stem.startswith("maaslin"):

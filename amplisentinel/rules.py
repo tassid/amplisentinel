@@ -129,6 +129,10 @@ METRIC_GROUPS: dict[str, tuple[str, ...]] = {
         "associations_below_alpha_min",
         "models_non_converged_max",
     ),
+    "diff_prevalence": (
+        "associations_below_alpha_min",
+        "models_non_converged_max",
+    ),
     "varpart": (
         "total_explained_r2_adj_min",
         "residual_r2_adj_max",

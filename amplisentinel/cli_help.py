@@ -32,7 +32,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
      ("rarefaction-curve", "richness-extrap", "alpha", "alpha-lmm", "beta", "phylo", "between", "permdisp",
       "core-microbiome", "community-types", "niche-audit", "assembly")),
     ("6. Diferenças entre grupos",
-     ("clr", "diff-abund", "aldex", "maaslin", "da-consensus", "indval", "meta-effect", "sensitivity")),
+     ("clr", "diff-abund", "aldex", "maaslin", "diff-prevalence", "da-consensus", "indval", "meta-effect", "sensitivity")),
     ("7. Ambiente, tempo e redes",
      ("db-rda", "varpart", "procrustes", "mantel", "env-gradient", "longitudinal", "temporal-dynamics",
       "source-track", "cooccurrence", "cooccurrence-compare")),

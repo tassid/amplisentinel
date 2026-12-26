@@ -243,6 +243,12 @@ def test_export_r_script_all_targets_deterministic_and_pinned(tmp_path: Path) ->
         assert_no_opinion(code, OPINION_WORDS)
     phyloseq = Path(r1["artifacts"]["phyloseq"]["path"]).read_text(encoding="utf-8")
     assert "rownames(alpha_df) <- phyloseq::sample_names(ps)" in phyloseq  # keeps sample 001 as 001
+    mia = Path(r1["artifacts"]["mia"]["path"]).read_text(encoding="utf-8")
+    assert "ntop = nrow(tse)" in mia  # the default of scater uses only 500 features
+    assert "permutations = PERMUTATIONS" in mia and "PERMUTATIONS <- 499L" in mia
+    # both packages drop the features that are not in the tree, so the numbers come before it
+    assert mia.index("addAlpha(tse,") < mia.index("read.tree(") and mia.count("features in the tree:") == 1
+    assert phyloseq.index("estimate_richness(") < phyloseq.index("read.tree(") and "features in the tree:" in phyloseq
     assert ws.ledger.verify().ok
 
 

@@ -836,18 +836,11 @@ def evaluate_bioinfo_rules(
             int(ald_data["features_below_alpha"]), "features", ald_src,
         )
 
-    maa_data, maa_src = _load("maaslin.json")
-    if maa_data:
-        if maa_data.get("associations_below_alpha") is not None:
-            _add_metric(
-                values, rules, "maaslin.associations_below_alpha",
-                int(maa_data["associations_below_alpha"]), "associations", maa_src,
-            )
-        if maa_data.get("models_non_converged") is not None:
-            _add_metric(
-                values, rules, "maaslin.models_non_converged",
-                int(maa_data["models_non_converged"]), "models", maa_src,
-            )
+    for command in ("maaslin", "diff_prevalence"):
+        model_data, model_src = _load(f"{command}.json")
+        for key, unit in (("associations_below_alpha", "associations"), ("models_non_converged", "models")):
+            if model_data and model_data.get(key) is not None:
+                _add_metric(values, rules, f"{command}.{key}", int(model_data[key]), unit, model_src)
 
     vp_data, vp_src = _load("varpart.json")
     if vp_data:

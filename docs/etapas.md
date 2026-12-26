@@ -66,7 +66,7 @@ Onde confunde:
 - **Árvore de parentesco:** Só Faith PD e UniFrac usam a árvore. Shannon e Bray-Curtis não usam.
 - **Mesma profundidade para todas:** No nf-core/ampliseq, a profundidade é a da menor amostra acima de diversity_rarefaction_depth; amostras abaixo dele ficam fora da diversidade. O valor que o pipeline usou está no nome do arquivo que contém 'sampling depth of ...'.
 - **Diversidade:** Os testes por grupo tratam as amostras como independentes. Amostras repetidas da mesma pessoa têm comandos próprios: qiime longitudinal no QIIME 2 e longitudinal aqui.
-- **Quem muda entre os grupos:** No nf-core/ampliseq esta etapa só roda quando um dos parâmetros ancom* está declarado.
+- **Quem muda entre os grupos:** No nf-core/ampliseq esta etapa só roda quando um dos parâmetros ancom* está declarado. São duas perguntas: diff-abund, aldex e maaslin comparam quanto há do organismo; diff-prevalence compara em quantas amostras ele aparece.
 - **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
 - **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
 - **Juntar as corridas:** Só existe com mais de uma corrida de amplicon.
@@ -290,3 +290,30 @@ Onde cada módulo da trilha [Metagenomics data processing and analysis for micro
 | 8. Metatranscriptoma (RNA) | [Metatranscriptomics analysis using microbiome RNA-seq data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) | metatranscriptome: `limpeza`, `ribossomo`, `funcao`, `taxonomia`, `tabela` |
 | Continuação: plasmídeos | [Query an annotated mobile genetic element database to identify and annotate genetic elements (e.g. plasmids) in metagenomics data](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metaplasmidome_query/tutorial.html) | metagenome: `plasmideos` |
 | Continuação: patógenos em alimentos | [Pathogen detection from (direct Nanopore) sequencing data using Galaxy - Foodborne Edition](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/pathogen-detection-from-nanopore-foodborne-data/tutorial.html) | metagenome: `hospedeiro`, `funcao`<br>profiling: `hospedeiro` |
+
+## Livro OMA (mia, no R)
+
+Onde cada capítulo do livro [Orchestrating Microbiome Analysis with Bioconductor](https://bioconductor.org/books/release/OMA/) (versão 1.2.0, Bioconductor 3.24, CC BY 4.0) aparece aqui. O livro começa com a tabela pronta e analisa no R, com o pacote mia. `export-r-script --target mia` leva a tabela daqui para lá, já no formato do livro (TreeSE).
+
+| Capítulo | Funções no R | Comandos aqui | Etapas aqui | O que não tem comando aqui |
+|---|---|---|---|---|
+| [3. Data elements](https://bioconductor.org/books/release/OMA/pages/containers.html) | `assay`, `colData`, `rowData`, `rowTree` | `export-r-script --target mia` |  |  |
+| [4. Importing and exporting data](https://bioconductor.org/books/release/OMA/pages/import.html) | `importBIOM`, `convertFromPhyloseq`, `exportQIIME2`, `convertToBIOM` | `export-r-script --target mia`<br>`bio-export`<br>`biom-convert`<br>`qza-export` |  |  |
+| [5. Taxonomic data](https://bioconductor.org/books/release/OMA/pages/taxonomy.html) | `checkTaxonomy`, `mapTaxonomy`, `addHierarchyTree` | `taxonomy-check` | amplicon: `taxonomia` | árvore feita a partir dos nomes |
+| [6. Data wrangling](https://bioconductor.org/books/release/OMA/pages/wrangling.html) | `mergeSEs`, `splitOn`, `meltSE` | `merge` | amplicon: `juntar` | separar uma tabela em partes |
+| [7. Exploration & quality control](https://bioconductor.org/books/release/OMA/pages/quality_control.html) | `addQC`, `getPrevalent`, `addContaminantQC`, `isNotContaminant` | `outlier-audit`<br>`decontam`<br>`decontam-py`<br>`batch-audit`<br>`core-microbiome` | amplicon: `filtros` |  |
+| [8. Subsetting](https://bioconductor.org/books/release/OMA/pages/subsetting.html) | `subsetBy`, `addPrevalence`, `getTop` | `clr --min-prevalence` | amplicon: `filtros` | filtro por organismo fora do pipeline |
+| [9. Agglomeration](https://bioconductor.org/books/release/OMA/pages/agglomeration.html) | `agglomerateByRank`, `agglomerateByVariable` | `collapse-taxa` | amplicon: `composicao`<br>profiling: `tabela` | somar amostras de um mesmo grupo |
+| [10. Transformation](https://bioconductor.org/books/release/OMA/pages/transformation.html) | `transformAssay`, `rarefyAssay` | `clr`<br>`beta --relative`<br>`rarefaction-curve` | amplicon: `profundidade` |  |
+| [11. Community composition](https://bioconductor.org/books/release/OMA/pages/composition.html) | `plotAbundance`, `plotHeatmap` | `figure taxa-bar`<br>`figure heatmap` | amplicon: `composicao`<br>metagenome: `analises`<br>profiling: `analises` |  |
+| [12. Alpha diversity](https://bioconductor.org/books/release/OMA/pages/alpha_diversity.html) | `addAlpha` | `alpha`<br>`alpha-lmm`<br>`phylo`<br>`richness-extrap` | amplicon: `diversidade`<br>profiling: `diversidade` |  |
+| [13. Community similarity](https://bioconductor.org/books/release/OMA/pages/community_similarity.html) | `addDissimilarity`, `addDivergence`, `getPERMANOVA`, `addMDS`, `addNMDS`, `addRPCA`, `addRDA` | `beta`<br>`phylo`<br>`between`<br>`permdisp`<br>`db-rda`<br>`figure pcoa` | amplicon: `diversidade`, `analises`<br>metagenome: `analises`<br>profiling: `diversidade`<br>metatranscriptome: `analises` | divergência, NMDS e RPCA |
+| [14. Community typing](https://bioconductor.org/books/release/OMA/pages/clustering.html) | `addCluster`, `getNMF` | `community-types` | amplicon: `analises` | misturas de Dirichlet (DMM) e NMF |
+| [15. Differential abundance](https://bioconductor.org/books/release/OMA/pages/differential_abundance.html) | `LimROTS`, `Maaslin2`, `maaslin3` | `diff-abund`<br>`aldex`<br>`maaslin`<br>`da-consensus` | amplicon: `diferencas`<br>metagenome: `analises`<br>profiling: `analises`<br>metatranscriptome: `analises` | LimROTS e maaslin3 |
+| [16. Differential prevalence](https://bioconductor.org/books/release/OMA/pages/differential_prevalence.html) | `maaslin3`, `dipper` | `diff-prevalence` | amplicon: `diferencas`<br>profiling: `analises` | DiPPER |
+| [17. Correlation](https://bioconductor.org/books/release/OMA/pages/correlation.html) | `getCrossAssociation` | `cooccurrence` | amplicon: `analises` | correlação de organismo com variável da planilha (maaslin testa isso com regressão) |
+| [18. Mediation](https://bioconductor.org/books/release/OMA/pages/mediation.html) | `getMediation`, `addMediation` |  |  | mediação |
+| [19. Global association](https://bioconductor.org/books/release/OMA/pages/global_association.html) | `mantel`, `protest`, `MiRKAT` | `mantel`<br>`procrustes` | amplicon: `analises` | MiRKAT |
+| [20. Cross-association](https://bioconductor.org/books/release/OMA/pages/cross_correlation.html) | `getCrossAssociation` |  |  | organismo contra outra tabela (metabólitos, solo) |
+| [21. Multi-omics ordination](https://bioconductor.org/books/release/OMA/pages/unsupervised_multiomics.html) | `addJointRPCA`, `run_mofa` |  |  | Joint-RPCA e MOFA |
+| [22. Supervised integration](https://bioconductor.org/books/release/OMA/pages/supervised_multiomics.html) | `IntegratedLearner` |  |  | modelo com mais de uma tabela |

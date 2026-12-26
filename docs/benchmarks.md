@@ -145,6 +145,11 @@ feature tests come from 200 tables, and those of one table are not independent.
 | `diff-abund` CLR + Welch, 20 samples | group | 6000 | 4.8% |
 | `maaslin`, 8 samples | group | 6000 | 5.1% |
 | `maaslin`, 20 samples, 4 covariates | group | 6000 | 4.5% |
+| `diff-prevalence`, 40 samples, 3 times more reads in one group | group | 5953 | 4.9% |
+| `diff-prevalence --depth-covariate log`, same tables | group | 5953 | 4.9% |
+| `diff-prevalence --depth-covariate none`, same tables | group | 5953 | 44.3% |
+| `diff-prevalence`, 200 samples, 3 times more reads in one group | group | 5998 | 8.0% |
+| `diff-prevalence --depth-covariate log`, same 200 samples | group | 5998 | 5.2% |
 | `permdisp`, 5 and 13 samples | dispersion | 200 | 9.0% |
 | `permdisp --bias-adjust`, 5 and 13 samples | dispersion | 200 | 2.5% |
 | `indval` with strata, 5 and 11 samples | features | 6000 | 4.8% |
@@ -161,6 +166,10 @@ feature tests come from 200 tables, and those of one table are not independent.
 - ANCOM-BC takes its p-values from the normal distribution, as the R package ANCOMBC
   2.12.0 does, with no correction for few samples. The share in the table falls as the
   number of samples grows.
+- `diff-prevalence` (measured on 2026-12-26): only the number of reads differs between the
+  groups of these tables. The chance of finding a rare taxon does not grow in a straight
+  line with the reads, and with 200 samples the difference between `reads`, the form of
+  the OMA book, and `log` shows in the share.
 - `permdisp` compares distances to a center estimated from the same samples.
   `--bias-adjust` corrects for the size of each group.
 - `batch-audit` gives both p-values. The first ignores the batches; the second shuffles

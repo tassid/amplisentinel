@@ -45,7 +45,11 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__, listen, report, steps, watch
 from . import queries as q
-from .choices import DIVERSITY_ALPHA_EXTRA, TAXONOMY_RANKS
+from .choices import (
+    DIFF_PREVALENCE_DEPTH_COVARIATES,
+    DIVERSITY_ALPHA_EXTRA,
+    TAXONOMY_RANKS,
+)
 from .common import utc_iso
 from .ext import INTERRUPT_WAIT_S
 from .nextflow_log import pipeline_errors, pipeline_warnings
@@ -491,6 +495,7 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         return [
             "beta", "--table", tbl_p, "--metric", metric,
             "--depth", str(depth), "--iterations", str(iters), "--seed", str(seed),
+            *(["--relative"] if form.get("relative") == "yes" else []),
         ]
     if action == "permdisp":
         tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
@@ -930,6 +935,16 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         if (form.get("random_effect") or "").strip():
             args += ["--random-effect", _safe_col(form.get("random_effect", ""), "random_effect")]
         return args
+    if action == "diff-prevalence":
+        depth = (form.get("depth_covariate") or "reads").strip()
+        if depth not in DIFF_PREVALENCE_DEPTH_COVARIATES:
+            raise UiRefused(f"depth_covariate inválido: {depth}")
+        return [
+            "diff-prevalence", "--table", _ws_relative_file(ws, form.get("table", ""), "table"),
+            "--metadata", _ws_relative_file(ws, form.get("metadata", ""), "metadata"),
+            "--fixed-effects", _safe_col_list(form.get("fixed_effects", ""), "fixed_effects", default="diagnosis"),
+            "--depth-covariate", depth,
+        ]
     if action == "varpart":
         dist_p = _ws_relative_file(ws, form.get("dist", ""), "dist")
         meta_p = _ws_relative_file(ws, form.get("metadata", ""), "metadata")
@@ -1228,6 +1243,15 @@ def _galaxy_text(item: dict) -> str:
     return "<br>".join(lines)
 
 
+def _oma_text(item: dict) -> str:
+    """Chapters of the OMA book for this step, with the R functions of each one."""
+    return "<br>".join(
+        f'<a href="{_esc(c["url"])}" rel="noreferrer">{c["chapter"]}. {_esc(c["title"])}</a>: '
+        + ", ".join(f"<code>{_esc(f)}</code>" for f in c["functions"])
+        for c in item["oma_chapters"]
+    )
+
+
 def _step_details(item: dict, run: str | None) -> str:
     def codes(values: list[str]) -> str:
         return "<br>".join(f"<code>{_esc(v.replace('<CORRIDA>', run) if run else v)}</code>" for v in values)
@@ -1241,6 +1265,7 @@ def _step_details(item: dict, run: str | None) -> str:
         ("comandos avulsos" if item["phase"] == "pipeline" else "comandos", codes(item["amplisentinel_commands"])),
         ("no QIIME 2", codes(item["qiime2_commands"])),
         ("no Galaxy", _galaxy_text(item)),
+        ("no R, no livro OMA", _oma_text(item)),
     ]
     tag = ""
     if run:
@@ -1547,7 +1572,8 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 f'<label>metric <select name="metric">{beta_opts}</select></label> '
                 '<label>depth <input name="depth" value="0" size="6"></label> '
                 '<label>seed <input name="seed" value="42" size="5"></label> '
-                '<label>iterations <input name="iterations" value="10" size="4"></label> ',
+                '<label>iterations <input name="iterations" value="10" size="4"></label> '
+                '<label><input type="checkbox" name="relative" value="yes"> proporções (Bray-Curtis, depth 0)</label> ',
             ),
             _form(
                 token,
@@ -1862,6 +1888,15 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>random <input name="random_effect" placeholder="opcional" size="8"></label> '
                 '<label>normalization <select name="normalization"><option value="tss">tss</option><option value="clr">clr</option><option value="none">none</option></select></label> '
                 '<label>transform <select name="transform"><option value="log">log</option><option value="ast">ast</option><option value="none">none</option></select></label> ',
+            ),
+            _form(
+                token,
+                "diff-prevalence",
+                "diff-prevalence (presença, não quantidade)",
+                extra='<label>table <input name="table" placeholder="counts.tsv" required></label> '
+                '<label>metadata <input name="metadata" placeholder="metadata.tsv" required></label> '
+                '<label>fixed <input name="fixed_effects" value="diagnosis" size="12"></label> '
+                '<label>leituras no modelo <select name="depth_covariate"><option value="reads">reads</option><option value="log">log</option><option value="none">none</option></select></label> ',
             ),
             _form(
                 token,
