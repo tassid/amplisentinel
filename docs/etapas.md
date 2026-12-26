@@ -227,7 +227,7 @@ Trabalha com as tabelas de genes ou de funções de todas as amostras.
 
 | Nº | Etapa | O que faz | Entrega | Escolha da pesquisadora | No QIIME 2 | No Galaxy |
 |---|---|---|---|---|---|---|
-| 11 | Tabela de funções do projeto (`tabela`) | Soma as leituras dos genes que têm a mesma função, em uma tabela com todas as amostras, e procura nela os genes de interesse. | funções x amostras em .amplisentinel/metrics/ | qual banco de funções dá o nome, e a lista de genes de interesse |  | Split a HUMAnN table<br>Renormalize a HUMAnN generated table<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
+| 11 | Tabela de funções do projeto (`tabela`) | Soma as leituras dos genes que têm a mesma função, em uma tabela com todas as amostras, e procura nela os genes de interesse. | funções x amostras em .amplisentinel/metrics/ | qual banco de funções dá o nome, se entram genes abaixo do limite do KO, e a lista de genes de interesse |  | Split a HUMAnN table<br>Renormalize a HUMAnN generated table<br>[tutorial](https://training.galaxyproject.org/training-material/topics/microbiome/tutorials/metatranscriptomics/tutorial.html) |
 | 12 | Análises do projeto (`analises`) | Compara amostras e grupos, função por função ou organismo por organismo. | tabelas em .amplisentinel/metrics/ e figuras | a pergunta, os grupos e o método |  |  |
 
 Onde confunde:
@@ -239,7 +239,7 @@ Onde confunde:
 - **Funções:** No nf-core/metatdenovo os quatro bancos já vêm ligados e são baixados na primeira vez.
 - **Números da corrida:** As regras ficam em config/rules.yaml. Sem regra para um valor, o programa mostra só o valor.
 - **Guardar:** publish envia os .qza, os .qzv, as métricas, os logs e os arquivos de results/ escolhidos na opção publish de config/runs.yaml; os outros continuam neste computador. clean só funciona depois de publish. Seus arquivos originais (samplesheet) nunca são apagados.
-- **Tabela de funções do projeto:** No nf-core/metatdenovo a contagem está em summary_tables/*.counts.tsv.gz e a função em outra tabela, como *.kofamscan-uniq.tsv.gz (coluna ko). No HUMAnN, UNMAPPED, UNGROUPED e UNINTEGRATED não são funções. Nos dois casos, o que não tem função conhecida fica fora da tabela e a parte dele é mostrada.
+- **Tabela de funções do projeto:** No nf-core/metatdenovo a contagem está em summary_tables/*.counts.tsv.gz e a função em outra tabela, como *.kofamscan-uniq.tsv.gz (coluna ko). No HUMAnN, UNMAPPED, UNGROUPED e UNINTEGRATED não são funções. Nos dois casos, o que não tem função conhecida fica fora da tabela e a parte dele é mostrada. A tabela do KofamScan guarda também genes com score abaixo do limite do próprio KO (thrshld). O comando mostra a parte deles; --above-threshold os deixa fora.
 - **Análises do projeto:** Muito RNA de um gene pode vir de um gene mais usado ou de um organismo mais numeroso. O RNA sozinho não separa os dois; o DNA das mesmas amostras separa.
 
 ## Outro pipeline declarado em config/runs.yaml

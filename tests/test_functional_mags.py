@@ -273,6 +273,26 @@ def test_gene_counts_of_metatdenovo_become_functions_by_sample(tmp_path, capsys)
     data = json.loads((ws.metrics_dir / "functional_metatdenovo.json").read_text(encoding="utf-8"))
     assert data["panel_features_detected"] == 1 and data["sources"]["annotation"]["column"] == "ko"
 
+    ko.write_bytes(gzip.compress(b"orf\tKEGG_ko\ng1\tko:K10944,ko:K10945\ng2\tko:K10944\ng3\t-\n"))
+    data = functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=ko, annotation_by="KEGG_ko",
+                                     panel="nitrogen_cycle")
+    found = {r["feature_id"]: r["total_abundance"] for r in data["panel_results"] if r["detected"]}
+    assert found["K10944"] == 16.0
+
+    # KofamScan: g1 reaches the limit of its KO, g2 does not, g3 has a KO without a limit
+    ko.write_bytes(gzip.compress(b"orf\tko\tthrshld\tscore\ng1\tK1\t100\t100\ng2\tK2\t100\t99.9\ng3\tK3\t\t500\n"))
+    data = functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=ko, annotation_by="ko")
+    assert data["features_total"] == 3 and data["reads_below_threshold"] == {"pct_min": 0.0, "pct_median": 25.0, "pct_max": 50.0}
+    options = ["--annotation", str(ko), "--by", "ko", "--above-threshold"]
+    capsys.readouterr()
+    assert main([*base, *options]) == 0
+    assert table.read_text(encoding="utf-8") == "function\tR1\tR2\nK1\t10.0\t1.0\n"
+    assert "ou KO sem limite (fora da tabela): mediana=25.0%  de 0.0% a 50.0%" in capsys.readouterr().out
+
+    ko.write_bytes(gzip.compress(b"orf\tko\ng1\tK1\n"))
+    with pytest.raises(functional.FunctionalRefused, match="colunas score e thrshld"):
+        functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=ko, annotation_by="ko",
+                                  above_threshold=True)
     ko.write_bytes(gzip.compress(b"orf\tko\ng1\tK1\ng1\tK2\n"))
     for message, options in (("mais de uma linha para o gene g1", {"annotation_by": "ko"}),
                              ("precisa das colunas orf e name", {"annotation_by": "name"}),

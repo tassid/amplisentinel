@@ -2457,6 +2457,7 @@ def cmd_functional(args) -> int:
             suffix=args.suffix,
             annotation_path=Path(args.annotation) if args.annotation else None,
             annotation_by=args.by,
+            above_threshold=args.above_threshold,
             nsti_path=Path(args.nsti) if args.nsti else None,
             metadata_path=Path(args.metadata) if args.metadata else None,
             group_col=args.group_col,
@@ -2477,6 +2478,11 @@ def cmd_functional(args) -> int:
         )
         for name, share in (res.get("not_functions") or {}).items():
             print(f"  {name} (não é função): mediana={share['pct_median']}%  de {share['pct_min']}% a {share['pct_max']}%")
+        if res.get("reads_below_threshold"):
+            share = res["reads_below_threshold"]
+            print(f"  leituras de genes com score abaixo do limite do KO, ou KO sem limite "
+                  f"({'fora' if args.above_threshold else 'dentro'} da tabela): mediana={share['pct_median']}%  "
+                  f"de {share['pct_min']}% a {share['pct_max']}%")
         if res.get("function_table"):
             print(res["function_table"]["path"])
         if res.get("weighted_nsti"):
@@ -3510,7 +3516,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="tabela de funções; com --mode humann pode ser mais de uma, uma por amostra")
     s.add_argument("--annotation", default=None,
                    help="com --mode metatdenovo, tabela com uma linha por gene (ex.: *.kofamscan-uniq.tsv.gz)")
-    s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da função (ex.: ko)")
+    s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da função, como está escrito nela (ex.: ko)")
+    s.add_argument("--above-threshold", action="store_true",
+                   help="só os genes com score no limite do KO ou acima dele (colunas score e thrshld do KofamScan)")
     s.add_argument("--suffix", default=None, help="com mais de uma tabela, fim do nome dos arquivos que não é nome da amostra")
     s.add_argument("--mode", choices=list(choices.FUNCTIONAL_FUNC_MODES), default="picrust2")
     s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")

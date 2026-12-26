@@ -14,7 +14,9 @@ modifying source files:
 - Mode `metatdenovo`: the count table of nf-core/metatdenovo has one row per gene
   and sample. It becomes genes x samples or, with `--annotation` (one row per gene)
   and `--by` (one of its columns, such as `ko`), functions x samples. The reads of
-  genes without a name in that column are left out and reported apart.
+  genes without a name in that column are left out and reported apart. The tables of
+  KofamScan in that pipeline keep matches below the limit of the KO (`thrshld`):
+  their share is always reported, and `--above-threshold` leaves them out.
 - Mode `amr`: parses AMRFinderPlus or Abricate/CARD TSV reports, summarizing
   gene hits by drug class, gene symbol, element type/subtype, and per-sample
   hit counts.
@@ -126,8 +128,10 @@ def _join_humann(paths: list[Path], suffix: str | None) -> tuple[pd.DataFrame, s
     return table, next(iter(units), None)
 
 
-def _gene_counts(path: Path, annotation: Path | None, by: str | None) -> tuple[pd.DataFrame, pd.Series]:
-    """Genes, or functions, x samples from a `*.counts.tsv.gz`; and the reads per sample of genes without a function."""
+def _gene_counts(
+    path: Path, annotation: Path | None, by: str | None, above_threshold: bool
+) -> tuple[pd.DataFrame, dict[str, pd.Series]]:
+    """Genes, or functions, x samples from a `*.counts.tsv.gz`; and the reads per sample of the genes to report apart."""
     long = _read_tsv(path)
     if not {"orf", "sample", "count"} <= set(long.columns):
         raise FunctionalRefused(f"{path}: sem as colunas orf, sample e count do nf-core/metatdenovo")
@@ -138,7 +142,7 @@ def _gene_counts(path: Path, annotation: Path | None, by: str | None) -> tuple[p
     if long.duplicated(["orf", "sample"]).any():
         raise FunctionalRefused(f"{path}: gene repetido na mesma amostra: {long['orf'][long.duplicated(['orf', 'sample'])].iloc[0]}")
     wide = long.pivot(index="orf", columns="sample", values="count").fillna(0.0)
-    nameless = pd.Series(0.0, index=wide.columns)
+    apart: dict[str, pd.Series] = {}
     if annotation is not None:
         table = _read_tsv(annotation)
         if "orf" not in table.columns or by not in table.columns:
@@ -146,14 +150,30 @@ def _gene_counts(path: Path, annotation: Path | None, by: str | None) -> tuple[p
         if table["orf"].duplicated().any():
             raise FunctionalRefused(f"{annotation}: mais de uma linha para o gene {table['orf'][table['orf'].duplicated()].iloc[0]}; "
                                     "as leituras dele contariam mais de uma vez")
-        names = table.set_index("orf")[by].dropna().astype(str).str.strip()
+        table = table.set_index("orf")
+        names = table[by].dropna().astype(str).str.strip()
         names = names[~names.isin(["", "-"])]
+        if {"score", "thrshld"} <= set(table.columns):
+            # the mark of KofamScan: a KO without a limit has no mark
+            limit, score = (pd.to_numeric(table[c], errors="coerce").reindex(names.index) for c in ("thrshld", "score"))
+            marked = names.index[score >= limit]
+            apart["below_threshold"] = wide[wide.index.isin(names.index.difference(marked))].sum(axis=0)
+            if above_threshold:
+                names = names[marked]
+        elif above_threshold:
+            raise FunctionalRefused(f"{annotation}: --above-threshold precisa das colunas score e thrshld do KofamScan")
         known = wide.index.isin(names.index)
-        nameless = wide[~known].sum(axis=0)
+        apart["nameless"] = wide[~known].sum(axis=0)
         if not known.any():
-            raise FunctionalRefused(f"nenhum gene de {path} tem nome na coluna {by} de {annotation}")
+            raise FunctionalRefused(f"nenhum gene de {path} tem nome na coluna {by} de {annotation}"
+                                    + (" com score no limite do KO ou acima dele" if above_threshold else ""))
         wide = wide[known].groupby(names.reindex(wide.index[known]).to_numpy()).sum()
-    return wide.rename_axis("id").rename_axis(None, axis=1).reset_index(), nameless
+    return wide.rename_axis("id").rename_axis(None, axis=1).reset_index(), apart
+
+
+def _listed(name: str) -> list[str]:
+    """`ko:K00001,ko:K00002`, as eggNOG-mapper writes a gene with two KOs, is K00001 and K00002."""
+    return [part.strip().removeprefix("ko:") for part in name.split(",")]
 
 
 def _load_gene_list(panel: str | None, gene_list_path: Path | None) -> dict[str, str]:
@@ -309,6 +329,7 @@ def run_functional(
     suffix: str | None = None,
     annotation_path: Path | None = None,
     annotation_by: str | None = None,
+    above_threshold: bool = False,
     nsti_path: Path | None = None,
     metadata_path: Path | None = None,
     group_col: str | None = None,
@@ -331,6 +352,8 @@ def run_functional(
         raise FunctionalRefused(f"--mode {mode} lê uma tabela; mais de uma, e --suffix, só com --mode humann")
     if bool(annotation_path) != bool(annotation_by) or (annotation_path and mode != "metatdenovo"):
         raise FunctionalRefused("--annotation e --by vão juntos, e só com --mode metatdenovo")
+    if above_threshold and not annotation_path:
+        raise FunctionalRefused("--above-threshold precisa de --annotation")
     table_path = paths[0]
     sources: dict[str, Any] = {"table": {"path": str(table_path), "sha256": sha256_file(table_path)}}
     if len(paths) > 1:
@@ -370,10 +393,11 @@ def run_functional(
     if mode == "humann":
         df, unit = _join_humann(paths, suffix)
     elif mode == "metatdenovo":
-        df, nameless = _gene_counts(table_path, annotation_path, annotation_by)
-        unit = "leituras"
+        df, apart = _gene_counts(table_path, annotation_path, annotation_by, above_threshold)
+        unit = "reads"
         if annotation_path is not None:
-            sources["annotation"] = {"path": str(annotation_path), "sha256": sha256_file(annotation_path), "column": annotation_by}
+            sources["annotation"] = {"path": str(annotation_path), "sha256": sha256_file(annotation_path), "column": annotation_by,
+                                     "above_threshold": above_threshold}
     else:
         df = _read_tsv(table_path)
     if df.empty or df.shape[1] < 2:
@@ -404,17 +428,21 @@ def run_functional(
     num_df = num_df[[not b for b in by_species]]
     not_functions: dict[str, dict[str, float]] = {}
 
-    def left_out(name: str, amount: pd.Series, totals: pd.Series) -> None:
-        share = (100.0 * amount / totals.where(totals > 0)).fillna(0.0)
-        not_functions[name] = {f"pct_{how}": round_value(float(getattr(share, how)())) for how in ("min", "median", "max")}
+    def share(amount: pd.Series, totals: pd.Series) -> dict[str, float]:
+        pct = (100.0 * amount / totals.where(totals > 0)).fillna(0.0)
+        return {f"pct_{how}": round_value(float(getattr(pct, how)())) for how in ("min", "median", "max")}
 
+    below_threshold: dict[str, float] | None = None
     if mode == "metatdenovo" and annotation_path is not None:
-        left_out(f"gene sem {annotation_by}", nameless, num_df.sum(axis=0) + nameless)
+        totals = num_df.sum(axis=0) + apart["nameless"]
+        not_functions[f"gene sem {annotation_by}"] = share(apart["nameless"], totals)
+        if "below_threshold" in apart:
+            below_threshold = share(apart["below_threshold"], totals)
     if mode == "humann":
         totals = num_df.sum(axis=0)
         for name in NOT_FUNCTIONS:
             if name in num_df.index:
-                left_out(name, num_df.loc[[name]].sum(axis=0), totals)
+                not_functions[name] = share(num_df.loc[[name]].sum(axis=0), totals)
         num_df = num_df[[i.split("|", 1)[0] not in NOT_FUNCTIONS for i in num_df.index]]
         if num_df.empty:
             raise FunctionalRefused("nenhuma função na tabela do HUMAnN, só leituras sem função")
@@ -432,7 +460,8 @@ def run_functional(
     if genes_of_interest:
         for gid, desc in genes_of_interest.items():
             # Match exact ID or prefix before ':' (HUMAnN3 style "K10944: ...")
-            matches = [idx for idx in num_df.index if idx == gid or idx.startswith(f"{gid}:")]
+            matches = [idx for idx in num_df.index if idx == gid or idx.startswith(f"{gid}:")
+                       or (mode == "metatdenovo" and gid in _listed(idx))]
             if matches:
                 sub = num_df.loc[matches].sum(axis=0).to_numpy(dtype=float)
                 prev = float(np.mean(sub > 0))
@@ -485,6 +514,7 @@ def run_functional(
         joined = {
             "unit": unit,
             "not_functions": not_functions,
+            **({"reads_below_threshold": below_threshold} if below_threshold else {}),
             "function_table": {"path": str(table_out), "sha256": write_text_atomic(table_out, text)},
         }
 

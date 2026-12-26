@@ -15,11 +15,12 @@ Accepted files, all from the same program:
   percentages, not reads, and many of its taxa have no taxid, so the lineage is
   the name of the row.
 
-In the reports of Kraken2 the count of a taxon is the number of reads of its whole branch, so a read given
-to a strain counts for its species. Reads that stopped above the chosen rank are
-not shared among the taxa below: they stay out of the table and are counted per
-sample (`reads_without_rank`). `reads_without_line` counts the reads that a branch
-has and that no line below it explains, as in a file that lost lines.
+In the reports of Kraken2 the count of a taxon is the number of reads of its whole
+branch, so a read given to a strain counts for its species. Reads that stopped above
+the chosen rank are not shared among the taxa below: they stay out of the table and
+are counted per sample (`reads_without_rank`). `reads_without_line` counts the reads
+that a branch has and that no line below it explains, as in a file that lost lines.
+
 The reports are given one by one, or found in the results of a run of
 nf-core/taxprofiler (`--run`), where the samplesheet of the run gives the names
 of the samples and tells which ones have no report.
