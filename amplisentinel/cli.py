@@ -2497,6 +2497,8 @@ def cmd_functional(args) -> int:
             annotation_path=Path(args.annotation) if args.annotation else None,
             annotation_by=args.by,
             above_threshold=args.above_threshold,
+            each_name=args.each_name,
+            separator=args.separator,
             nsti_path=Path(args.nsti) if args.nsti else None,
             metadata_path=Path(args.metadata) if args.metadata else None,
             group_col=args.group_col,
@@ -2521,6 +2523,10 @@ def cmd_functional(args) -> int:
             share = res["reads_below_threshold"]
             print(f"  leituras de genes com score abaixo do limite do KO, ou KO sem limite "
                   f"({'fora' if args.above_threshold else 'dentro'} da tabela): mediana={share['pct_median']}%  "
+                  f"de {share['pct_min']}% a {share['pct_max']}%")
+        if res.get("reads_with_more_than_one_name"):
+            share = res["reads_with_more_than_one_name"]
+            print(f"  leituras de genes com mais de um nome, contadas em cada nome: mediana={share['pct_median']}%  "
                   f"de {share['pct_min']}% a {share['pct_max']}%")
         if res.get("function_table"):
             print(res["function_table"]["path"])
@@ -3558,6 +3564,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--by", default=None, help="coluna de --annotation que dá o nome da linha, como está escrito nela (ex.: ko, ou genus na tabela de taxonomia)")
     s.add_argument("--above-threshold", action="store_true",
                    help="só os genes com score no limite do KO ou acima dele (colunas score e thrshld do KofamScan)")
+    s.add_argument("--each-name", action="store_true",
+                   help="um gene com mais de um nome (várias linhas, ou uma lista como ko:K00001,ko:K00002) conta uma vez em cada nome")
+    s.add_argument("--separator", default=None, help="com --each-name, o que separa os nomes na coluna; padrão: vírgula")
     s.add_argument("--suffix", default=None, help="com mais de uma tabela, fim do nome dos arquivos que não é nome da amostra")
     s.add_argument("--mode", choices=list(choices.FUNCTIONAL_FUNC_MODES), default="picrust2")
     s.add_argument("--nsti", default=None, help="arquivo weighted_nsti.tsv[.gz] do PICRUSt2")

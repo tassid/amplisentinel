@@ -17,7 +17,11 @@ modifying source files:
   functions or organisms x samples. The reads of genes without a name in that column
   are left out and reported apart. The tables of KofamScan in that pipeline keep
   matches below the limit of the KO (`thrshld`): their share is always reported, and
-  `--above-threshold` leaves them out.
+  `--above-threshold` leaves them out. A gene with more than one name, in several rows
+  or in a list as eggNOG-mapper writes it (`ko:K00001,ko:K00002`), is refused or kept as
+  one name, as written. With `--each-name` it counts once in each of its names: the sum
+  of the table is then larger than the number of reads, and the share of the reads that
+  count more than once is reported.
 - Mode `amr`: parses AMRFinderPlus or Abricate/CARD TSV reports, summarizing
   gene hits by drug class, gene symbol, element type/subtype, and per-sample
   hit counts.
@@ -130,7 +134,7 @@ def _join_humann(paths: list[Path], suffix: str | None) -> tuple[pd.DataFrame, s
 
 
 def _gene_counts(
-    path: Path, annotation: Path | None, by: str | None, above_threshold: bool
+    path: Path, annotation: Path | None, by: str | None, above_threshold: bool, separator: str | None
 ) -> tuple[pd.DataFrame, dict[str, pd.Series]]:
     """Genes, or functions, x samples from a `*.counts.tsv.gz`; and the reads per sample of the genes to report apart."""
     long = _read_tsv(path)
@@ -148,27 +152,37 @@ def _gene_counts(
         table = _read_tsv(annotation)
         if "orf" not in table.columns or by not in table.columns:
             raise FunctionalRefused(f"{annotation}: precisa das colunas orf e {by}; tem: {', '.join(map(str, table.columns))}")
-        if table["orf"].duplicated().any():
+        if separator is None and table["orf"].duplicated().any():
             raise FunctionalRefused(f"{annotation}: mais de uma linha para o gene {table['orf'][table['orf'].duplicated()].iloc[0]}; "
-                                    "as leituras dele contariam mais de uma vez")
+                                    "as leituras dele contariam mais de uma vez. Com --each-name, o gene conta em cada nome")
         table = table.set_index("orf")
         names = table[by].dropna().astype(str).str.strip()
         names = names[~names.isin(["", "-"])]
         if {"score", "thrshld"} <= set(table.columns):
             # the mark of KofamScan: a KO without a limit has no mark
-            limit, score = (pd.to_numeric(table[c], errors="coerce").reindex(names.index) for c in ("thrshld", "score"))
-            marked = names.index[score >= limit]
-            apart["below_threshold"] = wide[wide.index.isin(names.index.difference(marked))].sum(axis=0)
+            limit, score = (pd.to_numeric(table[c], errors="coerce") for c in ("thrshld", "score"))
+            named = table[by].notna() & ~table[by].astype(str).str.strip().isin(["", "-"])
+            marked = (score >= limit)[named].to_numpy()
+            apart["below_threshold"] = wide[wide.index.isin(names.index.difference(names.index[marked]))].sum(axis=0)
             if above_threshold:
                 names = names[marked]
         elif above_threshold:
             raise FunctionalRefused(f"{annotation}: --above-threshold precisa das colunas score e thrshld do KofamScan")
+        if separator is not None:
+            names = names.str.split(separator, regex=False).explode().str.strip()
+            names = names[~names.isin(["", "-"])]
+            pairs = names.rename("name").rename_axis("orf").reset_index().drop_duplicates()
+            names = pairs.set_index("orf")["name"]
+            many = names.index[names.index.duplicated()]
+            apart["more_than_one_name"] = wide[wide.index.isin(many)].sum(axis=0)
         known = wide.index.isin(names.index)
+        apart["total"] = wide.sum(axis=0)
         apart["nameless"] = wide[~known].sum(axis=0)
         if not known.any():
             raise FunctionalRefused(f"nenhum gene de {path} tem nome na coluna {by} de {annotation}"
                                     + (" com score no limite do KO ou acima dele" if above_threshold else ""))
-        wide = wide[known].groupby(names.reindex(wide.index[known]).to_numpy()).sum()
+        names = names[names.index.isin(wide.index)]
+        wide = wide.loc[names.index].groupby(names.to_numpy()).sum()
     return wide.rename_axis("id").rename_axis(None, axis=1).reset_index(), apart
 
 
@@ -331,6 +345,8 @@ def run_functional(
     annotation_path: Path | None = None,
     annotation_by: str | None = None,
     above_threshold: bool = False,
+    each_name: bool = False,
+    separator: str | None = None,
     nsti_path: Path | None = None,
     metadata_path: Path | None = None,
     group_col: str | None = None,
@@ -353,8 +369,12 @@ def run_functional(
         raise FunctionalRefused(f"--mode {mode} lê uma tabela; mais de uma, e --suffix, só com --mode humann")
     if bool(annotation_path) != bool(annotation_by) or (annotation_path and mode != "metatdenovo"):
         raise FunctionalRefused("--annotation e --by vão juntos, e só com --mode metatdenovo")
-    if above_threshold and not annotation_path:
-        raise FunctionalRefused("--above-threshold precisa de --annotation")
+    if (above_threshold or each_name) and not annotation_path:
+        raise FunctionalRefused("--above-threshold e --each-name precisam de --annotation")
+    if separator is not None and (not each_name or not separator.strip()):
+        raise FunctionalRefused("--separator é o texto que separa os nomes de um gene, e só vale com --each-name")
+    if each_name:
+        separator = separator or ","
     table_path = paths[0]
     sources: dict[str, Any] = {"table": {"path": str(table_path), "sha256": sha256_file(table_path)}}
     if len(paths) > 1:
@@ -394,11 +414,11 @@ def run_functional(
     if mode == "humann":
         df, unit = _join_humann(paths, suffix)
     elif mode == "metatdenovo":
-        df, apart = _gene_counts(table_path, annotation_path, annotation_by, above_threshold)
+        df, apart = _gene_counts(table_path, annotation_path, annotation_by, above_threshold, separator)
         unit = "reads"
         if annotation_path is not None:
             sources["annotation"] = {"path": str(annotation_path), "sha256": sha256_file(annotation_path), "column": annotation_by,
-                                     "above_threshold": above_threshold}
+                                     "above_threshold": above_threshold, "each_name": each_name, "separator": separator}
     else:
         df = _read_tsv(table_path)
     if df.empty or df.shape[1] < 2:
@@ -434,11 +454,14 @@ def run_functional(
         return {f"pct_{how}": round_value(float(getattr(pct, how)())) for how in ("min", "median", "max")}
 
     below_threshold: dict[str, float] | None = None
+    more_than_one_name: dict[str, float] | None = None
     if mode == "metatdenovo" and annotation_path is not None:
-        totals = num_df.sum(axis=0) + apart["nameless"]
+        totals = apart["total"]
         left_out[f"gene sem {annotation_by}"] = share(apart["nameless"], totals)
         if "below_threshold" in apart:
             below_threshold = share(apart["below_threshold"], totals)
+        if "more_than_one_name" in apart:
+            more_than_one_name = share(apart["more_than_one_name"], totals)
     if mode == "humann":
         totals = num_df.sum(axis=0)
         for name in NOT_FUNCTIONS:
@@ -516,6 +539,7 @@ def run_functional(
             "unit": unit,
             "left_out": left_out,
             **({"reads_below_threshold": below_threshold} if below_threshold else {}),
+            **({"reads_with_more_than_one_name": more_than_one_name} if more_than_one_name else {}),
             "function_table": {"path": str(table_out), "sha256": write_text_atomic(table_out, text)},
         }
 

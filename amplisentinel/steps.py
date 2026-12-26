@@ -750,12 +750,14 @@ METATRANSCRIPTOME: tuple[Step, ...] = (
         tutorial="metatranscriptomics",
         commands=("amplisentinel functional --mode metatdenovo --table <CONTAGEM> --annotation <FUNÇÕES> --by <COLUNA>",
                   "amplisentinel functional --mode humann --table <TABELAS>", "amplisentinel pathway-enrich"),
-        choice="qual banco de funções dá o nome, se entram genes abaixo do limite do KO, e a lista de genes de interesse",
+        choice="qual banco de funções dá o nome, se entram genes abaixo do limite do KO, como contar um gene com várias funções, e a lista de genes de interesse",
         note="No nf-core/metatdenovo a contagem está em summary_tables/*.counts.tsv.gz e a função em outra tabela, como "
         "*.kofamscan-uniq.tsv.gz (coluna ko). Com a tabela de taxonomia e a coluna genus, o mesmo comando soma por "
         "organismo. No HUMAnN, UNMAPPED, UNGROUPED e UNINTEGRATED não são funções. Nos dois casos, "
         "o que não tem função conhecida fica fora da tabela e a parte dele é mostrada. A tabela do KofamScan guarda também "
-        "genes com score abaixo do limite do próprio KO (thrshld). O comando mostra a parte deles; --above-threshold os deixa fora.",
+        "genes com score abaixo do limite do próprio KO (thrshld). O comando mostra a parte deles; --above-threshold os deixa fora. "
+        "Um gene pode ter mais de uma função, como no eggNOG e no InterProScan: com --each-name ele conta em cada uma, e a soma da "
+        "tabela passa do número de leituras.",
         events=("functional_recorded",),
         project=True,
     ),

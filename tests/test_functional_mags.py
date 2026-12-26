@@ -303,3 +303,43 @@ def test_gene_counts_of_metatdenovo_become_functions_by_sample(tmp_path, capsys)
                              ("vão juntos", {})):
         with pytest.raises(functional.FunctionalRefused, match=message):
             functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=ko, **options)
+
+
+def test_each_name_counts_a_gene_in_every_name_it_has(tmp_path, capsys):
+    ws = Workspace.create(tmp_path / "ws", name="bio")
+    counts, names = tmp_path / "counts.tsv", tmp_path / "names.tsv"
+    counts.write_text("orf\tsample\tcount\n" + "".join(
+        f"{g}\t{s}\t{c}\n" for g, s, c in [("g1", "R1", 10), ("g2", "R1", 5), ("g3", "R1", 5), ("g1", "R2", 1), ("g4", "R2", 3)]),
+        encoding="utf-8")
+    table = ws.metrics_dir / "functional_metatdenovo_table.tsv"
+    base = ["-w", str(ws.root), "functional", "--mode", "metatdenovo", "--table", str(counts), "--annotation", str(names), "--by"]
+
+    # eggNOG-mapper: a list in the cell; a name repeated in the list counts once
+    names.write_text("orf\tKEGG_ko\ng1\tko:K1,ko:K2,ko:K1\ng2\tko:K2\ng3\t-\n", encoding="utf-8")
+    assert main([*base, "KEGG_ko"]) == 0
+    assert table.read_text(encoding="utf-8") == "KEGG_ko\tR1\tR2\nko:K1,ko:K2,ko:K1\t10.0\t1.0\nko:K2\t5.0\t0.0\n"
+    assert main([*base, "KEGG_ko", "--each-name"]) == 0
+    assert table.read_text(encoding="utf-8") == "KEGG_ko\tR1\tR2\nko:K1\t10.0\t1.0\nko:K2\t15.0\t1.0\n"
+    out = capsys.readouterr().out
+    assert "gene sem KEGG_ko, fora da tabela: mediana=50.0%  de 25.0% a 75.0%" in out
+    assert "contadas em cada nome: mediana=37.5%  de 25.0% a 50.0%" in out
+
+    # InterProScan: several rows for one gene, and another separator
+    names.write_text("orf\tgo_terms\ng1\tGO:1|GO:2\ng1\tGO:2\ng1\t-\ng4\tGO:3\n", encoding="utf-8")
+    assert main([*base, "go_terms"]) == 2 and "Com --each-name" in capsys.readouterr().err
+    assert main([*base, "go_terms", "--each-name", "--separator", "|"]) == 0
+    assert table.read_text(encoding="utf-8") == "go_terms\tR1\tR2\nGO:1\t10.0\t1.0\nGO:2\t10.0\t1.0\nGO:3\t0.0\t3.0\n"
+
+    # KofamScan with all its rows: each row has its own limit; g2 has no row at the limit
+    names.write_text("orf\tko\tthrshld\tscore\ng1\tK1\t50\t90\ng1\tK2\t100\t95\ng2\tK2\t100\t20\n", encoding="utf-8")
+    data = functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=names, annotation_by="ko",
+                                     each_name=True, above_threshold=True)
+    assert table.read_text(encoding="utf-8") == "ko\tR1\tR2\nK1\t10.0\t1.0\n"
+    assert data["reads_below_threshold"] == {"pct_min": 0.0, "pct_median": 12.5, "pct_max": 25.0}
+    assert data["reads_with_more_than_one_name"]["pct_max"] == 0.0
+    assert data["sources"]["annotation"]["each_name"] is True
+
+    with pytest.raises(functional.FunctionalRefused, match="só vale com --each-name"):
+        functional.run_functional(ws, table_path=counts, mode="metatdenovo", annotation_path=names, annotation_by="ko", separator=";")
+    with pytest.raises(functional.FunctionalRefused, match="precisam de --annotation"):
+        functional.run_functional(ws, table_path=counts, mode="metatdenovo", each_name=True)

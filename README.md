@@ -376,7 +376,8 @@ amplisentinel functional --mode metatdenovo \
 ```
 
 The KofamScan table of the pipeline keeps genes whose score is below the limit of the KO. The command says
-which share of the reads they have; `--above-threshold` leaves them out.
+which share of the reads they have; `--above-threshold` leaves them out. A gene can have more than one name, as
+in the eggNOG table (`*.emapper.tsv.gz`, column `KEGG_ko`): `--each-name` counts it once in each of them.
 
 The tables of HUMAnN, one per sample, are joined by `functional --mode humann --table S1.tsv S2.tsv`.
 
