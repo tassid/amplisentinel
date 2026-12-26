@@ -1941,6 +1941,26 @@ def _render_bioinfo_sections(ws: Workspace, known_runs: set[str]) -> tuple[list[
             f"<th>Reads without a line</th></tr></thead><tbody>{body}</tbody></table>{_shown(rows, 50)}"
         )
 
+    for plpath in by_kind.get("plasmids", []):
+        artifact_count += 1
+        d = json.loads(plpath.read_text(encoding="utf-8"))
+        rows = d.get("per_sample") or []
+        titles = {"sample": "Sample", "plasmid_contigs": "Plasmid contigs", "total_length": "Bases", "with_conjugation_genes": "With conjugation genes",
+                  "with_amr_genes": "With resistance genes", "score_min": "Lowest score", "score_max": "Highest score",
+                  "alignments": "Alignments", "alignments_kept": "Alignments kept", "contigs_aligned": "Contigs aligned",
+                  "contigs_kept": "Contigs kept", "database_plasmids": "Plasmids of the database"}
+        columns = [c for c in titles if rows and c in rows[0]]
+        body = "".join("<tr>" + "".join(f"<td>{_esc(r.get(c))}</td>" for c in columns) + "</tr>" for r in rows[:50])
+        limits = (f" | Limits: coverage &gt;= {_esc(d.get('min_coverage'))}, mapping quality &gt;= {_esc(d.get('min_mapq'))}"
+                  if d.get("min_mapq") is not None else "")
+        sections.append(
+            f"<h3>Plasmids ({_esc(d.get('prefix'))})</h3>\n"
+            f"{_source_line(ws, plpath, sha256_file(plpath))}\n"
+            f"<p>Format: {_code(d.get('format'))} | Samples: {_esc(d.get('samples_count'))}{limits}</p>\n"
+            f"<table><thead><tr>{''.join(f'<th>{titles[c]}</th>' for c in columns)}</tr></thead>"
+            f"<tbody>{body}</tbody></table>{_shown(rows, 50)}"
+        )
+
     for cmpath in by_kind.get("core_microbiome", []):
         artifact_count += 1
         d = json.loads(cmpath.read_text(encoding="utf-8"))

@@ -88,7 +88,7 @@ GALAXY_MODULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("6. Montagem", ("metagenomics-assembly",), ""),
     ("7. Separação em genomas", ("metagenomics-binning",), ""),
     ("8. Metatranscriptoma (RNA)", ("metatranscriptomics",), ""),
-    ("Continuação: plasmídeos", ("metaplasmidome_query",), "sem etapas próprias"),
+    ("Continuação: plasmídeos", ("metaplasmidome_query",), ""),
     ("Continuação: patógenos em alimentos", ("pathogen-detection-from-nanopore-foodborne-data",), ""),
 )
 
@@ -423,6 +423,23 @@ METAGENOME: tuple[Step, ...] = (
         files=("Assembly/*/*.gz", "Assembly/*/QC/*/QUAST/*"),
     ),
     Step(
+        "plasmideos", "pipeline", "Plasmídeos e vírus",
+        "Procura nos contigs os plasmídeos (pedaços de DNA fora do cromossomo, que as bactérias podem passar umas às outras) e os vírus.",
+        "contigs e o banco do geNomad",
+        "por amostra, uma tabela de plasmídeos e uma de vírus, com score e genes de resistência",
+        galaxy=("Map with minimap2", "Filter data on any column", "Join two Datasets"),
+        tutorial="metaplasmidome_query",
+        commands=("amplisentinel plasmids --run <CORRIDA>",
+                  "amplisentinel plasmids <ARQUIVOS .paf> --min-coverage <PARTE> --min-mapq <QUALIDADE>"),
+        choice="se a etapa roda, o score mínimo do geNomad, ou os dois limites do alinhamento",
+        params=("run_virus_identification", "genomad_db", "genomad_min_score"),
+        note="No nf-core/mag esta etapa só roda com run_virus_identification: true. O geNomad reconhece plasmídeos pelos genes e "
+        "por uma rede neural. O tutorial do Galaxy faz diferente: alinha os contigs a um banco de plasmídeos já conhecidos e usa "
+        "dois limites. plasmids lê os dois casos; com --gff, lista os genes que o banco registra em cada plasmídeo. Cada linha "
+        "é um contig, não um plasmídeo inteiro: o que a montagem deixou em pedaços aparece em mais de uma linha.",
+        files=("VirusIdentification/geNomad/*/*_summary/*_summary.tsv",),
+    ),
+    Step(
         "genomas", "pipeline", "Separação em genomas",
         "Agrupa contigs que parecem vir do mesmo organismo. Cada grupo é um MAG.",
         "contigs e as leituras alinhadas a eles",
@@ -491,7 +508,7 @@ METAGENOME: tuple[Step, ...] = (
         commands=("amplisentinel alpha", "amplisentinel beta", "amplisentinel diff-abund", "amplisentinel figure",
                   "amplisentinel report"),
         choice="a pergunta, os grupos e o método",
-        events=("mags_audited", "functional_recorded", "alpha_diversity_recorded", "beta_diversity_recorded",
+        events=("mags_audited", "plasmids_recorded", "functional_recorded", "alpha_diversity_recorded", "beta_diversity_recorded",
                 "diff_abund_recorded", "figure_recorded"),
         project=True,
     ),

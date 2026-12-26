@@ -24,7 +24,7 @@ amplisentinel -w ~/pesquisa/coral           mcp --http --port 8703
 The server listens on 127.0.0.1 only. Use `mcp` without `--http` for clients that start
 servers over stdio.
 
-Tools (76 total, all read only, all return the source file and its sha256):
+Tools (77 total, all read only, all return the source file and its sha256):
 
 ### Core pipeline, ledger, and workspace (14 tools)
 
@@ -65,6 +65,7 @@ Tools (76 total, all read only, all return the source file and its sha256):
 | `metadata_reconcile_report` | workspace metadata vs ENA inventory discrepancies and mixed markers |
 | `taxonomy_check_report(run?)` | taxonomy completeness, homonyms, organelle counts, and harmonized names |
 | `profile_table_report(prefix?)` | table made from Kraken2, Bracken or MetaPhlAn reports at one rank, reads per sample, report hashes |
+| `plasmids_report(prefix?)` | plasmid contigs of each sample, from geNomad or minimap2: how many, length, topology, resistance and conjugation genes, limits used |
 | `collapse_taxa_report(prefix?)` | rank-collapsed taxon counts, unclassified read mass, and homonym collisions |
 
 ### Diversity, ordination, ecology, gradients, and time series (23 tools)

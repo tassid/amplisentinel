@@ -272,7 +272,7 @@ def parse_report(path: Path, rank: str) -> Profile:
 
 
 def sample_name(path: Path, suffix: str | None) -> str:
-    """Name of the file without `suffix`, or without .txt, .tsv, .tabular, .report, .kreport and .gz when none is given."""
+    """Name of the file without `suffix`, or without .txt, .tsv, .tabular, .paf, .report, .kreport and .gz when none is given."""
     name = path.name
     if suffix:
         if not name.endswith(suffix):
@@ -280,7 +280,7 @@ def sample_name(path: Path, suffix: str | None) -> str:
         name = name[: -len(suffix)]
     else:
         name = name.removesuffix(".gz")
-        for ending in (".txt", ".tsv", ".tabular", ".kreport", ".report"):
+        for ending in (".txt", ".tsv", ".tabular", ".paf", ".kreport", ".report"):
             name = name.removesuffix(ending)
     if not name.strip():
         raise ProfileTableRefused(f"{path}: não sobra nome de amostra depois de tirar {suffix!r}")
@@ -297,16 +297,22 @@ def named_reports(reports: list[Path], suffix: str | None) -> dict[str, Path]:
     return paths
 
 
-def _sheet_names(ws: Workspace, run: str) -> dict[str, str]:
-    """{name that the pipeline gives to the files: name of the sample}, from the samplesheet that `run` wrote."""
+def samplesheet_rows(ws: Workspace, run: str, columns: tuple[str, ...]) -> list[dict[str, str]]:
+    """Rows of the samplesheet that `run` wrote for the pipeline."""
     folder = ws.root / "runs" / run / "pipeline"
     sheet = next((folder / f"samplesheet.{end}" for end in ("csv", "tsv") if (folder / f"samplesheet.{end}").is_file()), None)
     if sheet is None:
         raise ProfileTableRefused(f"corrida {run}: samplesheet não encontrada em {folder}; ela é escrita por amplisentinel run")
     with sheet.open(encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh, delimiter="," if sheet.suffix == ".csv" else "\t"))
-    if not rows or not {"sample", "run_accession"} <= set(rows[0]):
-        raise ProfileTableRefused(f"{sheet}: sem as colunas sample e run_accession do nf-core/taxprofiler")
+    if not rows or not set(columns) <= set(rows[0]):
+        raise ProfileTableRefused(f"{sheet}: sem as colunas {' e '.join(columns)}")
+    return rows
+
+
+def _sheet_names(ws: Workspace, run: str) -> dict[str, str]:
+    """{name that nf-core/taxprofiler gives to the files: name of the sample}."""
+    rows = samplesheet_rows(ws, run, ("sample", "run_accession"))
     times = Counter(r["sample"] for r in rows)
     names: dict[str, str] = {}
     for r in rows:
@@ -478,7 +484,7 @@ def run_profile_table(
     metrics_path = ws.metrics_dir / f"{name}.json"
     metrics = {"path": str(metrics_path), "sha256": write_json_atomic(metrics_path, payload)}
     ws.ledger.append("profile_table_recorded", {
-        **{k: payload[k] for k in ("prefix", "rank", "format", "unit", "suffix", "runs", "pipeline_db",
+        **{k: payload[k] for k in ("prefix", "rank", "format", "unit", "database", "suffix", "runs", "pipeline_db",
                                  "samples_without_report", "samples_count", "taxa_count", "artifacts")},
         "metrics": metrics,
     })

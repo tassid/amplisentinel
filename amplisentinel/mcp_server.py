@@ -279,6 +279,10 @@ def build_server(ws: Workspace):
     def profile_table_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.profile_table_report, prefix)
 
+    @server.tool(annotations=ro, description="Plasmid contigs of each sample (one plasmid in pieces has more than one contig), from geNomad (nf-core/mag) or from contigs aligned to a plasmid database with minimap2: how many, length, topology, resistance and conjugation genes, limits used, SHA-256 of each table. Optional prefix.")
+    def plasmids_report(prefix: str | None = None) -> dict[str, Any]:
+        return guarded(q.plasmids_report, prefix)
+
     @server.tool(annotations=ro, description="Core microbiome prevalence-detection grid, group-stratified shared/exclusive core and Sloan neutral model fit (m, Nm, R2, 95% PI bands). Optional prefix.")
     def core_microbiome_report(prefix: str | None = None) -> dict[str, Any]:
         return guarded(q.core_microbiome_report, prefix)

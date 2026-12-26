@@ -617,6 +617,13 @@ def build_args(ws: Workspace, action: str, form: dict[str, str]) -> list[str]:
         if db and not _PIPELINE_DB_RE.fullmatch(db):
             raise UiRefused(f"banco inválido: {db!r}")
         return ["profile-table", "--run", run, "--rank", rank, *([f"--db={db}"] if db else [])]
+    if action == "plasmids":
+        run, assembler = form.get("run") or "", (form.get("assembler") or "").strip()
+        if run not in known:
+            raise UiRefused(f"corrida desconhecida: {run}")
+        if assembler and not re.fullmatch(r"[A-Za-z0-9]+", assembler):
+            raise UiRefused(f"montador inválido: {assembler!r}")
+        return ["plasmids", "--run", run, *([f"--assembler={assembler}"] if assembler else [])]
     if action == "core-microbiome":
         tbl_p = _ws_relative_file(ws, form.get("table", ""), "table")
         cprev = _safe_float(form.get("core_prevalence", ""), "core_prevalence", lo=0.0, hi=1.0, default=0.8)
@@ -1398,6 +1405,13 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
                 '<label>nível <select name="rank" required><option value=""></option>'
                 + "".join(f'<option value="{r}">{r}</option>' for r in TAXONOMY_RANKS) + "</select></label> ",
             )
+            + _form(
+                token,
+                "plasmids",
+                "plasmids (nf-core/mag)",
+                extra=f'<select name="run">{run_opts}</select> '
+                '<label>montador <input name="assembler" size="10" placeholder="opcional"></label> ',
+            )
         )
     else:
         run_forms = "<p>nenhuma corrida configurada neste workspace</p>"
@@ -1953,7 +1967,7 @@ def page_bioinfo(ws: Workspace, token: str, jobs: JobManager, msg: str = "") -> 
         (f'<p class="msg">{_esc(msg)}</p>' if msg else "")
         + _running_note(jobs)
         + f"<fieldset><legend>comandos de bioinformática do workspace</legend>{ws_btns}</fieldset>"
-        + f"<fieldset><legend>por corrida: FASTQ e relatórios de espécies</legend>{run_forms}</fieldset>"
+        + f"<fieldset><legend>por corrida: FASTQ, espécies e plasmídeos</legend>{run_forms}</fieldset>"
         + f"<fieldset><legend>análises sobre arquivos do workspace (caminhos relativos ao workspace)</legend>{file_forms}</fieldset>"
         + f"<fieldset><legend>figuras de publicação (SVG + PNG determinísticos)</legend>{figure_forms}</fieldset>"
         + f"<fieldset><legend>estatística avançada, submissão local e ponte QIIME 2 / BIOM / R</legend>{v2_forms}</fieldset>"

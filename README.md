@@ -65,7 +65,7 @@ files of your own laboratory, with nf-core/ampliseq (default) or another pipelin
 | merge (QIIME 2 merge of amplicon runs, taxonomy classifier by MD5, replay-supplement) | working |
 | between (PERMANOVA with scikit-bio) | working |
 | ML bridge (export, LOPO folds, Random Forest, SHAP, MLflow) | working |
-| MCP server (read only, 76 tools, serve-all, launchd) | working |
+| MCP server (read only, 77 tools, serve-all, launchd) | working |
 | Bioinformatics suite (QC, metadata, taxonomy, diversity, ordination, DA, networks, function, MAGs, ML audit, publication figures, exports, RO-Crate) | working |
 | report (deterministic static HTML report) | working |
 | Browser dashboard (`amplisentinel ui`, 127.0.0.1, follows and runs commands) | working |
@@ -353,6 +353,17 @@ amplisentinel alpha --table .amplisentinel/metrics/profile_table/profile_table_g
 
 MetaPhlAn gives percentages, not reads. The table keeps them and its JSON says so.
 
+**Plasmids.** nf-core/mag runs geNomad on the contigs with `run_virus_identification: true`. `plasmids` joins
+its tables, one per sample, and lists the samples without a table. It also reads contigs aligned to a plasmid
+database with minimap2, as in the plasmid tutorial of the same pathway; its two limits are yours to choose:
+
+```bash
+amplisentinel plasmids --run MAG1
+amplisentinel plasmids S1.paf S2.paf --min-coverage <PART> --min-mapq <QUALITY> --gff database.gff
+```
+
+A row is a contig, not a whole plasmid: a plasmid left in pieces by the assembly has more than one row.
+
 **Metatranscriptomes.** nf-core/metatdenovo covers the preprocessing of module 8, assembles the RNA of all
 samples together and counts the reads of each gene. `amplisentinel steps --path metatranscriptome` shows the
 steps. Its count table has one row per gene and sample; `functional` turns it into one column per sample,
@@ -408,7 +419,7 @@ All bioinformatics commands write atomic JSON/TSV artifacts with SHA-256 hashes 
 | Diversity & phylogenetics | `clr`, `alpha`, `alpha-lmm`, `rarefaction-curve`, `richness-extrap` (Chao1/iChao1/ACE, Hill iNEXT, accumulation), `beta`, `phylo`, `power`, `core-microbiome`, `assembly` (`RC_bray` / `betaNTI`), `niche-audit` (Baselga / Levins / Pianka / FRI) |
 | Multivariate, gradients & time | `between` (stratified PERMANOVA), `permdisp`, `db-rda`, `varpart` (2/3-block adjusted R2 partitioning), `procrustes` (symmetric/asymmetric Procrustes + PROTEST), `mantel` (+ Procrustes), `env-gradient` (BIOENV & Mantel correlogram), `longitudinal`, `temporal-dynamics` (decay / resilience / Taylor's power law), `community-types`, `source-track` |
 | Differential abundance & ecology | `diff-abund` (ANCOM-BC / CLR + multi-group global, pairwise, Dunnett, trend/umbrella), `aldex` (Monte Carlo Dirichlet-CLR Welch/Wilcoxon/KW), `maaslin` (multivariate GLM/LMM with REML/OLS), `da-consensus`, `indval`, `meta-effect` |
-| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/metatdenovo/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
+| Networks, function, MAGs & ML | `cooccurrence`, `cooccurrence-compare`, `functional` (PICRUSt2/HUMAnN3/metatdenovo/AMR), `pathway-enrich` (ORA/rank KEGG/GMT), `mags` (MIMAG), `plasmids` (geNomad or minimap2), `ml-audit`, `biomarker-eval` (DeLong ROC/PR/Brier/ECE) |
 | Publication figures | `figure pcoa` (ellipses/centroids), `figure rarefaction` (CI ribbons + depth markers), `figure taxa-bar` (stacked top-N + Other), `figure volcano` (Volcano + MA), `figure heatmap` (clustered CLR + metadata strips), `figure network` (signed co-occurrence), `figure richness` (Hill iNEXT + accumulation) |
 | Interoperability & operations | `bio-export` (BIOM v1, phyloseq, AnnData), `biom-convert` (TSV/BIOM JSON/HDF5), `qza-export` (bidirectional QIIME 2 `.qza`), `export-r-script` (`phyloseq`, `mia`, `SpiecEasi`/`NetCoMi`, `vegan`), `submission-prep` / `submission-verify` (ENA Webin / NCBI SRA local kit + checksums), `bundle` (RO-Crate 1.1 ZIP), `workspace-compare` (read-only cross-project digest), `doctor`, `measure --dry-run` |
 

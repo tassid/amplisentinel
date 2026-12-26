@@ -423,7 +423,7 @@ def test_multistudy_v1_plus_v2_full_cli_report_bundle_rules_and_mcp(
         return len(tools), results
 
     total_tools, tool_outputs = asyncio.run(_call_all_noarg_tools())
-    assert total_tools == 76
+    assert total_tools == 77
     for v2_tool in (
         "aldex_report",
         "maaslin_report",

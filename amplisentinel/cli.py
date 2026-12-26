@@ -81,6 +81,7 @@ if TYPE_CHECKING:
         pathway_enrich,
         permdisp,
         phylo,
+        plasmids,
         power,
         primers,
         procrustes,
@@ -151,6 +152,7 @@ else:
     pathway_enrich = LazyModule("pathway_enrich")
     permdisp = LazyModule("permdisp")
     phylo = LazyModule("phylo")
+    plasmids = LazyModule("plasmids")
     power = LazyModule("power")
     primers = LazyModule("primers")
     procrustes = LazyModule("procrustes")
@@ -439,6 +441,7 @@ def cmd_show(args) -> int:
         "decontam-py": lambda: q.decontam_py_report(ws, args.arg),
         "collapse-taxa": lambda: q.collapse_taxa_report(ws, args.arg),
         "profile-table": lambda: q.profile_table_report(ws, args.arg),
+        "plasmids": lambda: q.plasmids_report(ws, args.arg),
         "core-microbiome": lambda: q.core_microbiome_report(ws, args.arg),
         "batch-audit": lambda: q.batch_audit_report(ws, args.arg),
         "community-types": lambda: q.community_types_report(ws, args.arg),
@@ -1956,6 +1959,42 @@ def cmd_collapse_taxa(args) -> int:
     )
     _print_by_position(res["features_ranked_by_position"])
     print(f"{res['metrics_path']}  sha256={res['metrics_sha256'][:16]}")
+    return 0
+
+
+def cmd_plasmids(args) -> int:
+    ws = _ws(args)
+    try:
+        res = plasmids.run_plasmids(
+            ws, [Path(t) for t in args.tables], run=args.run, assembler=args.assembler, suffix=args.suffix,
+            min_coverage=args.min_coverage, min_mapq=args.min_mapq, gff=Path(args.gff) if args.gff else None,
+            prefix=args.prefix,
+        )
+    except plasmids.PlasmidsRefused as exc:
+        print(f"recusado: {exc}", file=sys.stderr)
+        return 2
+    print(f"plasmids ({res['format']}): amostras={res['samples_count']}")
+    width = max(len(r["sample"]) for r in res["per_sample"])
+    for r in res["per_sample"]:
+        line = f"  {r['sample'].ljust(width)}  "
+        if res["format"] == plasmids.PAF:
+            line += (f"contigs mantidos={r['contigs_kept']} de {r['contigs_aligned']} alinhados  "
+                     f"plasmídeos do banco={r['database_plasmids']}")
+        else:
+            line += (f"contigs de plasmídeo={r['plasmid_contigs']}  bases={r['total_length']}  com gene de resistência={r['with_amr_genes']}  "
+                     f"com gene de conjugação={r['with_conjugation_genes']}")
+            if r["plasmid_contigs"]:
+                line += f"  score={r['score_min']} a {r['score_max']}"
+        print(line)
+    if res["samples_without_table"]:
+        print(f"na samplesheet e sem tabela do geNomad: {', '.join(res['samples_without_table'])}")
+    if "features" in res:
+        print("anotações dos plasmídeos do banco: " + (", ".join(f"{k}={n}" for k, n in res["features"].items()) or "nenhuma"))
+        if res["database_plasmids_without_features"]:
+            print(f"plasmídeos do banco sem anotação no GFF: {len(res['database_plasmids_without_features'])}")
+    for artifact in res["artifacts"].values():
+        print(artifact["path"])
+    print(f"{res['metrics']['path']}  sha256={res['metrics']['sha256'][:16]}")
     return 0
 
 
@@ -3683,6 +3722,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default=None)
     s.set_defaults(func=cmd_profile_table)
 
+    s = sub.add_parser("plasmids", help="junta os contigs de plasmídeo de cada amostra em uma tabela (geNomad do nf-core/mag, ou minimap2 contra um banco)")
+    s.add_argument("--run", default=None, metavar="CORRIDA",
+                   help="usa as tabelas do geNomad de uma corrida do nf-core/mag, sem informar arquivos")
+    s.add_argument("--assembler", default=None, help="com --run, montador dos contigs, quando há mais de um (ex.: MEGAHIT)")
+    s.add_argument("tables", nargs="*", metavar="TABELA",
+                   help="tabelas *_plasmid_summary.tsv do geNomad, ou arquivos .paf do minimap2, um por amostra (também .gz)")
+    s.add_argument("--suffix", default=None, help="fim do nome dos arquivos que não faz parte do nome da amostra")
+    s.add_argument("--min-coverage", type=float, default=None,
+                   help="com .paf: menor parte do plasmídeo do banco com bases iguais às do contig, de 0 a 1")
+    s.add_argument("--min-mapq", type=int, default=None, help="com .paf: menor qualidade do alinhamento (coluna 12)")
+    s.add_argument("--gff", default=None, help="com .paf: anotação do banco de plasmídeos, para listar os genes dos plasmídeos achados")
+    s.add_argument("--prefix", default=None)
+    s.set_defaults(func=cmd_plasmids)
+
     s = sub.add_parser("core-microbiome", help="grade prevalência-detecção do microbioma core, core por grupo e modelo neutro de Sloan")
     s.add_argument("--table", required=True, help="tabela de contagens TSV/CSV, BIOM ou .qza")
     s.add_argument("--prevalences", default="0.5,0.7,0.8,0.9,1.0", help="grade de prevalências (>=) separadas por vírgula")
@@ -3949,6 +4002,7 @@ def build_parser() -> argparse.ArgumentParser:
             "decontam-py",
             "collapse-taxa",
             "profile-table",
+            "plasmids",
             "core-microbiome",
             "batch-audit",
             "community-types",

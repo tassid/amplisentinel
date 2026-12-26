@@ -37,7 +37,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
      ("db-rda", "varpart", "procrustes", "mantel", "env-gradient", "longitudinal", "temporal-dynamics",
       "source-track", "cooccurrence", "cooccurrence-compare")),
     ("8. Função, genomas e aprendizado de máquina",
-     ("functional", "pathway-enrich", "mags", "folds", "train", "ml-audit", "biomarker-eval")),
+     ("functional", "pathway-enrich", "mags", "plasmids", "folds", "train", "ml-audit", "biomarker-eval")),
     ("9. Figuras, exportação e submissão",
      ("figure", "export", "bio-export", "biom-convert", "qza-export", "export-r-script", "mixs-export",
       "submission-prep", "submission-verify", "bundle")),
